@@ -1,0 +1,13 @@
+node_modules/
+dist/
+target/
+.env
+.DS_Store
+*.log
+apps/desktop/src-tauri/gen/
+apps/desktop/src-tauri/target/
+.claude/
+__pycache__/
+*.pyc
+.vscode/
+.idea/

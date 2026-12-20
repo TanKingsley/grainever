@@ -1,0 +1,314 @@
+import { useEffect, useMemo, useState } from 'react';
+import { CATS, type Category, type Fragment } from '@grainever/core';
+import { api } from '../lib/api';
+import { Icon } from './Icon';
+import { fmtDate, StratBar } from './ui';
+
+/**
+ * 主题页：按主题聚合碎片并做汇总分析
+ * 左侧主题列表（数量 / 分类 / 最近时间 / 摘要首行），右侧主题详情（构成条、AI 主题综述、待办、时间脉络、最早起点）
+ */
+export default function TopicsView({
+  fragments,
+  aiEnabled,
+  onOpen,
+}: {
+  fragments: Fragment[];
+  aiEnabled: boolean;
+  onOpen: (f: Fragment) => void;
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [summaries, setSummaries] = useState<Record<string, { summary: string; updated_at: string }>>({});
+  const [summarizing, setSummarizing] = useState(false);
+  const [err, setErr] = useState('');
+
+  const stats = useMemo(() => {
+    const map = new Map<string, Fragment[]>();
+    for (const f of fragments) {
+      if (!f.topic) continue;
+      const arr = map.get(f.topic) ?? [];
+      arr.push(f);
+      map.set(f.topic, arr);
+    }
+    const weekAgo = Date.now() - 7 * 86400000;
+    return [...map.entries()]
+      .map(([topic, items]) => {
+        const sorted = [...items].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at));
+        const counts: Record<Category, number> = { proj: 0, think: 0, know: 0, todo: 0 };
+        for (const it of items) if (it.cat) counts[it.cat]++;
+        return {
+          topic,
+          items: sorted,
+          counts,
+          lastAt: sorted[0].created_at,
+          firstAt: sorted[sorted.length - 1].created_at,
+          recent7: items.filter((i) => +new Date(i.created_at) >= weekAgo).length,
+          pendingTodos: sorted.filter((i) => i.cat === 'todo' && !i.done),
+        };
+      })
+      .sort((a, b) => b.items.length - a.items.length || +new Date(b.lastAt) - +new Date(a.lastAt));
+  }, [fragments]);
+
+  useEffect(() => {
+    api
+      .listTopicSummaries()
+      .then((list) => {
+        const m: Record<string, { summary: string; updated_at: string }> = {};
+        for (const s of list) m[s.topic] = { summary: s.summary, updated_at: s.updated_at };
+        setSummaries(m);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  useEffect(() => {
+    if (selected && stats.some((s) => s.topic === selected)) return;
+    setSelected(stats[0]?.topic ?? null);
+  }, [stats, selected]);
+
+  const cur = stats.find((s) => s.topic === selected) ?? null;
+  const sm = cur ? summaries[cur.topic] : undefined;
+
+  const generateSummary = async () => {
+    if (!cur || summarizing) return;
+    if (!aiEnabled) {
+      setErr('尚未配置对话模型，请先到「设置 → AI 模型」配置后保存');
+      return;
+    }
+    setSummarizing(true);
+    setErr('');
+    try {
+      const res = await api.summarizeTopic(cur.topic);
+      setSummaries((m) => ({
+        ...m,
+        [res.topic]: { summary: res.summary, updated_at: res.updated_at },
+      }));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '生成主题综述失败');
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const heuristic = cur
+    ? `「${cur.topic}」下共有 ${cur.items.length} 条碎片，以 ${(Object.keys(CATS) as Category[])
+        .filter((k) => cur.counts[k] > 0)
+        .map((k) => `${CATS[k].label} ${cur.counts[k]} 条`)
+        .join('、')}为主；时间从 ${fmtDate(cur.firstAt)} 到 ${fmtDate(cur.lastAt)}，近 7 天新增 ${cur.recent7} 条。最近一条：${
+        cur.items[0].summary || cur.items[0].content
+      }`
+    : '';
+
+  const oldest = cur ? cur.items[cur.items.length - 1] : null;
+
+  return (
+    <>
+      <div className="dk-top" style={{ paddingBottom: 14 }}>
+        <div>
+          <h1>主题</h1>
+          <div className="sub">按主题聚合碎片 · 汇总构成、进展与要点</div>
+        </div>
+        <div className="topics-count" style={{ marginLeft: 'auto' }}>
+          <Icon name="tag" size={13} sw={1.8} />
+          共 {stats.length} 个主题
+        </div>
+        <div className="dk-avatar">拾</div>
+      </div>
+
+      {err && <div className="dk-error">{err}</div>}
+
+      <div className="topics-body">
+        <aside className="topics-side">
+          <div className="tps-head">全部主题</div>
+          <div className="tps-list">
+            {stats.length === 0 && (
+              <div className="dk-empty" style={{ padding: '28px 8px' }}>
+                <span className="dk-empty-ic">
+                  <Icon name="tag" size={20} color="#96A29A" />
+                </span>
+                <span className="dk-empty-title">还没有主题</span>
+                <span className="dk-empty-sub">记几条碎片后，AI 会把同类内容归到同一个主题下</span>
+              </div>
+            )}
+            {stats.map((s) => {
+              const on = s.topic === selected;
+              const cached = summaries[s.topic];
+              return (
+                <button
+                  key={s.topic}
+                  className={'tps-item' + (on ? ' on' : '')}
+                  onClick={() => setSelected(s.topic)}
+                >
+                  <div className="tps-top">
+                    <b>#{s.topic}</b>
+                    <span className="tps-n">{s.items.length}</span>
+                  </div>
+                  <div className="tps-meta">
+                    <span className="tps-dots">
+                      {(Object.keys(CATS) as Category[])
+                        .filter((k) => s.counts[k] > 0)
+                        .map((k) => (
+                          <i key={k} style={{ background: CATS[k].color }} />
+                        ))}
+                    </span>
+                    <span className="tps-date">{fmtDate(s.lastAt)}</span>
+                  </div>
+                  <div className="tps-snip">
+                    {cached ? cached.summary.split('\n')[0] : s.items[0].summary || s.items[0].content}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        <div className="topics-main dk-scroll">
+          {cur ? (
+            <>
+              <div className="tp-detail-head">
+                <div className="title">#{cur.topic}</div>
+                <div className="meta">
+                  {cur.items.length} 条碎片 · {fmtDate(cur.firstAt)} 至 {fmtDate(cur.lastAt)} · 近 7 天新增{' '}
+                  {cur.recent7} 条
+                </div>
+              </div>
+
+              <div className="tp-grid">
+                <div className="tp-card tp-breakdown">
+                  <div className="tp-card-h">构成</div>
+                  <StratBar
+                    counts={[
+                      cur.counts.proj,
+                      cur.counts.think,
+                      cur.counts.know,
+                      cur.counts.todo,
+                    ]}
+                    height={8}
+                  />
+                  <div className="tp-legend">
+                    {(Object.keys(CATS) as Category[]).map((k) => (
+                      <span key={k}>
+                        <i style={{ background: CATS[k].color }} />
+                        {CATS[k].label} <b>{cur.counts[k]}</b>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="tp-card tp-stat">
+                  <div className="tp-card-h">概览</div>
+                  <div className="tp-stats">
+                    <div>
+                      <b>{cur.items.length}</b>
+                      <span>碎片</span>
+                    </div>
+                    <div>
+                      <b>{cur.recent7}</b>
+                      <span>近 7 天</span>
+                    </div>
+                    <div>
+                      <b>{cur.pendingTodos.length}</b>
+                      <span>待办</span>
+                    </div>
+                    <div>
+                      <b>{Math.max(1, Math.round((Date.now() - +new Date(cur.firstAt)) / 86400000))}</b>
+                      <span>天数跨度</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="tp-card tp-summary">
+                <div className="tp-card-h">
+                  <Icon name="spark" size={14} sw={1.7} color="#33604F" />
+                  主题综述
+                  {sm && <span className="more">{fmtDate(sm.updated_at)} 更新</span>}
+                  <button
+                    className="tp-gen-btn"
+                    disabled={summarizing}
+                    title={!aiEnabled ? '需要先在设置里配置对话模型' : ''}
+                    onClick={() => void generateSummary()}
+                  >
+                    {summarizing ? '生成中…' : sm ? '重新生成' : '生成 AI 综述'}
+                  </button>
+                </div>
+                {sm ? (
+                  <div className="tp-summary-text">{sm.summary}</div>
+                ) : (
+                  <>
+                    <div className="tp-summary-text heuristic">{heuristic}</div>
+                    <div className="tp-hint">
+                      {aiEnabled
+                        ? '以上为规则汇总。点击右上角「生成 AI 综述」，让模型基于该主题的全部碎片归纳进展与要点。'
+                        : '尚未配置对话模型，当前显示规则汇总；到「设置 → AI 模型」配置后可生成 AI 综述。'}
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {cur.pendingTodos.length > 0 && (
+                <div className="tp-card">
+                  <div className="tp-card-h">
+                    <Icon name="check" size={14} sw={1.9} color="#BF5B3F" />
+                    该主题下的待办
+                  </div>
+                  <div className="tp-todos">
+                    {cur.pendingTodos.map((t) => (
+                      <button key={t.id} className="tp-todo-row" onClick={() => onOpen(t)}>
+                        <span className="tp-todo-dot" />
+                        <span className="tp-todo-t">{t.summary || t.content}</span>
+                        {t.due_label && <span className="tp-todo-due">{t.due_label}</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="tp-card">
+                <div className="tp-card-h">
+                  <Icon name="list" size={14} sw={1.7} color="#5C6B63" />
+                  时间脉络
+                  <span className="more">点击查看碎片详情</span>
+                </div>
+                <div className="tp-timeline">
+                  {cur.items.map((f) => {
+                    const cat = f.cat ?? 'think';
+                    return (
+                      <button key={f.id} className="tp-tl-row" onClick={() => onOpen(f)}>
+                        <span className="tp-tl-dot" style={{ background: CATS[cat].color }} />
+                        <span className="tp-tl-date">{fmtDate(f.created_at)}</span>
+                        <span className="tp-tl-body">
+                          <span className="tp-tl-cat" style={{ color: CATS[cat].color }}>
+                            {CATS[cat].label}
+                          </span>
+                          <span className="tp-tl-text">{f.summary || f.content}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {oldest && (
+                <div className="tp-card tp-origin">
+                  <div className="tp-card-h">
+                    <Icon name="clock" size={14} sw={1.7} color="#5C6B63" />
+                    最早的起点
+                  </div>
+                  <div className="tp-origin-quote">「{oldest.summary || oldest.content}」</div>
+                  <div className="tp-origin-meta">{fmtDate(oldest.created_at)}</div>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="dk-empty">
+              <span className="dk-empty-ic">
+                <Icon name="tag" size={22} color="#96A29A" />
+              </span>
+              <span className="dk-empty-title">选择一个主题查看汇总</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  );
+}

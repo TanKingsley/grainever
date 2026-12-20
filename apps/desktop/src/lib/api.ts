@@ -1,0 +1,450 @@
+import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
+
+export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080';
+
+const TOKEN_KEY = 'grainever-token';
+const DEVICE_KEY = 'grainever-device-id';
+
+export function getToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setToken(token: string | null) {
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+export function getDeviceId(): string | null {
+  try {
+    return localStorage.getItem(DEVICE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setDeviceId(id: string | null) {
+  try {
+    if (id) localStorage.setItem(DEVICE_KEY, id);
+    else localStorage.removeItem(DEVICE_KEY);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+function authHeaders(): Record<string, string> {
+  const t = getToken();
+  return t ? { Authorization: `Bearer ${t}` } : {};
+}
+
+export function fileUrl(relPath: string): string {
+  return relPath.startsWith('http') ? relPath : API_BASE + relPath;
+}
+
+export class ApiError extends Error {
+  status: number;
+  body: Record<string, unknown>;
+  constructor(status: number, body: Record<string, unknown>) {
+    super((body.error as string) ?? `请求失败 (${status})`);
+    this.name = 'ApiError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(API_BASE + path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new ApiError(res.status, body as Record<string, unknown>);
+  }
+  return res.json() as Promise<T>;
+}
+
+export interface UploadResult {
+  key: string;
+  url: string;
+}
+
+export interface LinkInfo {
+  url: string;
+  title: string;
+  domain: string;
+  summary: string;
+  excerpt?: string;
+  ai_summarized?: boolean;
+  rendered?: boolean;
+  body_chars?: number;
+}
+
+export interface TextResult {
+  text: string | null;
+  configured: boolean;
+}
+
+export interface AskResponse {
+  answer: string;
+  answer_source: 'llm' | 'template';
+  semantic: boolean;
+  terms: string[];
+  hits: Fragment[];
+  memories_used?: number;
+}
+
+export type MemoryKind = 'preference' | 'project' | 'convention' | 'fact';
+
+export interface Memory {
+  id: string;
+  kind: MemoryKind;
+  content: string;
+  updated_at: string;
+}
+
+export interface AiStatus {
+  llm: boolean;
+  embedding: boolean;
+  asr: boolean;
+  vision: boolean;
+  storage: boolean;
+}
+
+export interface WeeklyReport {
+  id: string;
+  period_type?: 'daily' | 'weekly';
+  week_start: string;
+  week_end: string;
+  summary: {
+    html?: string;
+    html_source?: string;
+    summary?: string;
+    summary_source?: string;
+    total?: number;
+    [key: string]: unknown;
+  };
+  generated_at: string;
+}
+
+export type PushChannel = 'feishu' | 'dingtalk' | 'wecom' | 'email';
+
+export interface PushSettings {
+  auto: boolean;
+  schedule_day: string;
+  schedule_time: string;
+  feishu: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
+  dingtalk: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
+  wecom: { webhook: string; enabled: boolean };
+  email: { enabled: boolean; host: string; port: string; user: string; pass_set: boolean; pass_masked: string; from: string; to: string };
+}
+
+export interface SavePushInput {
+  auto: boolean;
+  schedule_day: string;
+  schedule_time: string;
+  feishu: { webhook: string; secret?: string; enabled: boolean };
+  dingtalk: { webhook: string; secret?: string; enabled: boolean };
+  wecom: { webhook: string; enabled: boolean };
+  email: { enabled: boolean; host: string; port: string; user: string; pass?: string; from: string; to: string };
+}
+
+export interface TopicSummary {
+  topic: string;
+  summary: string;
+  updated_at: string;
+}
+
+export interface PushResult {
+  channel: PushChannel | string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface MeResponse {
+  user: { id: string; email: string | null; phone: string | null; display_name: string | null };
+  devices: { id: string; name: string; platform: string; last_seen_at: string }[];
+  auth_required: boolean;
+}
+
+export interface ProviderSettings {
+  base: string;
+  api_key_masked: string;
+  api_key_set: boolean;
+  model: string;
+}
+
+export type AiCap = 'chat' | 'embed' | 'asr' | 'vision';
+
+export interface AiSettings {
+  providers: Record<AiCap, ProviderSettings>;
+  active: { llm: boolean; embedding: boolean; asr: boolean; vision: boolean };
+}
+
+export interface SaveProviderInput {
+  base: string;
+  api_key?: string;
+  model: string;
+}
+
+export interface SaveAiSettingsInput {
+  chat: SaveProviderInput;
+  embed: SaveProviderInput;
+  asr: SaveProviderInput;
+  vision: SaveProviderInput;
+}
+
+export interface CapTestResult {
+  ok: boolean;
+  skipped?: boolean;
+  detail?: string;
+  ms?: number;
+}
+
+export interface TestAiSettingsInput extends SaveAiSettingsInput {
+  targets?: AiCap[];
+}
+
+export interface SyncMessage {
+  type: 'fragment';
+  action: 'upsert' | 'delete';
+  fragment: Fragment;
+}
+
+export const api = {
+  listFragments(since?: string) {
+    const qs = since ? `?since=${encodeURIComponent(since)}` : '';
+    return request<Fragment[]>(`/api/v1/fragments${qs}`);
+  },
+  createFragment(input: CreateFragmentInput) {
+    return request<Fragment>('/api/v1/fragments', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateFragment(id: string, input: UpdateFragmentInput) {
+    return request<Fragment>(`/api/v1/fragments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteFragment(id: string) {
+    return request<Fragment>(`/api/v1/fragments/${id}`, { method: 'DELETE' });
+  },
+  search(q: string) {
+    return request<Fragment[]>(`/api/v1/search?q=${encodeURIComponent(q)}`);
+  },
+  ask(q: string) {
+    return request<AskResponse>('/api/v1/ask', {
+      method: 'POST',
+      body: JSON.stringify({ q }),
+    });
+  },
+  aiStatus() {
+    return request<AiStatus>('/api/v1/ai/status');
+  },
+  getAiSettings() {
+    return request<AiSettings>('/api/v1/settings/ai');
+  },
+  saveAiSettings(input: SaveAiSettingsInput) {
+    return request<AiSettings>('/api/v1/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  listMemories() {
+    return request<Memory[]>('/api/v1/memories');
+  },
+  addMemory(input: { kind: MemoryKind; content: string }) {
+    return request<{ ok: boolean }>('/api/v1/memories', { method: 'POST', body: JSON.stringify(input) });
+  },
+  deleteMemory(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/memories/${id}`, { method: 'DELETE' });
+  },
+  extractMemories() {
+    return request<{ extracted: number; memories: Memory[] }>('/api/v1/memories/extract', { method: 'POST' });
+  },
+  testAiSettings(input: TestAiSettingsInput) {
+    return request<{ results: Partial<Record<AiCap, CapTestResult>> }>('/api/v1/settings/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  getPushSettings() {
+    return request<PushSettings>('/api/v1/settings/push');
+  },
+  savePushSettings(input: SavePushInput) {
+    return request<PushSettings>('/api/v1/settings/push', { method: 'PUT', body: JSON.stringify(input) });
+  },
+  testPush(channel: PushChannel) {
+    return request<{ ok: boolean; detail: string }>('/api/v1/settings/push/test', {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    });
+  },
+  pushWeeklyReport(id: string, channels?: PushChannel[]) {
+    return request<{ results: PushResult[] }>(`/api/v1/weekly/reports/${id}/push`, {
+      method: 'POST',
+      body: JSON.stringify(channels ? { channels } : {}),
+    });
+  },
+  listTopicSummaries() {
+    return request<TopicSummary[]>('/api/v1/topics/summaries');
+  },
+  summarizeTopic(topic: string) {
+    return request<TopicSummary & { fragments: number }>('/api/v1/topics/summarize', {
+      method: 'POST',
+      body: JSON.stringify({ topic }),
+    });
+  },
+  listReports(type: 'daily' | 'weekly') {
+    return request<WeeklyReport[]>(`/api/v1/reports?type=${type}`);
+  },
+  generateReport(type: 'daily' | 'weekly', date?: string) {
+    return request<{ period_type: string; week_start: string; week_end: string; summary: WeeklyReport['summary'] }>(
+      '/api/v1/reports/generate',
+      { method: 'POST', body: JSON.stringify(date ? { type, date } : { type }) },
+    );
+  },
+  listWeeklyReports() {
+    return request<WeeklyReport[]>('/api/v1/weekly/reports');
+  },
+  generateWeeklyReport(weekStart?: string) {
+    return request<{ week_start: string; summary: WeeklyReport['summary'] }>('/api/v1/weekly/generate', {
+      method: 'POST',
+      body: JSON.stringify(weekStart ? { week_start: weekStart } : {}),
+    });
+  },
+  backfillEmbeddings() {
+    return request<{ total: number; embedded: number }>('/api/v1/embeddings/backfill', {
+      method: 'POST',
+    });
+  },
+
+  // ---- 账户 ----
+  requestOtp(target: string) {
+    return request<{ ok: boolean; dev_code?: string }>('/api/v1/auth/request-otp', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+  },
+  verifyOtp(input: { target: string; code: string; device_name?: string; platform?: string; device_id?: string }) {
+    return request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/verify', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  me() {
+    return request<MeResponse>('/api/v1/me');
+  },
+
+  /** 上传文件到对象存储（MinIO），返回对象 key 与访问路径 */
+  async uploadFile(file: Blob, filename: string): Promise<UploadResult> {
+    const form = new FormData();
+    form.append('file', file, filename);
+    const res = await fetch(API_BASE + '/api/v1/uploads', {
+      method: 'POST',
+      body: form,
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error ?? `上传失败 (${res.status})`);
+    }
+    return res.json() as Promise<UploadResult>;
+  },
+
+  fetchLink(url: string) {
+    return request<LinkInfo>('/api/v1/links/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  ocrImage(key: string) {
+    return request<TextResult>('/api/v1/ocr', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+  },
+
+  transcribeAudio(key: string) {
+    return request<TextResult>('/api/v1/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
+  },
+};
+
+/**
+ * 建立 WebSocket 实时同步连接，断线自动重连。
+ * 返回关闭函数。
+ */
+export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (ok: boolean) => void): () => void {
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let retry = 0;
+  let timer: number | undefined;
+
+  const open = () => {
+    if (closed) return;
+    const token = getToken();
+    const base = API_BASE.replace(/^http/, 'ws');
+    const url = `${base}/api/v1/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      schedule();
+      return;
+    }
+    ws.onopen = () => {
+      retry = 0;
+      onStatus?.(true);
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as SyncMessage;
+        if (msg?.type === 'fragment') onMessage(msg);
+      } catch {
+        /* 忽略非 JSON 消息 */
+      }
+    };
+    ws.onclose = () => {
+      onStatus?.(false);
+      ws = null;
+      schedule();
+    };
+    ws.onerror = () => {
+      try {
+        ws?.close();
+      } catch {
+        /* 忽略 */
+      }
+    };
+  };
+
+  const schedule = () => {
+    if (closed) return;
+    retry = Math.min(retry + 1, 6);
+    timer = window.setTimeout(open, Math.min(1000 * 2 ** (retry - 1), 15000));
+  };
+
+  open();
+
+  return () => {
+    closed = true;
+    window.clearTimeout(timer);
+    try {
+      ws?.close();
+    } catch {
+      /* 忽略 */
+    }
+  };
+}

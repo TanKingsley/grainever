@@ -1,0 +1,1541 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { emit, listen } from '@tauri-apps/api/event';
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
+import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
+import { API_BASE, api, ApiError, connectSync, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
+import { createWithOffline, isNetworkError } from '../lib/offline';
+import { Icon, type IconName } from '../components/Icon';
+import { CatChip, dayBucket, fmtDate, fmtTime, FragCard, kindMeta, Logo, StratBar } from '../components/ui';
+import Composer from '../components/Composer';
+import AuthModal from '../components/AuthModal';
+import SettingsView from '../components/SettingsView';
+import FragmentDrawer from '../components/FragmentDrawer';
+import TopicsView from '../components/TopicsView';
+
+type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly';
+
+const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
+  { k: 'timeline', icon: 'list', t: '时间线' },
+  { k: 'todo', icon: 'check', t: '待办看板' },
+  { k: 'topics', icon: 'tag', t: '主题' },
+  { k: 'weekly', icon: 'chart', t: '报告' },
+];
+
+const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
+  { k: '全部', v: 'all' },
+  { k: '语音', v: 'voice' },
+  { k: '文字', v: 'text' },
+  { k: '图片', v: 'image' },
+  { k: '链接', v: 'link' },
+];
+
+const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
+const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', email: '邮箱' };
+
+const HEAT_DAYS = 14;
+// 只统计 9:00–24:00，均分成 6 行（每行 2.5 小时）
+const HEAT_START_HOUR = 9;
+const HEAT_ROWS = 6;
+const HEAT_ROW_HOURS = (24 - HEAT_START_HOUR) / HEAT_ROWS;
+const HEAT_ROW_LABELS = Array.from({ length: HEAT_ROWS }, (_, r) => {
+  const fmt = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${h % 1 === 0 ? '00' : '30'}`;
+  const from = HEAT_START_HOUR + r * HEAT_ROW_HOURS;
+  return `${fmt(from)}–${fmt(from + HEAT_ROW_HOURS)}`;
+});
+
+/**
+ * 近 14 天记录热力：每列代表一天（左旧右新，最右是今天），
+ * 每行代表 9:00–24:00 均分后的一个时间段（共 6 行，每行 2.5 小时），不显示行名。
+ */
+function heat14BySlot(fragments: Fragment[]) {
+  const today = new Date();
+  const days: Date[] = [];
+  for (let i = HEAT_DAYS - 1; i >= 0; i--) {
+    days.push(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i));
+  }
+  const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const index = new Map<string, number>();
+  days.forEach((d, i) => index.set(dayKey(d), i));
+
+  const counts: number[][] = Array.from({ length: HEAT_ROWS }, () =>
+    new Array<number>(HEAT_DAYS).fill(0),
+  );
+  for (const f of fragments) {
+    const d = new Date(f.created_at);
+    const col = index.get(dayKey(d));
+    if (col === undefined) continue;
+    const hour = d.getHours() + d.getMinutes() / 60;
+    const row = Math.floor((hour - HEAT_START_HOUR) / HEAT_ROW_HOURS);
+    if (row < 0 || row >= HEAT_ROWS) continue; // 9:00 之前的记录不计入热力
+    counts[row][col]++;
+  }
+  const level = (n: number) => (n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : 3);
+  const grid = counts.map((row) => row.map(level));
+  const dayTotals = days.map((_, col) => level(counts.reduce((sum, row) => sum + row[col], 0)));
+  return { grid, dayTotals, days };
+}
+
+function streakDays(fragments: Fragment[]) {
+  const days = new Set<string>();
+  for (const f of fragments) {
+    const d = new Date(f.created_at);
+    days.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
+  }
+  let streak = 0;
+  const cur = new Date();
+  for (;;) {
+    const key = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
+    if (days.has(key)) {
+      streak++;
+      cur.setDate(cur.getDate() - 1);
+    } else if (streak === 0 && days.size > 0) {
+      // 今天还没记录时，从昨天开始算
+      cur.setDate(cur.getDate() - 1);
+      const yk = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
+      if (!days.has(yk)) break;
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
+export default function MainLibrary() {
+  const [fragments, setFragments] = useState<Fragment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [view, setView] = useState<View>('timeline');
+
+  const [kindFilter, setKindFilter] = useState<FragmentKind | 'all'>('all');
+  const [catFilter, setCatFilter] = useState<Category | null>(null);
+  const [topicFilter, setTopicFilter] = useState<string | null>(null);
+
+  const [query, setQuery] = useState('');
+  const [submitted, setSubmitted] = useState('');
+  const [hits, setHits] = useState<Fragment[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [hitCat, setHitCat] = useState<Category | 'all'>('all');
+  const [answer, setAnswer] = useState<{ text: string; source: string; semantic: boolean; memories?: number } | null>(null);
+  const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
+
+  const [topicSel, setTopicSel] = useState<string | null>(null);
+
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [freshId, setFreshId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toast, setToast] = useState('');
+  const toastTimerRef = useRef<number | undefined>(undefined);
+  const [hitKind, setHitKind] = useState<FragmentKind | 'all'>('all');
+  const [hitRange, setHitRange] = useState<'all' | '7' | '30'>('all');
+  const [topQuery, setTopQuery] = useState('');
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authVersion, setAuthVersion] = useState(0);
+  const [syncOk, setSyncOk] = useState(false);
+  const [autostart, setAutostart] = useState(false);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const topSearchRef = useRef<HTMLInputElement>(null);
+  const fragmentsRef = useRef<Fragment[]>([]);
+  fragmentsRef.current = fragments;
+  const localCreatedRef = useRef<Set<string>>(new Set());
+
+  const petSay = (anim: string, say: string) => {
+    void emit('pet-action', { anim, say }).catch(() => undefined);
+  };
+
+  const applyList = (list: Fragment[]) => {
+    // 按 id 去重后再排序，防止任何来源的重复记录
+    const map = new Map<string, Fragment>();
+    for (const f of list) map.set(f.id, f);
+    setFragments([...map.values()].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)));
+  };
+
+  // 幂等写入：存在则替换，不存在则插入，始终按创建时间倒序
+  const upsertLocal = (fs: Fragment[], f: Fragment) => {
+    const exists = fs.some((x) => x.id === f.id);
+    const next = exists ? fs.map((x) => (x.id === f.id ? f : x)) : [f, ...fs];
+    return [...next].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at));
+  };
+
+  const reload = async () => {
+    try {
+      const list = await api.listFragments();
+      applyList(list);
+      setError('');
+      void cacheReplaceFragments(list);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '加载失败，请确认服务端已启动');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 启动：先读本地 SQLite 缓存（离线可看），再拉服务端数据
+  useEffect(() => {
+    void (async () => {
+      const cached = await loadCachedFragments();
+      if (cached.length) {
+        setFragments(cached);
+        setLoading(false);
+      }
+      if (getToken()) {
+        api
+          .me()
+          .then(setMe)
+          .catch(() => undefined);
+      }
+      await reload();
+      void flushOutbox();
+    })();
+    api
+      .aiStatus()
+      .then(setAiStatus)
+      .catch(() => undefined);
+    isAutostartEnabled()
+      .then(setAutostart)
+      .catch(() => undefined);
+  }, []);
+
+  // 每日提醒：优先提醒到期待办；没有待办时，捞一条一周前的旧记录让宠物问一句「还记得吗」
+  useEffect(() => {
+    if (loading) return;
+    const today = new Date().toDateString();
+    const key = 'grainever-remind-date';
+    try {
+      if (localStorage.getItem(key) === today) return;
+    } catch {
+      return;
+    }
+    const live = fragments.filter((f) => !f.deleted_at);
+    const due = live.filter((f) => f.cat === 'todo' && !f.done && f.due_label);
+    if (due.length) {
+      try {
+        localStorage.setItem(key, today);
+      } catch {
+        /* 忽略 */
+      }
+      const first = due[0].content.slice(0, 18);
+      petSay('attack', `有 ${due.length} 条到期待办：「${first}${due[0].content.length > 18 ? '…' : ''}」`);
+      return;
+    }
+    const weekAgo = Date.now() - 7 * 86400000;
+    const old = live.filter((f) => +new Date(f.created_at) < weekAgo);
+    if (!old.length) return;
+    try {
+      localStorage.setItem(key, today);
+    } catch {
+      /* 忽略 */
+    }
+    const dayNum = Math.floor(Date.now() / 86400000);
+    const pick = old[dayNum % old.length];
+    const text = (pick.summary || pick.content).slice(0, 24);
+    setTimeout(() => petSay('idle', `还记得这条吗？「${text}${(pick.summary || pick.content).length > 24 ? '…' : ''}」`), 2500);
+  }, [loading, fragments]);
+
+  // WebSocket 实时同步：其他设备（或宠物窗口）写入的碎片即时出现
+  useEffect(() => {
+    const applyMsg = (msg: SyncMessage) => {
+      const f = msg.fragment;
+      void cachePutFragment(f);
+      const existed = fragmentsRef.current.some((x) => x.id === f.id);
+      setFragments((fs) => {
+        if (msg.action === 'delete' || f.deleted_at) return fs.filter((x) => x.id !== f.id);
+        return upsertLocal(fs, f);
+      });
+      // 其他端新记的碎片 → 宠物冒泡提醒（本窗口自己创建的不重复提醒）
+      if (msg.action === 'upsert' && !f.deleted_at && !existed) {
+        const selfCreated = localCreatedRef.current.has(f.id);
+        localCreatedRef.current.delete(f.id);
+        if (!selfCreated && f.source !== '宠物' && f.source !== '电脑') {
+          const catLabel = f.cat ? CATS[f.cat].label : '未分类';
+          petSay('attack', `新碎片已归入「${catLabel}${f.topic ? ' · #' + f.topic : ''}」`);
+        }
+      }
+    };
+    const close = connectSync(applyMsg, setSyncOk);
+    return close;
+  }, [authVersion]);
+
+  // 联网 / WebSocket 恢复后自动补推离线队列；另外每 15 秒尝试一次
+  useEffect(() => {
+    if (syncOk) void flushOutbox();
+  }, [syncOk]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void flushOutbox();
+    }, 15000);
+    const onOnline = () => void flushOutbox();
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (view === 'search') searchRef.current?.focus();
+  }, [view]);
+
+  // ⌘K / Ctrl+K：回到时间线并聚焦顶部搜索框
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setView('timeline');
+        window.setTimeout(() => topSearchRef.current?.focus(), 40);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  // 托盘菜单「记一条碎片」→ 打开主窗口并展开输入框
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen('open-composer', () => {
+      setView('timeline');
+      setComposerOpen(true);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const active = useMemo(() => fragments.filter((f) => !f.deleted_at), [fragments]);
+
+  const counts = useMemo(() => {
+    const c: Record<Category, number> = { proj: 0, think: 0, know: 0, todo: 0 };
+    for (const f of active) if (f.cat) c[f.cat]++;
+    return c;
+  }, [active]);
+
+  const topics = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const f of active) if (f.topic) m.set(f.topic, (m.get(f.topic) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [active]);
+
+  const todos = useMemo(() => active.filter((f) => f.cat === 'todo'), [active]);
+  const pendingTodos = todos.filter((t) => !t.done);
+
+  const heat = useMemo(() => heat14BySlot(active), [active]);
+  const streak = useMemo(() => streakDays(active), [active]);
+
+  const timeline = useMemo(
+    () =>
+      active.filter(
+        (f) =>
+          (kindFilter === 'all' || f.kind === kindFilter) &&
+          (!catFilter || f.cat === catFilter) &&
+          (!topicFilter || f.topic === topicFilter),
+      ),
+    [active, kindFilter, catFilter, topicFilter],
+  );
+
+  const grouped = useMemo(() => {
+    const groups: { key: string; label: string; items: Fragment[] }[] = [];
+    for (const f of timeline) {
+      const b = dayBucket(f.created_at);
+      let g = groups.find((x) => x.key === b.key);
+      if (!g) {
+        g = { key: b.key, label: b.label, items: [] };
+        groups.push(g);
+      }
+      g.items.push(f);
+    }
+    return groups;
+  }, [timeline]);
+
+  /** 收到 409 冲突：保留服务端最新版本，同时把本地修改存成一条「冲突副本」，提示用户合并 */
+  const handleUpdateConflict = async (e: ApiError, localFrag: Fragment | undefined) => {
+    const current = e.body?.current as Fragment | undefined;
+    if (current) {
+      setFragments((fs) => upsertLocal(fs, current));
+      void cachePutFragment(current);
+    }
+    if (localFrag && localFrag.content.trim() && !localFrag.id.startsWith('local-')) {
+      try {
+        const copy = await api.createFragment({
+          client_id: crypto.randomUUID(),
+          kind: localFrag.kind,
+          content: localFrag.content,
+          source: localFrag.source,
+          meta: { ...(localFrag.meta ?? {}), conflictCopy: true, src: '冲突副本' },
+        });
+        setFragments((fs) => upsertLocal(fs, copy));
+        void cachePutFragment(copy);
+      } catch {
+        /* 副本创建失败时至少保留服务端版本 */
+      }
+    }
+    showToast('检测到同步冲突，两条记录都已保留，请手动合并');
+    petSay('attack', '检测到同步冲突，两条记录都给你留着了');
+  };
+
+  const toggleTodo = async (t: Fragment) => {
+    const nextDone = !t.done;
+    const optimistic: Fragment = {
+      ...t,
+      done: nextDone,
+      meta: { ...(t.meta ?? {}), pendingUpdate: true },
+    };
+    try {
+      const updated = await api.updateFragment(t.id, { done: nextDone, base_updated_at: t.updated_at });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => upsertLocal(fs, optimistic));
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', { id: t.id, patch: { done: nextDone }, base_updated_at: t.updated_at, local: optimistic });
+        showToast('网络不可用，已先改本地，联网后自动同步');
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        return;
+      }
+      setError(e instanceof Error ? e.message : '更新失败');
+    }
+  };
+
+  const runSearch = async (q: string) => {
+    const text = q.trim();
+    if (!text || searching) return;
+    setQuery(text);
+    setSubmitted(text);
+    setHitCat('all');
+    setHitKind('all');
+    setHitRange('all');
+    setSearching(true);
+    setAnswer(null);
+    try {
+      const res = await api.ask(text);
+      setHits(res.hits);
+      setAnswer({ text: res.answer, source: res.answer_source, semantic: res.semantic, memories: res.memories_used ?? 0 });
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '检索失败');
+      setHits([]);
+      setAnswer({ text: '检索失败，请确认服务端已启动。', source: 'template', semantic: false });
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const openTopic = (t: string) => {
+    setTopicFilter(t);
+    setCatFilter(null);
+    setView('timeline');
+  };
+
+  // 侧栏「分类」不再是单独页面，而是作为时间线的归属筛选
+  const toggleCategory = (k: Category) => {
+    setCatFilter((cur) => (cur === k ? null : k));
+    setTopicFilter(null);
+    setView('timeline');
+  };
+
+  const togglePet = () => {
+    void invoke('toggle_pet').catch((e) => setError('唤出宠物失败：' + String(e)));
+  };
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2400);
+  };
+
+  const flushingRef = useRef(false);
+
+  /** 清空离线写队列：按顺序补推 create / update / delete（失败的网络错误留待下次重试） */
+  const flushOutbox = async () => {
+    if (flushingRef.current) return;
+    flushingRef.current = true;
+    let synced = 0;
+    try {
+      const ops = await listOutbox();
+      for (const op of ops) {
+        try {
+          const payload = JSON.parse(op.payload) as Record<string, unknown>;
+          if (op.op === 'create') {
+            const input = payload as unknown as Parameters<typeof api.createFragment>[0];
+            const f = await api.createFragment(input);
+            await removeOutbox(op.seq);
+            const conflict = !!(f.meta && (f.meta as Record<string, unknown>)._conflict);
+            setFragments((fs) => {
+              const cleaned = fs.filter(
+                (x) => !(x.id.startsWith('local-') && x.client_id === input.client_id),
+              );
+              return upsertLocal(cleaned, f);
+            });
+            void cachePutFragment(f);
+            synced++;
+            if (conflict) {
+              showToast('检测到同步冲突，两条记录都已保留，请手动合并');
+              petSay('attack', '检测到同步冲突，两条记录都给你留着了');
+            }
+          } else if (op.op === 'update') {
+            const id = payload.id as string;
+            const patch = payload.patch as Record<string, unknown>;
+            try {
+              const updated = await api.updateFragment(id, {
+                ...(patch as object),
+                base_updated_at: payload.base_updated_at as string,
+              });
+              await removeOutbox(op.seq);
+              setFragments((fs) => upsertLocal(fs, updated));
+              void cachePutFragment(updated);
+              synced++;
+            } catch (e) {
+              if (e instanceof ApiError && e.status === 409) {
+                await removeOutbox(op.seq);
+                await handleUpdateConflict(e, payload.local as Fragment | undefined);
+                synced++;
+              } else if (e instanceof ApiError && e.status === 404) {
+                await removeOutbox(op.seq);
+              } else {
+                throw e;
+              }
+            }
+          } else if (op.op === 'delete') {
+            try {
+              await api.deleteFragment(payload.id as string);
+            } catch (e) {
+              if (!(e instanceof ApiError && e.status === 404)) throw e;
+            }
+            await removeOutbox(op.seq);
+            synced++;
+          }
+        } catch (e) {
+          if (isNetworkError(e)) break;
+          // 其他异常：丢弃该条避免卡死队列，记录到控制台
+          console.warn('离线操作同步失败，已跳过', e);
+          await removeOutbox(op.seq);
+        }
+      }
+    } finally {
+      flushingRef.current = false;
+    }
+    if (synced > 0) showToast(`已同步 ${synced} 条离线操作`);
+  };
+
+  const changeCat = async (f: Fragment, cat: Category) => {
+    const optimistic: Fragment = { ...f, cat, meta: { ...(f.meta ?? {}), pendingUpdate: true } };
+    try {
+      const updated = await api.updateFragment(f.id, { cat, base_updated_at: f.updated_at });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+      showToast(cat === 'todo' ? '已转为待办' : `已改为「${CATS[cat].label}」`);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => upsertLocal(fs, optimistic));
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', { id: f.id, patch: { cat }, base_updated_at: f.updated_at, local: optimistic });
+        showToast('网络不可用，已先改本地，联网后自动同步');
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        return;
+      }
+      setError(e instanceof Error ? e.message : '修改失败');
+    }
+  };
+
+  const removeFrag = async (f: Fragment) => {
+    if (f.id.startsWith('local-')) {
+      // 尚未同步的本地记录：直接从队列里移除
+      const ops = await listOutbox();
+      for (const op of ops) {
+        if (op.op === 'create') {
+          try {
+            const p = JSON.parse(op.payload) as { client_id?: string };
+            if (p.client_id && p.client_id === f.client_id) await removeOutbox(op.seq);
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }
+      setFragments((fs) => fs.filter((x) => x.id !== f.id));
+      showToast('已删除本地待同步记录');
+      return;
+    }
+    try {
+      const deleted = await api.deleteFragment(f.id);
+      void cachePutFragment(deleted);
+      setFragments((fs) => fs.filter((x) => x.id !== f.id));
+      showToast('已删除');
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => fs.filter((x) => x.id !== f.id));
+        await enqueueOutbox('delete', { id: f.id });
+        showToast('网络不可用，已先本地删除，联网后同步');
+        return;
+      }
+      setError(e instanceof Error ? e.message : '删除失败');
+    }
+  };
+
+  // macOS 服务菜单「发送至拾穗」：其他应用选中的文字通过 Rust 侧转过来，自动归类入库
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<string>('send-selected-text', async (ev) => {
+      const content = (ev.payload ?? '').trim();
+      if (!content) return;
+      try {
+        const f = await createWithOffline({
+          client_id: crypto.randomUUID(),
+          kind: 'text',
+          content,
+          raw_text: content,
+          source: '选中即送',
+          meta: { src: '选中即送' },
+        });
+        localCreatedRef.current.add(f.id);
+        setFragments((fs) => upsertLocal(fs, f));
+        void cachePutFragment(f);
+        const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
+        const label = `${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}`;
+        showToast(pending ? '网络不可用，选中文字已先存本地' : `已收下选中文字，归入「${label}」`);
+        if (!pending) petSay('attack', `已收下选中的文字，归入「${label}」`);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : '发送选中文字失败');
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  const filteredHits = hits.filter((h) => {
+    if (hitCat !== 'all' && h.cat !== hitCat) return false;
+    if (hitKind !== 'all' && h.kind !== hitKind) return false;
+    if (hitRange !== 'all') {
+      const days = hitRange === '7' ? 7 : 30;
+      if (+new Date(h.created_at) < Date.now() - days * 86400000) return false;
+    }
+    return true;
+  });
+
+  const rail = (
+    <div className="dk-rail">
+      {active.length === 0 ? (
+        <div className="dk-panel dk-guide">
+          <div className="h">
+            <Icon name="spark" size={14} />
+            开始使用
+          </div>
+          <ol>
+            <li>点顶部「记一条」或按 Alt+Space 让宠物帮你记</li>
+            <li>AI 会自动生成摘要、归属、标签与待办</li>
+            <li>记录多了之后，这里会出现主题筛选与记录热力</li>
+          </ol>
+        </div>
+      ) : (
+        <>
+          {topics.length > 0 && (
+            <div className="dk-panel">
+              <div className="h">
+                <Icon name="tag" size={14} />
+                主题
+                <span className="more">点击筛选</span>
+              </div>
+              <div className="dk-topics">
+                {topics.slice(0, 8).map(([t, n]) => (
+                  <span
+                    key={t}
+                    className={'dk-topic' + (topicFilter === t ? ' big on' : '')}
+                    onClick={() => openTopic(t)}
+                  >
+                    #{t}
+                    <span className="x">{n}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {active.length >= 8 && (
+            <div className="dk-panel">
+              <div className="h">
+                <Icon name="calendar" size={14} />
+                记录热力
+                <span className="more">近 14 天</span>
+              </div>
+              <div className="dk-heatgrid14">
+                {heat.grid.map((row, r) =>
+                  row.map((v, col) => (
+                    <i
+                      key={`${r}-${col}`}
+                      style={{ background: HEAT_COLORS[v] }}
+                      title={`${fmtDate(heat.days[col].toISOString())} ${HEAT_ROW_LABELS[r]}`}
+                    />
+                  )),
+                )}
+              </div>
+              <div className="dk-heat-lab">
+                <span>{fmtDate(heat.days[0].toISOString())}</span>
+                <span>今天</span>
+              </div>
+            </div>
+          )}
+
+          {todos.length > 0 && (
+            <div className="dk-panel">
+              <div className="h">
+                <Icon name="clock" size={14} />
+                待办
+                <span className="more" style={{ cursor: 'pointer' }} onClick={() => setView('todo')}>
+                  看板
+                  <Icon name="chev" size={11} />
+                </span>
+              </div>
+              {todos.slice(0, 3).map((t) => (
+                <div className="dk-duerow" key={t.id}>
+                  <span
+                    className={'wk-check' + (t.done ? ' on' : '')}
+                    onClick={() => void toggleTodo(t)}
+                  />
+                  <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
+                  <span className="due">{t.due_label || '待确认'}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {active.length > 0 && active.length < 8 && (
+            <div className="dk-panel">
+              <div className="h">
+                <Icon name="spark" size={14} />
+                小提示
+              </div>
+              <div className="dk-muted">
+                记录达到 8 条后会在这里显示 14 天记录热力。到期待办会自动出现在这里，也可以去「待办看板」查看。
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  const pageTop = (title: string, sub: string, extra?: React.ReactNode) => (
+    <div className="dk-top" style={{ paddingBottom: 18 }}>
+      <div>
+        <h1>{title}</h1>
+        <div className="sub">{sub}</div>
+      </div>
+      {extra}
+      <div
+        className={'dk-avatar' + (getToken() ? ' on' : '')}
+        style={{ marginLeft: extra ? undefined : 'auto' }}
+        title={me ? '管理账户' : '点击登录'}
+        onClick={() => setAuthOpen(true)}
+      >
+        {(me?.user.display_name || '拾').slice(0, 1)}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="dk">
+      <aside className="dk-side">
+        <div className="dk-brand">
+          <Logo size={30} />
+          <div>
+            <div className="name">拾穗</div>
+            <div className="sub">碎片沉淀助手</div>
+          </div>
+        </div>
+
+        <nav className="dk-nav">
+          {PRIMARY_NAV.map((it) => (
+            <span
+              key={it.k}
+              className={'it' + (view === it.k ? ' on' : '')}
+              onClick={() => {
+                setView(it.k);
+                if (it.k === 'timeline') {
+                  if (topicFilter) setTopicFilter(null);
+                  if (catFilter) setCatFilter(null);
+                }
+              }}
+            >
+              <Icon name={it.icon} size={16} sw={1.6} />
+              {it.t}
+              {it.k === 'todo' && pendingTodos.length ? <span className="n">{pendingTodos.length}</span> : null}
+            </span>
+          ))}
+
+        </nav>
+
+        <div className="dk-side-sep" />
+        <div className="dk-side-h">分类</div>
+        {(Object.keys(CATS) as Category[]).map((k) => (
+          <span
+            key={k}
+            className={'dk-cat' + (view === 'timeline' && catFilter === k ? ' on' : '')}
+            style={{ cursor: 'pointer' }}
+            onClick={() => toggleCategory(k)}
+          >
+            <i className="dot" style={{ background: CATS[k].color }} />
+            {CATS[k].label}
+            <span className="n">{counts[k]}</span>
+          </span>
+        ))}
+
+        <span
+          className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Icon name="settings" size={15} sw={1.6} />
+          设置
+        </span>
+
+        <div className="dk-streak">
+          <div className="t">
+            <Icon name="chart" size={14} />
+            连续记录 {streak} 天
+          </div>
+          <div className="heat">
+            {heat.dayTotals.map((v, i) => (
+              <i
+                key={i}
+                style={{ background: HEAT_COLORS[v] }}
+                title={`${fmtDate(heat.days[i].toISOString())}`}
+              />
+            ))}
+          </div>
+          <div className="d">近 14 天 · 桌面 / 手机 / 平板</div>
+          <label className="dk-autostart">
+            <input
+              type="checkbox"
+              checked={autostart}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setAutostart(next);
+                void (next ? enableAutostart() : disableAutostart())
+                  .then(() => isAutostartEnabled().then(setAutostart))
+                  .catch((err) => {
+                    setError('开机自启设置失败：' + String(err));
+                    setAutostart(!next);
+                  });
+              }}
+            />
+            开机自启（启动后驻留托盘）
+          </label>
+        </div>
+      </aside>
+
+      <main className="dk-main">
+        {error && <div className="dk-error">{error}</div>}
+
+        {view === 'timeline' && (
+          <>
+            <div className="dk-top">
+              <div>
+                <h1>沉淀库</h1>
+                <div className="sub">
+                  <Icon name="refresh" size={12} sw={1.8} />
+                  {active.length} 条碎片 · {loading ? '加载中…' : '已同步'}
+                  <span className={'sync-dot' + (syncOk ? ' on' : '')} title={syncOk ? '实时同步已连接' : '实时同步重连中'} />
+                  {syncOk ? '实时同步' : '离线缓存'}
+                </div>
+              </div>
+              <div className="dk-searchpill" onClick={() => topSearchRef.current?.focus()}>
+                <Icon name="search" size={16} />
+                <input
+                  ref={topSearchRef}
+                  value={topQuery}
+                  onChange={(e) => setTopQuery(e.target.value)}
+                  placeholder="问问过去的自己…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && topQuery.trim()) {
+                      const q = topQuery.trim();
+                      setTopQuery('');
+                      setQuery(q);
+                      void runSearch(q);
+                      setView('search');
+                    }
+                    if (e.key === 'Escape') {
+                      setTopQuery('');
+                      topSearchRef.current?.blur();
+                    }
+                  }}
+                />
+                <span className="kbd-hint">⌘K</span>
+              </div>
+              <button className="dk-btn" onClick={() => setComposerOpen((v) => !v)}>
+                <Icon name="pen" size={14} />
+                记一条
+              </button>
+              <button className="dk-icon-btn" title="唤出宠物（Alt+Space）" onClick={togglePet}>
+                <Icon name="spark" size={16} />
+              </button>
+              <div
+                className={'dk-avatar' + (getToken() ? ' on' : '')}
+                title={me ? `${me.user.display_name || me.user.email || '已登录'} · 点击管理账户` : '点击登录'}
+                onClick={() => setAuthOpen(true)}
+              >
+                {(me?.user.display_name || '拾').slice(0, 1)}
+              </div>
+            </div>
+
+            <div className="dk-strata">
+              <div className="lab">
+                <b>沉积构成</b>共 {active.length} 条 · 四色分层即四类归属
+              </div>
+              <StratBar counts={[counts.proj, counts.think, counts.know, counts.todo]} height={10} />
+              <div className="legend">
+                {(Object.keys(CATS) as Category[]).map((k) => (
+                  <span key={k}>
+                    <i className="dot" style={{ background: CATS[k].color }} />
+                    {CATS[k].label} <span className="c">{counts[k]}</span>
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="dk-cols">
+              <div className="dk-left dk-scroll">
+                {composerOpen && (
+                  <Composer
+                    onClose={() => setComposerOpen(false)}
+                    onError={(msg) => setError(msg)}
+                    onCreate={(f) => {
+                      localCreatedRef.current.add(f.id);
+                      setFragments((fs) => upsertLocal(fs, f));
+                      void cachePutFragment(f);
+                      setFreshId(f.id);
+                      setError('');
+                      setComposerOpen(false);
+                      const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
+                      showToast(
+                        pending
+                          ? '网络不可用，已先存本地，联网后自动同步'
+                          : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
+                      );
+                      window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
+                    }}
+                  />
+                )}
+
+                <div className="dk-tl-h" style={{ marginTop: 0 }}>
+                  <span className="t">
+                    时间线{catFilter ? ' · ' + CATS[catFilter].label : ''}
+                    {topicFilter ? ' · #' + topicFilter : ''}
+                  </span>
+                  {(topicFilter || catFilter) && (
+                    <span
+                      className="tag"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => {
+                        setTopicFilter(null);
+                        setCatFilter(null);
+                      }}
+                    >
+                      清除筛选 ✕
+                    </span>
+                  )}
+                  <div className="seg">
+                    {KIND_TABS.map((tab) => (
+                      <span
+                        key={tab.k}
+                        className={kindFilter === tab.v ? 'on' : ''}
+                        onClick={() => setKindFilter(tab.v)}
+                      >
+                        {tab.k}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {grouped.map((g) => (
+                  <div key={g.key}>
+                    <div className="dk-day">{g.label}</div>
+                    <div className="dk-frags">
+                      {g.items.map((f) => (
+                        <FragCard
+                          key={f.id}
+                          f={f}
+                          fresh={f.id === freshId}
+                          onOpen={() => setDetailId(f.id)}
+                          onSetCat={(cat) => void changeCat(f, cat)}
+                          onDelete={() => void removeFrag(f)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {loading && !active.length && (
+                  <div className="dk-frags">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div key={i} className="frag-card dk-frag sk-card">
+                        <div className="sk-line" style={{ width: '42%', height: 16 }} />
+                        <div className="sk-line" style={{ width: '94%' }} />
+                        <div className="sk-line" style={{ width: '68%' }} />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {!loading && !timeline.length && (
+                  <div className="dk-empty">
+                    <span className="dk-empty-ic">
+                      <Icon name="inbox" size={22} color="#96A29A" />
+                    </span>
+                    <span className="dk-empty-title">这里还没有碎片</span>
+                    <span className="dk-empty-sub">记一条试试，或者清除筛选条件</span>
+                    <button
+                      className="dk-empty-btn"
+                      onClick={() => {
+                        setKindFilter('all');
+                        setTopicFilter(null);
+                        setCatFilter(null);
+                        setComposerOpen(true);
+                      }}
+                    >
+                      记一条
+                    </button>
+                  </div>
+                )}
+              </div>
+              {rail}
+            </div>
+          </>
+        )}
+
+        {view === 'search' && (
+          <>
+            <div className="dk-top" style={{ paddingBottom: 18 }}>
+              <div>
+                <h1>智能检索</h1>
+                <div className="sub">用平常说话的方式，问过去的自己</div>
+              </div>
+              <button className="dk-btn ghost" style={{ marginLeft: 'auto' }} onClick={() => setView('timeline')}>
+                <Icon name="back" size={13} />
+                返回时间线
+              </button>
+              <div className="dk-avatar">拾</div>
+            </div>
+            <div className="dk-cols">
+              <div className="dk-left dk-scroll">
+                <div className="dk-search-hero">
+                  <div className="dk-query">
+                    <Icon name="search" size={19} color="#33604F" />
+                    <input
+                      ref={searchRef}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void runSearch(query);
+                      }}
+                      placeholder="用平常说话的方式，问过去的事…"
+                    />
+                    <span className="kbd" onClick={() => void runSearch(query)}>
+                      {searching ? '检索中…' : '回车'}
+                    </span>
+                  </div>
+                  {topics.length > 0 && (
+                    <div className="dk-query-hint">
+                      试试：
+                      {topics.slice(0, 4).map(([t]) => (
+                        <span key={t} className="suggest" onClick={() => void runSearch(t)}>
+                          #{t}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {aiStatus && (
+                    <div className="dk-ai-status">
+                      <span>问答：{aiStatus.llm ? 'LLM 已接入' : '模板回答（未配置 LLM）'}</span>
+                      <span>· 语义检索：{aiStatus.embedding ? '已启用' : '未配置'}</span>
+                    </div>
+                  )}
+                </div>
+
+                {submitted && (
+                  <>
+                    <div className="dk-answer">
+                      <div className="h">
+                        <Icon name="spark" size={14} sw={1.6} />
+                        拾穗的回答 · 基于你的原文
+                        {answer && (
+                          <span className="src-badge">
+                            {answer.source === 'llm' ? 'AI 归纳' : '模板'} · {answer.semantic ? '语义+关键词' : '关键词'}
+                            {(answer.memories ?? 0) > 0 ? ` · 参考 ${answer.memories} 条长期记忆` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <p>{answer ? answer.text : searching ? '正在翻找你的碎片…' : ''}</p>
+                    </div>
+
+                    <div className="dk-hits-h">
+                      命中碎片 · {filteredHits.length} 条
+                    </div>
+                    <div className="dk-filters-row">
+                      <div className="filters">
+                        {(['all', 'proj', 'think', 'know', 'todo'] as (Category | 'all')[]).map((k) => (
+                          <span
+                            key={k}
+                            className={hitCat === k ? 'on' : ''}
+                            onClick={() => setHitCat(k)}
+                          >
+                            {k === 'all' ? '全部归属' : CATS[k].label}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="filters">
+                        {KIND_TABS.map((tab) => (
+                          <span
+                            key={tab.k}
+                            className={hitKind === tab.v ? 'on' : ''}
+                            onClick={() => setHitKind(tab.v)}
+                          >
+                            {tab.k}
+                          </span>
+                        ))}
+                      </div>
+                      <div className="filters">
+                        {([
+                          ['all', '不限时间'],
+                          ['7', '近 7 天'],
+                          ['30', '近 30 天'],
+                        ] as const).map(([v, label]) => (
+                          <span
+                            key={v}
+                            className={hitRange === v ? 'on' : ''}
+                            onClick={() => setHitRange(v)}
+                          >
+                            {label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="dk-hits">
+                      {filteredHits.map((f) => (
+                        <FragCard
+                          key={f.id}
+                          f={f}
+                          highlight={submitted}
+                          onOpen={() => setDetailId(f.id)}
+                          onSetCat={(cat) => void changeCat(f, cat)}
+                          onDelete={() => void removeFrag(f)}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+              {rail}
+            </div>
+          </>
+        )}
+
+        {view === 'topics' && (
+          <TopicsView fragments={active} aiEnabled={!!aiStatus?.llm} onOpen={(f) => setDetailId(f.id)} />
+        )}
+
+        {view === 'todo' && (
+          <>
+            {pageTop('待办看板', 'AI 从碎片里识别时限，勾选即完成，全端同步')}
+            <div className="dk-scroll" style={{ maxWidth: 720, flex: 1 }}>
+              {todos.map((t) => (
+                <div key={t.id} className={'dk-todorow' + (t.done ? ' done' : '')}>
+                  <span className="ck" onClick={() => void toggleTodo(t)}>
+                    {t.done && <Icon name="check" size={12} sw={2.4} />}
+                  </span>
+                  <span className="t">{t.content}</span>
+                  {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
+                  <span className="due">{t.due_label || '待确认'}</span>
+                </div>
+              ))}
+              {!todos.length && (
+                <div className="dk-empty">
+                  <span className="dk-empty-ic">
+                    <Icon name="check" size={22} color="#96A29A" />
+                  </span>
+                  <span className="dk-empty-title">还没有待办</span>
+                  <span className="dk-empty-sub">记一条带时限的事（比如「明天前把方案发出去」），AI 会自动识别成待办</span>
+                  <button
+                    className="dk-empty-btn"
+                    onClick={() => {
+                      setView('timeline');
+                      setComposerOpen(true);
+                    }}
+                  >
+                    去记一条
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
+        {view === 'weekly' && <WeeklyView />}
+
+
+      </main>
+
+      {(() => {
+        const detail = detailId ? fragments.find((x) => x.id === detailId) : null;
+        if (!detail) return null;
+        return (
+          <FragmentDrawer
+            f={detail}
+            onClose={() => setDetailId(null)}
+            onSetCat={(cat) => void changeCat(detail, cat)}
+            onToggleDone={() => void toggleTodo(detail)}
+            onDelete={() => {
+              setDetailId(null);
+              void removeFrag(detail);
+            }}
+          />
+        );
+      })()}
+
+      {toast && <div className="dk-toast">{toast}</div>}
+
+      {settingsOpen && (
+        <SettingsView
+          onClose={() => setSettingsOpen(false)}
+          onSaved={() => {
+            api
+              .aiStatus()
+              .then(setAiStatus)
+              .catch(() => undefined);
+          }}
+        />
+      )}
+
+      {authOpen && (
+        <AuthModal
+          me={me}
+          onClose={() => setAuthOpen(false)}
+          onChanged={(info) => {
+            setMe(info);
+            setAuthVersion((v) => v + 1);
+            setFragments([]);
+            void reload();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function WeeklyView() {
+  const [reportType, setReportType] = useState<'daily' | 'weekly'>('daily');
+  const [reports, setReports] = useState<WeeklyReport[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [pushing, setPushing] = useState(false);
+  const [pushResults, setPushResults] = useState<PushResult[]>([]);
+  const [err, setErr] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const fmtDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const today = new Date();
+  // 日报：报告的是「昨天」的完整一天；周报：本周一
+  const yesterdayStr = fmtDateStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
+  const mondayStr = (() => {
+    const mon = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
+    return fmtDateStr(mon);
+  })();
+  const currentStart = reportType === 'daily' ? yesterdayStr : mondayStr;
+
+  // 仅加载已有报告，不在打开页面时即时调用模型生成（由定时任务或手动按钮触发）
+  const load = async (type: 'daily' | 'weekly') => {
+    setLoading(true);
+    try {
+      const list = (await api.listReports(type)).filter((r) => (r.period_type ?? 'weekly') === type);
+      setReports(list);
+      const cur = list.find((r) => r.week_start === currentStart);
+      setSelectedId(cur?.id ?? list[0]?.id ?? null);
+      setErr('');
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加载报告失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setSelectedId(null);
+    setPushResults([]);
+    void load(reportType);
+  }, [reportType]);
+
+
+  const regenerate = async () => {
+    if (generating) return;
+    setGenerating(true);
+    setErr('');
+    try {
+      // 日报生成「昨天」的完整日报；周报生成本周周报
+      if (reportType === 'daily') await api.generateReport('daily', yesterdayStr);
+      else await api.generateReport('weekly');
+      await load(reportType);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '生成失败');
+      setGenerating(false);
+    }
+  };
+
+  const selected = reports.find((r) => r.id === selectedId) ?? null;
+  const html = selected?.summary?.html ?? '';
+  const isLlm = selected?.summary?.html_source === 'llm' || selected?.summary?.summary_source === 'llm';
+  const isDailyReport = (selected?.period_type ?? reportType) === 'daily';
+
+  const pushReport = async () => {
+    if (!selected || pushing) return;
+    setErr('');
+    setPushing(true);
+    setPushResults([]);
+    try {
+      // 推送到「设置 → 报告推送」里启用且已配置的所有通道
+      const res = await api.pushWeeklyReport(selected.id);
+      setPushResults(res.results);
+      if (!res.results.length) {
+        setErr('没有可用的推送通道：请到「设置 → 报告推送」配置并启用至少一个通道');
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '推送失败');
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  const copyShare = async () => {
+    if (!selected) return;
+    try {
+      await navigator.clipboard.writeText(`${API_BASE}/r/${selected.id}`);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* 忽略 */
+    }
+  };
+
+  const periodText = selected
+    ? isDailyReport
+      ? selected.week_start
+      : `${selected.week_start} ~ ${selected.week_end}`
+    : reportType === 'daily'
+      ? '每天一份当日沉淀报告'
+      : '每周一份本周沉淀报告';
+
+  const weekdayLabel = (d: string) => '周' + '日一二三四五六'[new Date(`${d}T00:00:00`).getDay()];
+  const weekNumOf = (d: string) => {
+    const dt = new Date(`${d}T00:00:00`);
+    const t = new Date(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()));
+    const dayNum = t.getUTCDay() || 7;
+    t.setUTCDate(t.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+    return Math.ceil(((Number(t) - Number(yearStart)) / 86400000 + 1) / 7);
+  };
+  const monthGroups: { ym: string; items: WeeklyReport[] }[] = [];
+  for (const r of reports) {
+    const ym = r.week_start.slice(0, 7);
+    let g = monthGroups.find((x) => x.ym === ym);
+    if (!g) {
+      g = { ym, items: [] };
+      monthGroups.push(g);
+    }
+    g.items.push(r);
+  }
+
+  return (
+    <>
+      <div className="dk-top" style={{ paddingBottom: 12 }}>
+        <div>
+          <h1>报告</h1>
+          <div className="sub">
+            {selected
+              ? `${periodText} · 生成于 ${fmtDate(selected.generated_at)} ${fmtTime(selected.generated_at)}`
+              : '自动汇总本期碎片 · 模型生成 HTML 报告'}
+          </div>
+        </div>
+
+        <div className="report-tabs" style={{ marginLeft: 'auto' }}>
+          <span className={reportType === 'daily' ? 'on' : ''} onClick={() => setReportType('daily')}>
+            日报
+          </span>
+          <span className={reportType === 'weekly' ? 'on' : ''} onClick={() => setReportType('weekly')}>
+            周报
+          </span>
+        </div>
+
+        <button
+          className="dk-btn ghost"
+          disabled={!selected || pushing}
+          onClick={() => void pushReport()}
+          title="推送到设置里已启用且已配置的平台"
+        >
+          <Icon name="send" size={13} sw={1.8} />
+          {pushing ? '推送中…' : '推送到平台'}
+        </button>
+        <button className="dk-btn ghost" disabled={generating} onClick={() => void regenerate()}>
+          <Icon name="refresh" size={13} sw={1.9} />
+          {generating ? '生成中…' : reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
+        </button>
+        <div className="dk-avatar">拾</div>
+      </div>
+
+      {err && <div className="dk-error">{err}</div>}
+
+      <div className="report-body">
+        <aside className="report-timeline">
+          <div className="rt-head">
+            <span>{reportType === 'daily' ? '日报时间线' : '周报时间线'}</span>
+            <em>{reports.length} 份</em>
+          </div>
+          <div className="rt-list">
+            {loading && !reports.length && <div className="rt-empty">加载中…</div>}
+            {!loading && !reports.length && (
+              <div className="rt-empty">还没有{reportType === 'daily' ? '日报' : '周报'}</div>
+            )}
+            {monthGroups.map((g) => (
+              <div key={g.ym} className="rt-group">
+                <div className="rt-month">
+                  {g.ym.slice(0, 4)} 年 {Number(g.ym.slice(5, 7))} 月
+                </div>
+                <div className="rt-items">
+                  {g.items.map((r) => {
+                    const on = r.id === selectedId;
+                    const isCur = r.week_start === currentStart;
+                    return (
+                      <button
+                        key={r.id}
+                        className={'rt-item' + (on ? ' on' : '')}
+                        onClick={() => setSelectedId(r.id)}
+                      >
+                        <span className="rt-dot" />
+                        <span className="rt-card">
+                          {reportType === 'daily' ? (
+                            <span className="rt-row">
+                              <span className="rt-day">{Number(r.week_start.slice(8, 10))}</span>
+                              <span className="rt-daymeta">
+                                <b>{weekdayLabel(r.week_start)}</b>
+                                <i>日报</i>
+                              </span>
+                              {isCur && <em className="rt-badge">昨日</em>}
+                            </span>
+                          ) : (
+                            <span className="rt-row">
+                              <span className="rt-week">W{weekNumOf(r.week_start)}</span>
+                              <span className="rt-daymeta">
+                                <b>
+                                  {fmtDate(r.week_start)} – {fmtDate(r.week_end)}
+                                </b>
+                                <i>周报</i>
+                              </span>
+                              {isCur && <em className="rt-badge">本周</em>}
+                            </span>
+                          )}
+                          <span className="rt-foot">
+                            {fmtDate(r.generated_at)} {fmtTime(r.generated_at)} 生成
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+
+        <div className="report-main">
+          {pushResults.length > 0 && (
+            <div className="report-push-results">
+              {pushResults.map((r) => (
+                <span key={r.channel} className={'push-chip' + (r.ok ? ' ok' : ' err')}>
+                  {r.ok ? '✓' : '✗'} {CHANNEL_LABEL[r.channel] ?? r.channel}：{r.detail}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="dk-scroll report-scroll">
+            {loading ? (
+              <div className="report-skel">
+                <div className="sk-line" style={{ width: 220, height: 26 }} />
+                <div className="sk-line" style={{ width: '100%', height: 120, marginTop: 16 }} />
+                <div className="sk-line" style={{ width: '100%', height: 160 }} />
+              </div>
+            ) : !selected ? (
+              <div className="dk-empty">
+                <span className="dk-empty-ic">
+                  <Icon name="chart" size={22} color="#96A29A" />
+                </span>
+                <span className="dk-empty-title">还没有{reportType === 'daily' ? '日报' : '周报'}</span>
+                <span className="dk-empty-sub">
+                  {reportType === 'daily'
+                    ? '每日报告会在次日上午 06:00 自动生成（可在设置里改时间）；也可以现在手动生成昨天的日报'
+                    : '点右上角可立即生成本周报告，或在设置里开启每周自动生成'}
+                </span>
+                <button className="dk-empty-btn" onClick={() => void regenerate()}>
+                  {reportType === 'daily' ? '生成昨日日报' : '生成本周报告'}
+                </button>
+              </div>
+            ) : html ? (
+              <>
+                <div className="report-doc" dangerouslySetInnerHTML={{ __html: html }} />
+                <div className="report-foot">
+                  <span className={'report-src' + (isLlm ? ' ai' : '')}>
+                    <i />
+                    {isLlm ? 'AI 生成报告' : '模板生成报告'}
+                  </span>
+                  <span className="report-share">
+                    分享链接：
+                    <code>
+                      {API_BASE}/r/{selected.id}
+                    </code>
+                    <button onClick={() => void copyShare()}>{copied ? '已复制' : '复制'}</button>
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div className="dk-empty">
+                <span className="dk-empty-title">这份报告是旧格式，还没有 HTML 内容</span>
+                <button className="dk-empty-btn" onClick={() => void regenerate()}>
+                  重新生成
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function daysAgo(iso: string) {
+  const diff = Math.floor((Date.now() - +new Date(iso)) / 86400000);
+  if (diff <= 0) return '今天';
+  if (diff < 30) return `${diff} 天前`;
+  return `${Math.floor(diff / 30)} 个月前`;
+}

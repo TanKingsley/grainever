@@ -1,0 +1,583 @@
+use axum::extract::{Path, Query, State};
+use axum::response::Html;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use chrono::{NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::auth::CurrentUser;
+use crate::error::{AppError, AppResult};
+use crate::models::Fragment;
+use crate::state::AppState;
+use crate::weekly;
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/api/v1/ask", post(ask))
+        .route("/api/v1/ai/status", get(ai_status))
+        .route("/api/v1/embeddings/backfill", post(backfill_embeddings))
+        .route("/api/v1/weekly/generate", post(generate_weekly))
+        .route("/api/v1/weekly/reports", get(list_weekly_reports))
+        .route("/api/v1/reports", get(list_reports))
+        .route("/api/v1/reports/generate", post(generate_report))
+}
+
+/// 从自然语言问题里提取检索关键词：去掉常见问句虚词后按空白切分
+fn extract_terms(q: &str) -> Vec<String> {
+    let mut s = q.to_string();
+    for w in [
+        "上周", "上个月", "上星期", "这个月", "今天", "昨天", "最近", "之前", "前几天", "我说过",
+        "说过", "关于", "什么", "哪些", "有哪些", "有没有", "那篇", "这个", "一下", "帮我", "找找",
+        "找", "回忆", "记得", "的", "了", "吗", "呢", "？", "?", "，", ",", "。", "「", "」", "\"",
+    ] {
+        s = s.replace(w, " ");
+    }
+    let mut terms: Vec<String> = s
+        .split_whitespace()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if terms.is_empty() && !q.trim().is_empty() {
+        terms.push(q.trim().to_string());
+    }
+    terms.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+    terms.dedup();
+    terms.truncate(6);
+    terms
+}
+
+async fn keyword_search(
+    state: &AppState,
+    user_id: Uuid,
+    terms: &[String],
+    limit: i64,
+) -> AppResult<Vec<Fragment>> {
+    if terms.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut rows: Vec<Fragment> = vec![];
+    for term in terms {
+        let hits = sqlx::query_as::<_, Fragment>(
+            "SELECT * FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL
+               AND (content % $2 OR content ILIKE '%' || $2 || '%'
+                    OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
+                    OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%'))
+             ORDER BY similarity(content, $2) DESC, created_at DESC
+             LIMIT $3",
+        )
+        .bind(user_id)
+        .bind(term)
+        .bind(limit)
+        .fetch_all(&state.pool)
+        .await?;
+        for h in hits {
+            if !rows.iter().any(|x| x.id == h.id) {
+                rows.push(h);
+            }
+        }
+    }
+    rows.truncate(limit as usize);
+    Ok(rows)
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut na = 0.0;
+    let mut nb = 0.0;
+    for i in 0..a.len() {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    dot / (na.sqrt() * nb.sqrt())
+}
+
+/// 语义召回：返回按相似度排序的碎片；未配置 embedding 模型时返回 None
+async fn semantic_search(
+    state: &AppState,
+    user_id: Uuid,
+    query: &str,
+    limit: i64,
+) -> AppResult<Option<Vec<Fragment>>> {
+    let llm_arc = state.llm();
+    let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
+        return Ok(None);
+    };
+    let qvec = match llm.embed(&[query.to_string()]).await {
+        Ok(mut v) if !v.is_empty() => v.remove(0),
+        Ok(_) => return Ok(None),
+        Err(e) => {
+            tracing::warn!("查询向量化失败: {e}");
+            return Ok(None);
+        }
+    };
+    let qv: Vec<f64> = qvec.iter().map(|x| *x as f64).collect();
+
+    let rows = sqlx::query(
+        "SELECT e.fragment_id, e.vec FROM embeddings e
+         JOIN fragments f ON f.id = e.fragment_id
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut scored: Vec<(Uuid, f64)> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let id: Uuid = r.get("fragment_id");
+            let vec: Vec<f64> = r.get("vec");
+            let score = cosine(&qv, &vec);
+            if score > 0.32 {
+                Some((id, score))
+            } else {
+                None
+            }
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    scored.truncate(limit as usize);
+    let ids: Vec<Uuid> = scored.iter().map(|(id, _)| *id).collect();
+    if ids.is_empty() {
+        return Ok(Some(vec![]));
+    }
+    let frags = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments WHERE user_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(&ids)
+    .fetch_all(&state.pool)
+    .await?;
+    let ordered: Vec<Fragment> = ids
+        .iter()
+        .filter_map(|id| frags.iter().find(|f| f.id == *id).cloned())
+        .collect();
+    Ok(Some(ordered))
+}
+
+#[derive(Deserialize)]
+struct AskReq {
+    q: String,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct AskResp {
+    answer: String,
+    answer_source: String,
+    semantic: bool,
+    terms: Vec<String>,
+    hits: Vec<Fragment>,
+    memories_used: usize,
+}
+
+async fn ask(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<AskReq>,
+) -> AppResult<Json<AskResp>> {
+    let q = req.q.trim().to_string();
+    if q.is_empty() {
+        return Err(AppError::BadRequest("q 不能为空".into()));
+    }
+    let limit = req.limit.unwrap_or(20).clamp(1, 50);
+    let terms = extract_terms(&q);
+
+    let mut hits = keyword_search(&state, user_id, &terms, limit).await?;
+    let mut semantic = false;
+    if let Some(sem_hits) = semantic_search(&state, user_id, &q, 15).await? {
+        semantic = true;
+        for h in sem_hits {
+            if !hits.iter().any(|x| x.id == h.id) && hits.len() < limit as usize {
+                hits.push(h);
+            }
+        }
+    }
+
+    let memories: Vec<String> = sqlx::query_scalar(
+        "SELECT content FROM memories WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 12",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let memories_used = memories.len();
+
+    let mut answer_source = "template".to_string();
+    let mut answer = String::new();
+    let llm_arc = state.llm();
+    if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
+        let snippets: Vec<String> = hits
+            .iter()
+            .take(8)
+            .map(|f| {
+                let s = &f.content;
+                s.chars().take(180).collect::<String>()
+            })
+            .collect();
+        if !snippets.is_empty() || !memories.is_empty() {
+            match llm.answer(&q, &snippets, &memories).await {
+                Ok(a) if !a.trim().is_empty() => {
+                    answer = a;
+                    answer_source = "llm".into();
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("检索问答 LLM 失败，使用模板回答: {e}"),
+            }
+        }
+    }
+
+    if answer.is_empty() {
+        if hits.is_empty() {
+            answer = format!("没有找到与「{q}」相关的碎片。换个说法试试，或先去捕捉一条。");
+        } else {
+            let cats: Vec<String> = {
+                let mut seen = Vec::new();
+                for h in &hits {
+                    if let Some(c) = h.cat {
+                        let l = c.label().to_string();
+                        if !seen.contains(&l) {
+                            seen.push(l);
+                        }
+                    }
+                }
+                seen
+            };
+            answer = format!(
+                "找到 {} 条与「{}」相关的碎片{}，条数来源：{}。命中的原文都在下方，AI 只做归纳、不改写你的话。",
+                hits.len(),
+                q,
+                if cats.is_empty() { String::new() } else { format!("，涉及 {}", cats.join("、")) },
+                if semantic { "关键词 + 语义" } else { "关键词" }
+            );
+        }
+    }
+
+    Ok(Json(AskResp {
+        answer,
+        answer_source,
+        semantic,
+        terms,
+        hits,
+        memories_used,
+    }))
+}
+
+async fn ai_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let llm = state.llm();
+    let llm = llm.as_deref();
+    Json(serde_json::json!({
+        "llm": llm.map(|l| l.has_chat()).unwrap_or(false),
+        "embedding": llm.map(|l| l.has_embed()).unwrap_or(false),
+        "asr": llm.map(|l| l.has_asr()).unwrap_or(false),
+        "vision": llm.map(|l| l.has_vision()).unwrap_or(false),
+        "storage": state.storage.is_some(),
+    }))
+}
+
+/// 给一条碎片生成并保存向量（新建碎片后异步调用；失败只记录日志）
+pub async fn ensure_embedding(state: &AppState, fragment: &Fragment) -> anyhow::Result<()> {
+    let llm_arc = state.llm();
+    let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
+        return Ok(());
+    };
+    let text = format!(
+        "{} {} {}",
+        fragment.topic.clone().unwrap_or_default(),
+        fragment.content,
+        fragment.tags.join(" ")
+    );
+    let vecs = llm.embed(&[text]).await?;
+    let Some(v) = vecs.into_iter().next() else {
+        return Ok(());
+    };
+    let vec: Vec<f64> = v.iter().map(|x| *x as f64).collect();
+    let model = llm.embed_model_name().to_string();
+    sqlx::query(
+        "INSERT INTO embeddings (fragment_id, model, dim, vec) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (fragment_id) DO UPDATE SET model = EXCLUDED.model, dim = EXCLUDED.dim, vec = EXCLUDED.vec, created_at = now()",
+    )
+    .bind(fragment.id)
+    .bind(&model)
+    .bind(vec.len() as i32)
+    .bind(&vec)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+async fn backfill_embeddings(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let llm = state
+        .llm()
+        .filter(|l| l.has_embed())
+        .ok_or_else(|| AppError::BadRequest("未配置 embedding 模型（AI_API_BASE / AI_API_KEY / AI_EMBED_MODEL）".into()))?;
+
+    let rows = sqlx::query_as::<_, Fragment>(
+        "SELECT f.* FROM fragments f
+         LEFT JOIN embeddings e ON e.fragment_id = f.id
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND e.fragment_id IS NULL
+         ORDER BY f.created_at DESC LIMIT 500",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let total = rows.len();
+    let mut done = 0usize;
+    for chunk in rows.chunks(16) {
+        let texts: Vec<String> = chunk
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {} {}",
+                    f.topic.clone().unwrap_or_default(),
+                    f.content,
+                    f.tags.join(" ")
+                )
+            })
+            .collect();
+        match llm.embed(&texts).await {
+            Ok(vecs) => {
+                for (f, v) in chunk.iter().zip(vecs.into_iter()) {
+                    let vec: Vec<f64> = v.iter().map(|x| *x as f64).collect();
+                    let res = sqlx::query(
+                        "INSERT INTO embeddings (fragment_id, model, dim, vec) VALUES ($1, $2, $3, $4)
+                         ON CONFLICT (fragment_id) DO UPDATE SET model = EXCLUDED.model, dim = EXCLUDED.dim, vec = EXCLUDED.vec, created_at = now()",
+                    )
+                    .bind(f.id)
+                    .bind(llm.embed_model_name())
+                    .bind(vec.len() as i32)
+                    .bind(&vec)
+                    .execute(&state.pool)
+                    .await;
+                    if res.is_ok() {
+                        done += 1;
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("批量向量化失败: {e}"),
+        }
+    }
+    Ok(Json(serde_json::json!({ "total": total, "embedded": done })))
+}
+
+#[derive(Deserialize, Default)]
+struct GenerateWeeklyReq {
+    /// 可选，格式 YYYY-MM-DD；默认取本周一
+    week_start: Option<String>,
+}
+
+async fn generate_weekly(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    body: Option<Json<GenerateWeeklyReq>>,
+) -> AppResult<Json<serde_json::Value>> {
+    let ws = match body.and_then(|Json(b)| b.week_start) {
+        Some(s) => NaiveDate::parse_from_str(&s, "%Y-%m-%d")
+            .map_err(|_| AppError::BadRequest("week_start 需要 YYYY-MM-DD".into()))?,
+        None => weekly::week_start_of(chrono::Local::now().date_naive()),
+    };
+    let summary = weekly::generate_for_week(&state, user_id, ws)
+        .await
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "week_start": ws.to_string(), "summary": summary })))
+}
+
+async fn list_weekly_reports(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let rows = sqlx::query(
+        "SELECT id, period_type, week_start, week_end, summary, generated_at FROM weekly_reports
+         WHERE user_id = $1 ORDER BY period_type, week_start DESC LIMIT 60",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let list: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let week_start: NaiveDate = r.get("week_start");
+            let week_end: NaiveDate = r.get("week_end");
+            let generated_at: chrono::DateTime<Utc> = r.get("generated_at");
+            serde_json::json!({
+                "id": r.get::<Uuid, _>("id"),
+                "period_type": r.get::<String, _>("period_type"),
+                "week_start": week_start.to_string(),
+                "week_end": week_end.to_string(),
+                "summary": r.get::<serde_json::Value, _>("summary"),
+                "generated_at": generated_at,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!(list)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_question_filler_words() {
+        let terms = extract_terms("上周我说过什么关于外呼的？");
+        assert_eq!(terms, vec!["外呼".to_string()]);
+    }
+
+    #[test]
+    fn keeps_meaningful_terms() {
+        let terms = extract_terms("关于 ASR 降噪的文章");
+        assert!(terms.contains(&"ASR".to_string()));
+        assert!(terms.contains(&"降噪".to_string()));
+        assert!(terms.contains(&"文章".to_string()));
+    }
+
+    #[test]
+    fn cosine_similarity_basics() {
+        assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-9);
+        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-9);
+        assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0);
+        assert_eq!(cosine(&[], &[]), 0.0);
+    }
+}
+
+
+#[derive(Deserialize)]
+struct ReportsQuery {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+/// 报告列表：?type=daily 或 ?type=weekly（不传则返回全部）
+async fn list_reports(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Query(q): Query<ReportsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let rows = match q.kind.as_deref() {
+        Some(t) if t == "daily" || t == "weekly" => {
+            sqlx::query(
+                "SELECT id, period_type, week_start, week_end, summary, generated_at FROM weekly_reports
+                 WHERE user_id = $1 AND period_type = $2 ORDER BY week_start DESC LIMIT 60",
+            )
+            .bind(user_id)
+            .bind(t)
+            .fetch_all(&state.pool)
+            .await?
+        }
+        _ => {
+            sqlx::query(
+                "SELECT id, period_type, week_start, week_end, summary, generated_at FROM weekly_reports
+                 WHERE user_id = $1 ORDER BY period_type, week_start DESC LIMIT 60",
+            )
+            .bind(user_id)
+            .fetch_all(&state.pool)
+            .await?
+        }
+    };
+    let list: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let week_start: NaiveDate = r.get("week_start");
+            let week_end: NaiveDate = r.get("week_end");
+            let generated_at: chrono::DateTime<Utc> = r.get("generated_at");
+            serde_json::json!({
+                "id": r.get::<Uuid, _>("id"),
+                "period_type": r.get::<String, _>("period_type"),
+                "week_start": week_start.to_string(),
+                "week_end": week_end.to_string(),
+                "summary": r.get::<serde_json::Value, _>("summary"),
+                "generated_at": generated_at,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::json!(list)))
+}
+
+#[derive(Deserialize, Default)]
+struct GenerateReportReq {
+    #[serde(rename = "type", default = "default_report_type")]
+    kind: String,
+    /// 可选 YYYY-MM-DD：weekly 取该日期所在周，daily 取该日期；默认今天
+    date: Option<String>,
+}
+
+fn default_report_type() -> String {
+    "weekly".to_string()
+}
+
+/// 统一报告生成入口：{type:"daily"|"weekly", date?: "YYYY-MM-DD"}
+async fn generate_report(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(body): Json<GenerateReportReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let date = match body.date.as_deref() {
+        Some(d) => NaiveDate::parse_from_str(d, "%Y-%m-%d")
+            .map_err(|_| AppError::BadRequest("date 需要 YYYY-MM-DD".into()))?,
+        None => chrono::Local::now().date_naive(),
+    };
+    if body.kind == "daily" {
+        let summary = weekly::generate_daily_for_date(&state, user_id, date)
+            .await
+            .map_err(AppError::Internal)?;
+        Ok(Json(serde_json::json!({
+            "period_type": "daily",
+            "week_start": date.to_string(),
+            "week_end": date.to_string(),
+            "summary": summary,
+        })))
+    } else if body.kind == "weekly" {
+        let ws = weekly::week_start_of(date);
+        let summary = weekly::generate_for_week(&state, user_id, ws)
+            .await
+            .map_err(AppError::Internal)?;
+        let we = ws + chrono::Duration::days(6);
+        Ok(Json(serde_json::json!({
+            "period_type": "weekly",
+            "week_start": ws.to_string(),
+            "week_end": we.to_string(),
+            "summary": summary,
+        })))
+    } else {
+        Err(AppError::BadRequest("type 需要 daily 或 weekly".into()))
+    }
+}
+
+/// 公开分享页：GET /r/{id} 返回某份周报的完整 HTML（无需登录，uuid 不可枚举，供邮件/飞书/钉钉/微信等推送链接使用）
+pub async fn public_report(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Html<String>> {
+    let row = sqlx::query(
+        "SELECT week_start, week_end, summary, generated_at FROM weekly_reports WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let summary: serde_json::Value = row.get("summary");
+    let body = summary["html"].as_str().unwrap_or("").trim().to_string();
+    if body.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let week_start: NaiveDate = row.get("week_start");
+    let week_end: NaiveDate = row.get("week_end");
+    let title = format!("拾穗 · 每周沉淀报告（{} ~ {}）", week_start, week_end);
+    let page = format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title></head><body style=\"margin:0;background:#F3F4F0;padding:24px 16px;\"><div style=\"max-width:820px;margin:0 auto;\">{}</div></body></html>",
+        title, body
+    );
+    Ok(Html(page))
+}

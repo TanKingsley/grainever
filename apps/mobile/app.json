@@ -1,0 +1,27 @@
+{
+  "expo": {
+    "name": "拾穗",
+    "slug": "grainever",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#F3F4F0"
+    },
+    "ios": {
+      "bundleIdentifier": "com.grainever.app",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "拾穗需要使用麦克风来录制语音碎片。",
+        "NSPhotoLibraryUsageDescription": "拾穗需要访问相册来上传图片碎片。"
+      }
+    },
+    "android": {
+      "package": "com.grainever.app",
+      "permissions": ["RECORD_AUDIO", "READ_MEDIA_IMAGES"]
+    },
+    "extra": {
+      "apiBase": "http://127.0.0.1:8080"
+    }
+  }
+}

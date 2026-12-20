@@ -1,0 +1,34 @@
+# 只占用非默认端口（15432 / 19000 / 19001），避免和本机已有容器冲突。
+# 镜像优先用本地已拉取的：PG_IMAGE / MINIO_IMAGE 可通过环境变量覆盖。
+services:
+  db:
+    image: ${PG_IMAGE:-pgvector/pgvector:pg16}
+    environment:
+      POSTGRES_USER: grainever
+      POSTGRES_PASSWORD: grainever
+      POSTGRES_DB: grainever
+    ports:
+      - "15432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grainever"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: grainever
+      MINIO_ROOT_PASSWORD: grainever-secret
+    ports:
+      - "19000:9000"
+      - "19001:9001"
+    volumes:
+      - miniodata:/data
+
+volumes:
+  pgdata:
+  miniodata:

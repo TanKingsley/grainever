@@ -1,0 +1,698 @@
+use std::collections::HashMap;
+
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc, Weekday};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::models::{Category, Fragment};
+use crate::state::AppState;
+
+pub fn week_start_of(date: NaiveDate) -> NaiveDate {
+    date - Duration::days(date.weekday().num_days_from_monday() as i64)
+}
+
+fn remove_block_ci(html: &str, open: &str, close: &str) -> String {
+    let mut out = html.to_string();
+    loop {
+        let lower = out.to_lowercase();
+        let Some(start) = lower.find(open) else { break };
+        let Some(rel_end) = lower[start..].find(close) else {
+            out.truncate(start);
+            break;
+        };
+        let end = start + rel_end + close.len();
+        out.replace_range(start..end, "");
+    }
+    out
+}
+
+/// 清洗模型生成的 HTML：去掉脚本 / 样式 / 框架注入类标签，只保留安全的展示片段
+fn sanitize_report_html(html: &str) -> String {
+    let mut h = html.to_string();
+    for (open, close) in [
+        ("<script", "</script>"),
+        ("<style", "</style>"),
+        ("<iframe", "</iframe>"),
+        ("<object", "</object>"),
+        ("<noscript", "</noscript>"),
+    ] {
+        h = remove_block_ci(&h, open, close);
+    }
+    // 去掉可能存在的文档外壳，只保留 body 内部片段
+    let lower = h.to_lowercase();
+    if let Some(body_start) = lower.find("<body") {
+        if let Some(gt) = lower[body_start..].find('>') {
+            let start = body_start + gt + 1;
+            let end = lower[start..]
+                .rfind("</body>")
+                .map(|i| start + i)
+                .unwrap_or(h.len());
+            h = h[start..end].to_string();
+        }
+    }
+    strip_event_handlers(&h)
+}
+
+/// 去掉内联事件属性（onclick= 等）
+fn strip_event_handlers(h: &str) -> String {
+    let lower = h.to_lowercase();
+    let mut out = String::with_capacity(h.len());
+    let mut idx = 0usize;
+    while idx < h.len() {
+        let Some(rel) = lower[idx..].find(" on") else {
+            out.push_str(&h[idx..]);
+            break;
+        };
+        let pos = idx + rel;
+        out.push_str(&h[idx..pos]);
+        let after_space = &h[pos + 1..];
+        let name_len = after_space
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(after_space.len());
+        let name = &after_space[..name_len];
+        let rest = &after_space[name_len..];
+        let trimmed_rest = rest.trim_start();
+        if name.len() > 2 && name.to_ascii_lowercase().starts_with("on") && trimmed_rest.starts_with('=') {
+            let eq_pos = name_len + (rest.len() - trimmed_rest.len());
+            let after_eq = &trimmed_rest[1..];
+            let lead = after_eq.len() - after_eq.trim_start().len();
+            let v = &after_eq[lead..];
+            let q = v.chars().next().filter(|c| *c == '"' || *c == '\'');
+            let val_len = match q {
+                Some(qc) => {
+                    let a = &v[1..];
+                    let e = a.find(qc).map(|i| i + 1).unwrap_or(a.len());
+                    1 + e
+                }
+                None => v.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(v.len()),
+            };
+            idx = pos + 1 + eq_pos + 1 + lead + val_len;
+        } else {
+            out.push(' ');
+            idx = pos + 1;
+        }
+    }
+    out
+}
+
+fn fmt_cat(cat: Category) -> &'static str {
+    cat.label()
+}
+
+fn cat_color(cat: Category) -> &'static str {
+    match cat {
+        Category::Proj => "#4C5E9C",
+        Category::Think => "#A8752C",
+        Category::Know => "#2F7A68",
+        Category::Todo => "#BF5B3F",
+    }
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// 未配置对话模型 / 模型失败时的模板版 HTML 报告
+#[allow(clippy::too_many_arguments)]
+fn template_report_html(
+    period_label: &str,
+    period_sub: &str,
+    period_word: &str,
+    total: usize,
+    prev_total: usize,
+    counts: &HashMap<Category, i64>,
+    themes: &[(String, i64, Category)],
+    todos: &[Fragment],
+    forgot: Option<&Fragment>,
+    rows: &[Fragment],
+) -> String {
+    let c = |cat: Category| counts.get(&cat).copied().unwrap_or(0);
+    let sum: i64 = counts.values().sum();
+    let pct = |cat: Category| {
+        if sum > 0 {
+            (c(cat) as f64 / sum as f64 * 100.0).round() as i64
+        } else {
+            0
+        }
+    };
+    let diff = if total >= prev_total {
+        format!("比上期多 {} 条", total - prev_total)
+    } else {
+        format!("比上期少 {} 条", prev_total - total)
+    };
+    let flex = |cat: Category| {
+        if sum > 0 {
+            c(cat).max(if c(cat) == 0 { 0 } else { 1 })
+        } else {
+            1
+        }
+    };
+    let bar = format!(
+        r#"<div style="display:flex;gap:2px;height:10px;border-radius:4px;overflow:hidden;margin:12px 0 8px"><div style="flex:{};background:#4C5E9C"></div><div style="flex:{};background:#A8752C"></div><div style="flex:{};background:#2F7A68"></div><div style="flex:{};background:#BF5B3F"></div></div>"#,
+        flex(Category::Proj),
+        flex(Category::Think),
+        flex(Category::Know),
+        flex(Category::Todo)
+    );
+    let legend = [
+        (Category::Proj, c(Category::Proj), pct(Category::Proj)),
+        (Category::Think, c(Category::Think), pct(Category::Think)),
+        (Category::Know, c(Category::Know), pct(Category::Know)),
+        (Category::Todo, c(Category::Todo), pct(Category::Todo)),
+    ]
+    .iter()
+    .map(|(cat, n, p)| {
+        format!(
+            r#"<span style="display:inline-flex;align-items:center;gap:6px;margin-right:16px;font-size:12.5px;color:#5C6B63"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:{}"></i>{} <b style="color:#26332D">{}</b>（{}%）</span>"#,
+            cat_color(*cat), fmt_cat(*cat), n, p
+        )
+    })
+    .collect::<Vec<_>>()
+    .join("");
+    let themes_html = if themes.is_empty() {
+        format!(r#"<span style="font-size:12.5px;color:#96A29A">{}还没有聚合出主题</span>"#, period_word)
+    } else {
+        themes
+            .iter()
+            .map(|(t, n, cat)| {
+                format!(
+                    r#"<span style="display:inline-block;margin:0 8px 8px 0;padding:5px 12px;border-radius:999px;font-size:12.5px;font-weight:600;background:{}22;color:{}">#{t} ×{n}</span>"#,
+                    cat_color(*cat), cat_color(*cat)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let todos_html = if todos.is_empty() {
+        format!(r#"<div style="font-size:12.5px;color:#96A29A;padding:8px 0">{}没有到期待办</div>"#, period_word)
+    } else {
+        todos
+            .iter()
+            .take(6)
+            .map(|t| {
+                let due = t.due_label.clone().unwrap_or_else(|| "待确认".into());
+                format!(
+                    r#"<div style="display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid #EEF0EA;font-size:13px;color:#26332D"><i style="width:16px;height:16px;border-radius:50%;border:1.6px solid #C4CABF;background:{};flex-shrink:0;display:inline-block"></i><span style="flex:1">{}</span><span style="font-size:10.5px;font-weight:700;color:#BF5B3F;background:#F7E8E2;border-radius:999px;padding:2px 9px">{}</span></div>"#,
+                    if t.done { "#33604F" } else { "transparent" },
+                    esc(&t.content.chars().take(60).collect::<String>()),
+                    esc(&due)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("")
+    };
+    let forgot_html = match forgot {
+        Some(f) => {
+            let cat = f.cat.unwrap_or(Category::Think);
+            format!(
+                r#"<div style="background:#EFEFE6;border:1px solid #E0E0D2;border-radius:14px;padding:14px 16px;position:relative;overflow:hidden"><div style="font-family:monospace;font-size:10.5px;color:#96A29A;padding-bottom:8px">{} · {}</div><div style="font-family:'Songti SC',serif;font-size:15px;line-height:1.85;color:#26332D">「{}」</div><div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:{};opacity:.6"></div></div>"#,
+                f.created_at.format("%m.%d"),
+                fmt_cat(cat),
+                esc(&f.content.chars().take(120).collect::<String>()),
+                cat_color(cat)
+            )
+        }
+        None => r#"<div style="font-size:12.5px;color:#96A29A">还没有更早的碎片可以回顾</div>"#.to_string(),
+    };
+    let rows_html = rows
+        .iter()
+        .take(8)
+        .map(|f| {
+            let cat = f.cat.unwrap_or(Category::Think);
+            let topic = f.topic.clone().unwrap_or_default();
+            let text = f
+                .summary
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| f.content.chars().take(70).collect());
+            format!(
+                r#"<div style="display:flex;align-items:flex-start;gap:9px;padding:9px 0;border-top:1px solid #EEF0EA;font-size:13px;line-height:1.65;color:#26332D"><i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:{};margin-top:6px;flex-shrink:0"></i><div><span style="font-size:11px;font-weight:700;color:{}">{} · #{}</span><div>{}</div></div></div>"#,
+                cat_color(cat), cat_color(cat), fmt_cat(cat), esc(&topic), esc(&text)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+
+    format!(
+        r#"<div style="width:100%;font-family:-apple-system,'PingFang SC',sans-serif;color:#26332D;box-sizing:border-box">
+<div style="padding:6px 4px 18px"><div style="font-family:'Songti SC',serif;font-size:26px;font-weight:700;letter-spacing:1px">拾穗 · {period_label}</div><div style="font-family:monospace;font-size:11.5px;color:#96A29A;margin-top:6px">{period_sub}</div></div>
+<div style="background:#FDFDFB;border:1px solid #E3E6DF;border-radius:16px;padding:18px 20px;margin-bottom:14px"><div style="display:flex;align-items:baseline;gap:10px"><span style="font-family:monospace;font-size:46px;font-weight:600;color:#33604F;line-height:1">{}</span><span style="font-size:13px;color:#5C6B63">条新碎片 · {}</span></div>{bar}<div style="margin-top:8px">{legend}</div></div>
+<div style="background:#E7EFE9;border:1px solid #D8E4DC;border-radius:14px;padding:14px 18px;margin-bottom:14px;font-size:13.5px;line-height:1.85">{period_word}你沉淀了 <b style="color:#33604F">{}</b> 条碎片（项目 {}、随想 {}、知识 {}、待办 {}），{}。</div>
+<div style="background:#FDFDFB;border:1px solid #E3E6DF;border-radius:14px;padding:16px 18px;margin-bottom:14px"><div style="font-size:12.5px;font-weight:700;color:#5C6B63;padding-bottom:10px">反复浮现的主题</div>{themes_html}</div>
+<div style="background:#FDFDFB;border:1px solid #E3E6DF;border-radius:14px;padding:16px 18px;margin-bottom:14px"><div style="font-size:12.5px;font-weight:700;color:#5C6B63;padding-bottom:4px">到期待办</div>{todos_html}</div>
+<div style="margin-bottom:14px"><div style="font-size:12.5px;font-weight:700;color:#5C6B63;padding:0 2px 8px">你可能忘了</div>{forgot_html}</div>
+<div style="background:#FDFDFB;border:1px solid #E3E6DF;border-radius:14px;padding:16px 18px;margin-bottom:14px"><div style="font-size:12.5px;font-weight:700;color:#5C6B63;padding-bottom:4px">{period_word}新碎片</div>{rows_html}</div>
+<div style="text-align:center;font-size:11px;color:#96A29A;padding:8px 0 4px">由拾穗自动生成 · {} · 全部内容基于你的原文</div>
+</div>"#,
+        total,
+        diff,
+        total,
+        c(Category::Proj),
+        c(Category::Think),
+        c(Category::Know),
+        c(Category::Todo),
+        if themes.is_empty() {
+            "暂未形成反复出现的主题".to_string()
+        } else {
+            format!(
+                "反复浮现的主题是 {}",
+                themes
+                    .iter()
+                    .map(|(t, n, _)| format!("#{t}（×{n}）"))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        },
+        Utc::now().format("%Y-%m-%d")
+    )
+}
+
+/// 通用报告生成：period_type = "weekly" | "daily"
+#[allow(clippy::too_many_arguments)]
+async fn generate_report_inner(
+    state: &AppState,
+    user_id: Uuid,
+    period_type: &str,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    start_utc: chrono::DateTime<Utc>,
+    end_utc: chrono::DateTime<Utc>,
+    prev_start_utc: chrono::DateTime<Utc>,
+    forgot_before_utc: chrono::DateTime<Utc>,
+) -> anyhow::Result<serde_json::Value> {
+    let rows = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL AND created_at >= $2 AND created_at < $3
+         ORDER BY created_at DESC",
+    )
+    .bind(user_id)
+    .bind(start_utc)
+    .bind(end_utc)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let prev_total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL AND created_at >= $2 AND created_at < $3",
+    )
+    .bind(user_id)
+    .bind(prev_start_utc)
+    .bind(start_utc)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+
+    let mut counts: HashMap<Category, i64> = HashMap::new();
+    let mut theme_map: HashMap<String, (i64, Category)> = HashMap::new();
+    let mut todo_list: Vec<Fragment> = vec![];
+    for f in &rows {
+        if let Some(c) = f.cat {
+            *counts.entry(c).or_default() += 1;
+        }
+        if let (Some(t), Some(c)) = (f.topic.clone(), f.cat) {
+            theme_map.entry(t).and_modify(|e| e.0 += 1).or_insert((1, c));
+        }
+        if f.cat == Some(Category::Todo) {
+            todo_list.push(f.clone());
+        }
+    }
+    let mut themes: Vec<(String, i64, Category)> = theme_map
+        .into_iter()
+        .map(|(t, (n, c))| (t, n, c))
+        .collect();
+    themes.sort_by(|a, b| b.1.cmp(&a.1));
+    themes.truncate(4);
+
+    let forgot = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL
+           AND cat IS DISTINCT FROM 'todo' AND created_at < $2
+         ORDER BY created_at ASC LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(forgot_before_utc)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let is_daily = period_type == "daily";
+    let period_label = if is_daily { "每日沉淀报告" } else { "每周沉淀报告" };
+    let period_word = if is_daily { "今天" } else { "本周" };
+    let period_sub = if is_daily {
+        period_start.format("%Y.%m.%d").to_string()
+    } else {
+        format!(
+            "{} – {} · 第 {} 周",
+            period_start.format("%Y.%m.%d"),
+            period_end.format("%Y.%m.%d"),
+            period_start.iso_week().week()
+        )
+    };
+
+    let by_cat = |c: Category| counts.get(&c).copied().unwrap_or(0);
+    let template = format!(
+        "{}你沉淀了 {} 条碎片（项目 {}、随想 {}、知识 {}、待办 {}）{}。",
+        period_word,
+        rows.len(),
+        by_cat(Category::Proj),
+        by_cat(Category::Think),
+        by_cat(Category::Know),
+        by_cat(Category::Todo),
+        if themes.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "反复浮现的主题：{}",
+                themes
+                    .iter()
+                    .map(|(t, n, _)| format!("#{t}×{n}"))
+                    .collect::<Vec<_>>()
+                    .join("、")
+            )
+        }
+    );
+
+    let themes_json: Vec<serde_json::Value> = themes
+        .iter()
+        .map(|(t, n, c)| json!({ "topic": t, "cat": c, "count": n }))
+        .collect();
+    let todos_json: Vec<serde_json::Value> = todo_list
+        .iter()
+        .map(|f| {
+            json!({
+                "id": f.id,
+                "content": f.content,
+                "due_label": f.due_label,
+                "done": f.done,
+            })
+        })
+        .collect();
+
+    let mut html = template_report_html(
+        period_label,
+        &period_sub,
+        period_word,
+        rows.len(),
+        prev_total as usize,
+        &counts,
+        &themes,
+        &todo_list,
+        forgot.as_ref(),
+        &rows,
+    );
+    let mut html_source = "template".to_string();
+
+    let llm_arc = state.llm();
+    if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
+        if !rows.is_empty() {
+            let digest = json!({
+                "period_type": period_type,
+                "period_label": period_label,
+                "week_start": period_start.to_string(),
+                "week_end": period_end.to_string(),
+                "total": rows.len(),
+                "prev_period_total": prev_total,
+                "by_category": {
+                    "proj": by_cat(Category::Proj),
+                    "think": by_cat(Category::Think),
+                    "know": by_cat(Category::Know),
+                    "todo": by_cat(Category::Todo),
+                },
+                "themes": themes.iter().map(|(t, n, c)| json!({"topic": t, "count": n, "cat": fmt_cat(*c)})).collect::<Vec<_>>(),
+                "todos": todo_list.iter().take(8).map(|f| json!({"content": f.content, "due": f.due_label, "done": f.done})).collect::<Vec<_>>(),
+                "forgot": forgot.as_ref().map(|f| json!({"content": f.content, "cat": f.cat.map(fmt_cat), "created_at": f.created_at.format("%m.%d").to_string()})),
+                "fragments": rows.iter().take(30).map(|f| json!({
+                    "cat": f.cat.map(fmt_cat),
+                    "topic": f.topic,
+                    "summary": f.summary.clone().unwrap_or_else(|| f.content.chars().take(70).collect::<String>()),
+                    "date": f.created_at.format("%m.%d").to_string(),
+                })).collect::<Vec<_>>(),
+            })
+            .to_string();
+            match llm.generate_report_html(period_label, &digest).await {
+                Ok(generated) => {
+                    let cleaned = sanitize_report_html(&generated);
+                    if cleaned.trim().len() > 40 {
+                        html = cleaned;
+                        html_source = "llm".into();
+                    }
+                }
+                Err(e) => tracing::warn!("报告 HTML 生成失败，使用模板: {e}"),
+            }
+        }
+    }
+
+    let summary_source = html_source.clone();
+    let summary = json!({
+        "period_type": period_type,
+        "total": rows.len(),
+        "by_category": {
+            "proj": by_cat(Category::Proj),
+            "think": by_cat(Category::Think),
+            "know": by_cat(Category::Know),
+            "todo": by_cat(Category::Todo),
+        },
+        "themes": themes_json,
+        "todos": todos_json,
+        "forgot": forgot.map(|f| json!({
+            "id": f.id,
+            "content": f.content,
+            "cat": f.cat,
+            "topic": f.topic,
+            "created_at": f.created_at,
+        })),
+        "summary": template,
+        "summary_source": summary_source,
+        "html": html,
+        "html_source": html_source,
+    });
+
+    sqlx::query(
+        "INSERT INTO weekly_reports (user_id, period_type, week_start, week_end, summary)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (user_id, period_type, week_start)
+         DO UPDATE SET week_end = EXCLUDED.week_end, summary = EXCLUDED.summary, generated_at = now()",
+    )
+    .bind(user_id)
+    .bind(period_type)
+    .bind(period_start)
+    .bind(period_end)
+    .bind(&summary)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(summary)
+}
+
+fn local_day_start_utc(date: NaiveDate) -> anyhow::Result<chrono::DateTime<Utc>> {
+    let start_local = Local
+        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
+        .single()
+        .ok_or_else(|| anyhow::anyhow!("无效的日期"))?;
+    Ok(start_local.with_timezone(&Utc))
+}
+
+/// 生成某个用户某一周的周报并写入（重复生成会覆盖）
+pub async fn generate_for_week(
+    state: &AppState,
+    user_id: Uuid,
+    week_start: NaiveDate,
+) -> anyhow::Result<serde_json::Value> {
+    let start = local_day_start_utc(week_start)?;
+    let end = start + Duration::days(7);
+    let prev_start = start - Duration::days(7);
+    let week_end = week_start + Duration::days(6);
+    generate_report_inner(
+        state,
+        user_id,
+        "weekly",
+        week_start,
+        week_end,
+        start,
+        end,
+        prev_start,
+        start,
+    )
+    .await
+}
+
+/// 生成某个用户某一天的日报并写入（重复生成会覆盖）
+pub async fn generate_daily_for_date(
+    state: &AppState,
+    user_id: Uuid,
+    date: NaiveDate,
+) -> anyhow::Result<serde_json::Value> {
+    let start = local_day_start_utc(date)?;
+    let end = start + Duration::days(1);
+    let prev_start = start - Duration::days(1);
+    generate_report_inner(
+        state,
+        user_id,
+        "daily",
+        date,
+        date,
+        start,
+        end,
+        prev_start,
+        start,
+    )
+    .await
+}
+
+/// 按用户配置的推送时间（默认周日 20:00）自动生成周报；开启自动推送时同步推送到已配置通道
+pub fn spawn_scheduler(state: AppState) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            ticker.tick().await;
+            let map = match crate::push::load_settings_map(&state.pool).await {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let day_setting = map.get("push.schedule_day").cloned().unwrap_or_else(|| "7".into());
+            let time_setting = map.get("push.schedule_time").cloned().unwrap_or_else(|| "20:00".into());
+            // 1=周一 … 7=周日；daily / 0 = 每天
+            let daily = matches!(day_setting.as_str(), "daily" | "0");
+            let want_weekday = match day_setting.as_str() {
+                "1" => Weekday::Mon,
+                "2" => Weekday::Tue,
+                "3" => Weekday::Wed,
+                "4" => Weekday::Thu,
+                "5" => Weekday::Fri,
+                "6" => Weekday::Sat,
+                _ => Weekday::Sun,
+            };
+            let now = Local::now();
+            if !daily && now.weekday() != want_weekday {
+                continue;
+            }
+            let (want_h, want_m) = {
+                let mut parts = time_setting.split(':');
+                let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(20);
+                let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                (h.min(23), m.min(59))
+            };
+            if now.hour() < want_h || (now.hour() == want_h && now.minute() < want_m) {
+                continue;
+            }
+            let ws = week_start_of(now.date_naive());
+            // 每周模式：本周执行过就跳过；每天模式：今天执行过就跳过
+            let marker_value = if daily {
+                now.date_naive().to_string()
+            } else {
+                ws.to_string()
+            };
+            let marker_key = "push.last_auto_week";
+            if map.get(marker_key).map(|s| s.as_str()) == Some(marker_value.as_str()) {
+                continue;
+            }
+            let users: Result<Vec<(Uuid,)>, _> = sqlx::query_as("SELECT id FROM users").fetch_all(&state.pool).await;
+            let users = match users {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::warn!("周报任务查询用户失败: {e}");
+                    continue;
+                }
+            };
+            let today = now.date_naive();
+            // 日报在次日定时（默认 06:00）生成「昨天」的完整日报；周报生成本周周报
+            let daily_target = today - Duration::days(1);
+            for (uid,) in users {
+                let res = if daily {
+                    generate_daily_for_date(&state, uid, daily_target).await
+                } else {
+                    generate_for_week(&state, uid, ws).await
+                };
+                if let Err(e) = res {
+                    tracing::warn!("自动生成报告失败 user={uid}: {e}");
+                    continue;
+                }
+                let (ptype, pdate) = if daily { ("daily", daily_target) } else { ("weekly", ws) };
+                tracing::info!("已按计划生成{period}报告 user={uid} date={pdate}", period = if daily { "每日" } else { "每周" });
+                match crate::push::auto_push_if_enabled(&state, uid, ptype, pdate).await {
+                    Ok(n) if n > 0 => tracing::info!("已自动推送报告 user={uid} 到 {n} 个通道"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("自动推送报告失败: {e}"),
+                }
+            }
+            // 写入本周已执行标记
+            let _ = sqlx::query(
+                "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
+                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+            )
+            .bind(marker_key)
+            .bind(&marker_value)
+            .execute(&state.pool)
+            .await;
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn week_start_is_monday() {
+        let sunday = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        assert_eq!(week_start_of(sunday), NaiveDate::from_ymd_opt(2026, 12, 14).unwrap());
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
+        assert_eq!(week_start_of(monday), monday);
+    }
+
+    #[test]
+    fn sanitize_strips_scripts_and_handlers() {
+        let dirty = r#"<div onclick="alert(1)" style="color:red">hi<script>alert(2)</script><style>body{display:none}</style><iframe src="x"></iframe></div>"#;
+        let clean = sanitize_report_html(dirty);
+        assert!(clean.contains("hi"));
+        assert!(clean.contains("color:red"));
+        assert!(!clean.to_lowercase().contains("script"));
+        assert!(!clean.to_lowercase().contains("onclick"));
+        assert!(!clean.to_lowercase().contains("display:none"));
+        assert!(!clean.to_lowercase().contains("iframe"));
+    }
+
+    #[test]
+    fn template_report_contains_sections() {
+        let mut counts = HashMap::new();
+        counts.insert(Category::Proj, 2);
+        let html = template_report_html(
+            "每周沉淀报告",
+            "2026.12.14 – 2026.12.20 · 第 51 周",
+            "本周",
+            2,
+            1,
+            &counts,
+            &[("外呼".to_string(), 2, Category::Proj)],
+            &[],
+            None,
+            &[],
+        );
+        assert!(html.contains("每周沉淀报告"));
+        assert!(html.contains("反复浮现的主题"));
+        assert!(html.contains("你可能忘了"));
+        assert!(html.contains("比上期多 1 条"));
+    }
+
+    #[test]
+    fn daily_template_title_differs() {
+        let counts = HashMap::new();
+        let html = template_report_html(
+            "每日沉淀报告",
+            "2026.12.20",
+            "今天",
+            0,
+            0,
+            &counts,
+            &[],
+            &[],
+            None,
+            &[],
+        );
+        assert!(html.contains("每日沉淀报告"));
+        assert!(html.contains("今天你沉淀了"));
+    }
+}
+
