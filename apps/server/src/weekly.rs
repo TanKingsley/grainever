@@ -444,6 +444,16 @@ async fn generate_report_inner(
         }
     }
 
+    tracing::info!(
+        "[报告] 生成 {} 报告 user={} period={}~{} 碎片={} 来源={} html={}字",
+        if is_daily { "每日" } else { "每周" },
+        user_id,
+        period_start,
+        period_end,
+        rows.len(),
+        html_source,
+        html.chars().count()
+    );
     let summary_source = html_source.clone();
     let summary = json!({
         "period_type": period_type,

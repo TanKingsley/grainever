@@ -6,6 +6,14 @@ import { CATS, type Category, type Fragment, type FragmentKind } from '@graineve
 import { API_BASE, api, ApiError, connectSync, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
+import {
+  getAutoExport,
+  getDefaultStorageDir,
+  getStorageDir,
+  loadExportedIds,
+  saveExportedIds,
+  writeNoteToDir,
+} from '../lib/notesStorage';
 import { Icon, type IconName } from '../components/Icon';
 import { CatChip, dayBucket, fmtDate, fmtTime, FragCard, kindMeta, Logo, StratBar } from '../components/ui';
 import Composer from '../components/Composer';
@@ -32,12 +40,13 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
 ];
 
 const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
+
 const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', email: '邮箱' };
 
 const HEAT_DAYS = 14;
-// 只统计 9:00–24:00，均分成 6 行（每行 2.5 小时）
+// 只统计 9:00–24:00，均分成 5 段/行（每段 3 小时）
 const HEAT_START_HOUR = 9;
-const HEAT_ROWS = 6;
+const HEAT_ROWS = 5;
 const HEAT_ROW_HOURS = (24 - HEAT_START_HOUR) / HEAT_ROWS;
 const HEAT_ROW_LABELS = Array.from({ length: HEAT_ROWS }, (_, r) => {
   const fmt = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${h % 1 === 0 ? '00' : '30'}`;
@@ -45,9 +54,19 @@ const HEAT_ROW_LABELS = Array.from({ length: HEAT_ROWS }, (_, r) => {
   return `${fmt(from)}–${fmt(from + HEAT_ROW_HOURS)}`;
 });
 
+/** 时间线里一天内的时间段：与热力一致，9:00–24:00 均分 5 段（每段 3 小时），从晚到早排列；9 点之前单独归为一段 */
+const TIMELINE_SLOTS = [
+  ...HEAT_ROW_LABELS.map((range, i) => ({
+    range,
+    from: HEAT_START_HOUR + i * HEAT_ROW_HOURS,
+    to: HEAT_START_HOUR + (i + 1) * HEAT_ROW_HOURS,
+  })).reverse(),
+  { range: '00:00–09:00', from: 0, to: HEAT_START_HOUR },
+];
+
 /**
  * 近 14 天记录热力：每列代表一天（左旧右新，最右是今天），
- * 每行代表 9:00–24:00 均分后的一个时间段（共 6 行，每行 2.5 小时），不显示行名。
+ * 每行代表 9:00–24:00 均分后的一个时间段（共 5 行，每行 3 小时），不显示行名。
  */
 function heat14BySlot(fragments: Fragment[]) {
   const today = new Date();
@@ -125,7 +144,12 @@ export default function MainLibrary() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [freshId, setFreshId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
+  const [defaultStorageDir, setDefaultStorageDir] = useState('');
+  const [autoExport, setAutoExportState] = useState<boolean>(() => getAutoExport());
+  const exportedIdsRef = useRef<Set<string>>(new Set());
   const [toast, setToast] = useState('');
   const toastTimerRef = useRef<number | undefined>(undefined);
   const [hitKind, setHitKind] = useState<FragmentKind | 'all'>('all');
@@ -198,7 +222,46 @@ export default function MainLibrary() {
     isAutostartEnabled()
       .then(setAutostart)
       .catch(() => undefined);
+    exportedIdsRef.current = loadExportedIds();
+    getDefaultStorageDir()
+      .then(setDefaultStorageDir)
+      .catch(() => undefined);
+    const onStorageChanged = () => {
+      setStorageDirState(getStorageDir());
+      setAutoExportState(getAutoExport());
+    };
+    window.addEventListener('grainever-storage-changed', onStorageChanged);
+    return () => window.removeEventListener('grainever-storage-changed', onStorageChanged);
   }, []);
+
+  // 自动导出：开启后，新碎片（包括同步进来的）会以 Markdown 写入用户指定的目录
+  useEffect(() => {
+    const dir = storageDir || defaultStorageDir;
+    if (!autoExport || !dir || loading) return;
+    let cancelled = false;
+    void (async () => {
+      const pending = fragments.filter(
+        (f) => !f.deleted_at && f.status === 'done' && !exportedIdsRef.current.has(f.id),
+      );
+      if (!pending.length) return;
+      let changed = false;
+      for (const f of pending) {
+        if (cancelled) break;
+        try {
+          await writeNoteToDir(dir, f);
+          exportedIdsRef.current.add(f.id);
+          changed = true;
+        } catch (e) {
+          console.warn('自动导出 Markdown 失败', e);
+          break;
+        }
+      }
+      if (changed) saveExportedIds(exportedIdsRef.current);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [fragments, storageDir, defaultStorageDir, autoExport, loading]);
 
   // 每日提醒：优先提醒到期待办；没有待办时，捞一条一周前的旧记录让宠物问一句「还记得吗」
   useEffect(() => {
@@ -357,6 +420,21 @@ export default function MainLibrary() {
     }
     return groups;
   }, [timeline]);
+
+  const isDayOpen = (key: string) => expandedDays[key] ?? (key === 'today' || key === 'yesterday');
+  const olderGroups = grouped.filter((g) => g.key !== 'today' && g.key !== 'yesterday');
+  const allOlderOpen = olderGroups.length > 0 && olderGroups.every((g) => expandedDays[g.key] === true);
+  const toggleAllDays = () => {
+    setExpandedDays((prev) => {
+      const next = { ...prev };
+      if (allOlderOpen) {
+        olderGroups.forEach((g) => (next[g.key] = false));
+      } else {
+        grouped.forEach((g) => (next[g.key] = true));
+      }
+      return next;
+    });
+  };
 
   /** 收到 409 冲突：保留服务端最新版本，同时把本地修改存成一条「冲突副本」，提示用户合并 */
   const handleUpdateConflict = async (e: ApiError, localFrag: Fragment | undefined) => {
@@ -717,7 +795,9 @@ export default function MainLibrary() {
                     onClick={() => void toggleTodo(t)}
                   />
                   <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
-                  <span className="due">{t.due_label || '待确认'}</span>
+                  <span className={'due' + (t.done ? ' done' : '')}>
+                    {t.done ? '已完成' : t.due_label || '待确认'}
+                  </span>
                 </div>
               ))}
             </div>
@@ -798,7 +878,7 @@ export default function MainLibrary() {
             style={{ cursor: 'pointer' }}
             onClick={() => toggleCategory(k)}
           >
-            <i className="dot" style={{ background: CATS[k].color }} />
+            <i className="dot" style={{ background: `var(--cat-${k})` }} />
             {CATS[k].label}
             <span className="n">{counts[k]}</span>
           </span>
@@ -909,7 +989,7 @@ export default function MainLibrary() {
               <div className="legend">
                 {(Object.keys(CATS) as Category[]).map((k) => (
                   <span key={k}>
-                    <i className="dot" style={{ background: CATS[k].color }} />
+                    <i className="dot" style={{ background: `var(--cat-${k})` }} />
                     {CATS[k].label} <span className="c">{counts[k]}</span>
                   </span>
                 ))}
@@ -957,6 +1037,11 @@ export default function MainLibrary() {
                       清除筛选 ✕
                     </span>
                   )}
+                  {olderGroups.length > 0 && (
+                    <button className="tl-toggle" onClick={toggleAllDays}>
+                      {allOlderOpen ? '折叠更早记录' : '展开全部记录'}
+                    </button>
+                  )}
                   <div className="seg">
                     {KIND_TABS.map((tab) => (
                       <span
@@ -970,23 +1055,81 @@ export default function MainLibrary() {
                   </div>
                 </div>
 
-                {grouped.map((g) => (
-                  <div key={g.key}>
-                    <div className="dk-day">{g.label}</div>
-                    <div className="dk-frags">
-                      {g.items.map((f) => (
-                        <FragCard
-                          key={f.id}
-                          f={f}
-                          fresh={f.id === freshId}
-                          onOpen={() => setDetailId(f.id)}
-                          onSetCat={(cat) => void changeCat(f, cat)}
-                          onDelete={() => void removeFrag(f)}
-                        />
-                      ))}
+                {grouped.map((g) => {
+                  const open = isDayOpen(g.key);
+                  const latest = g.items[0];
+                  const d = new Date(latest.created_at);
+                  const dateStr = fmtDate(latest.created_at);
+                  const weekday = '日一二三四五六'[d.getDay()];
+                  const dayCatCounts: Record<Category, number> = { proj: 0, think: 0, know: 0, todo: 0 };
+                  for (const it of g.items) if (it.cat) dayCatCounts[it.cat]++;
+                  const daySummary = latest.summary || latest.content;
+                  return (
+                    <div key={g.key} className={'tl-day' + (open ? ' open' : '')}>
+                      <button
+                        className="tl-dayhead"
+                        onClick={() =>
+                          setExpandedDays((p) => ({ ...p, [g.key]: !open }))
+                        }
+                      >
+                        <span className="tl-dateblock">
+                          <b>{dateStr}</b>
+                          <i>周{weekday}</i>
+                        </span>
+                        <span className="tl-daymain">
+                          <span className="tl-daytop">
+                            <span className="tl-daylab">
+                              {g.key === 'today' ? '今天' : g.key === 'yesterday' ? '昨天' : g.label.split(' · ')[0]}
+                            </span>
+                            <span className="tl-count">{g.items.length} 条</span>
+                            <span className="tl-dots">
+                              {(Object.keys(CATS) as Category[])
+                                .filter((k) => dayCatCounts[k] > 0)
+                                .map((k) => (
+                                  <i key={k} style={{ background: `var(--cat-${k})` }} />
+                                ))}
+                            </span>
+                          </span>
+                          <span className="tl-daysum">{daySummary}</span>
+                        </span>
+                        <span className={'tl-chev' + (open ? ' open' : '')}>
+                          <Icon name="chev" size={14} sw={2} />
+                        </span>
+                      </button>
+                      {open && (
+                        <div className="tl-daybody">
+                          {TIMELINE_SLOTS.map((slot) => {
+                            const items = g.items.filter((f) => {
+                              const h = new Date(f.created_at).getHours();
+                              return h >= slot.from && h < slot.to;
+                            });
+                            if (!items.length) return null;
+                            return (
+                              <div key={slot.range} className="tl-slot">
+                                <div className="tl-slot-head">
+                                  <span className="tl-slot-lab">{slot.range}</span>
+                                  <span className="tl-slot-count">{items.length} 条</span>
+                                </div>
+                                <div className="dk-frags">
+                                  {items.map((f) => (
+                                    <FragCard
+                                      key={f.id}
+                                      f={f}
+                                      fresh={f.id === freshId}
+                                      onOpen={() => setDetailId(f.id)}
+                                      onSetCat={(cat) => void changeCat(f, cat)}
+                                      onDelete={() => void removeFrag(f)}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {loading && !active.length && (
                   <div className="dk-frags">
                     {[0, 1, 2, 3].map((i) => (
@@ -1001,7 +1144,7 @@ export default function MainLibrary() {
                 {!loading && !timeline.length && (
                   <div className="dk-empty">
                     <span className="dk-empty-ic">
-                      <Icon name="inbox" size={22} color="#96A29A" />
+                      <Icon name="inbox" size={22} color="var(--ink-3)" />
                     </span>
                     <span className="dk-empty-title">这里还没有碎片</span>
                     <span className="dk-empty-sub">记一条试试，或者清除筛选条件</span>
@@ -1041,7 +1184,7 @@ export default function MainLibrary() {
               <div className="dk-left dk-scroll">
                 <div className="dk-search-hero">
                   <div className="dk-query">
-                    <Icon name="search" size={19} color="#33604F" />
+                    <Icon name="search" size={19} color="var(--pine)" />
                     <input
                       ref={searchRef}
                       value={query}
@@ -1167,13 +1310,15 @@ export default function MainLibrary() {
                   </span>
                   <span className="t">{t.content}</span>
                   {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
-                  <span className="due">{t.due_label || '待确认'}</span>
+                  <span className={'due' + (t.done ? ' done' : '')}>
+                    {t.done ? '已完成' : t.due_label || '待确认'}
+                  </span>
                 </div>
               ))}
               {!todos.length && (
                 <div className="dk-empty">
                   <span className="dk-empty-ic">
-                    <Icon name="check" size={22} color="#96A29A" />
+                    <Icon name="check" size={22} color="var(--ink-3)" />
                   </span>
                   <span className="dk-empty-title">还没有待办</span>
                   <span className="dk-empty-sub">记一条带时限的事（比如「明天前把方案发出去」），AI 会自动识别成待办</span>
@@ -1218,6 +1363,7 @@ export default function MainLibrary() {
 
       {settingsOpen && (
         <SettingsView
+          fragments={active}
           onClose={() => setSettingsOpen(false)}
           onSaved={() => {
             api
@@ -1489,7 +1635,7 @@ function WeeklyView() {
             ) : !selected ? (
               <div className="dk-empty">
                 <span className="dk-empty-ic">
-                  <Icon name="chart" size={22} color="#96A29A" />
+                  <Icon name="chart" size={22} color="var(--ink-3)" />
                 </span>
                 <span className="dk-empty-title">还没有{reportType === 'daily' ? '日报' : '周报'}</span>
                 <span className="dk-empty-sub">

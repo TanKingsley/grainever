@@ -61,6 +61,8 @@ impl LlmClient {
         if !p.ready() {
             anyhow::bail!("对话服务未配置完整（base / key / model）");
         }
+        let started = std::time::Instant::now();
+        let provider = host_of(&p.base);
         let resp = self
             .http
             .post(format!("{}/chat/completions", p.base))
@@ -82,6 +84,13 @@ impl LlmClient {
             .as_str()
             .unwrap_or_default()
             .to_string();
+        tracing::info!(
+            "[AI] 对话调用 model={} provider={} 耗时={}ms 返回={}字",
+            p.model,
+            provider,
+            started.elapsed().as_millis(),
+            content.chars().count()
+        );
         Ok(content)
     }
 
@@ -91,6 +100,7 @@ impl LlmClient {
         if !p.ready() {
             anyhow::bail!("未配置 Embedding 模型");
         }
+        let started = std::time::Instant::now();
         let resp = self
             .http
             .post(format!("{}/embeddings", p.base))
@@ -118,6 +128,14 @@ impl LlmClient {
             }
             out.push(vec);
         }
+        tracing::info!(
+            "[AI] 向量化 model={} provider={} 条数={} 维度={} 耗时={}ms",
+            p.model,
+            host_of(&p.base),
+            texts.len(),
+            out.first().map(|v| v.len()).unwrap_or(0),
+            started.elapsed().as_millis()
+        );
         Ok(out)
     }
 
@@ -388,6 +406,7 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
         if !p.ready() {
             anyhow::bail!("未配置 ASR 模型");
         }
+        let started = std::time::Instant::now();
         let part = reqwest::multipart::Part::bytes(bytes)
             .file_name(filename.to_string())
             .mime_str(mime)?;
@@ -406,8 +425,21 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
         if !status.is_success() {
             anyhow::bail!("ASR 接口错误 {status}: {body}");
         }
-        Ok(body["text"].as_str().unwrap_or_default().trim().to_string())
+        let text = body["text"].as_str().unwrap_or_default().trim().to_string();
+        tracing::info!(
+            "[AI] 语音转写 model={} provider={} 耗时={}ms 文本={}字",
+            p.model,
+            host_of(&p.base),
+            started.elapsed().as_millis(),
+            text.chars().count()
+        );
+        Ok(text)
     }
+}
+
+/// 从 base URL 中提取主机名，方便日志里识别是哪个服务商
+fn host_of(base: &str) -> String {
+    base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base).to_string()
 }
 
 fn clean_json_block(s: &str) -> String {

@@ -9,8 +9,21 @@ import {
   type PushChannel,
   type PushSettings,
 } from '../lib/api';
+import type { Fragment } from '@grainever/core';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { Icon, type IconName } from './Icon';
 import { THEMES, applyTheme, getSavedTheme } from '../lib/themes';
+import {
+  getAutoExport,
+  getDefaultStorageDir,
+  getStorageDir,
+  loadExportedIds,
+  notifyStorageChanged,
+  saveExportedIds,
+  setAutoExport,
+  setStorageDir,
+  writeNoteToDir,
+} from '../lib/notesStorage';
 
 interface CapMeta {
   k: AiCap;
@@ -135,13 +148,21 @@ const emptyPushForm: PushForm = {
   email_to: '',
 };
 
-type Tab = 'ai' | 'push' | 'theme' | 'memory';
+type Tab = 'ai' | 'push' | 'storage' | 'theme' | 'memory';
 
 /**
  * 设置弹窗：居中浮窗 + 左侧 Tab（AI 模型 / 报告推送 / 长期记忆）
  * AI 模型与推送通道都改为「左侧能力列表 + 右侧单一表单」，不再平铺全部配置。
  */
-export default function SettingsView({ onClose, onSaved }: { onClose: () => void; onSaved: () => void }) {
+export default function SettingsView({
+  fragments,
+  onClose,
+  onSaved,
+}: {
+  fragments: Fragment[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const [tab, setTab] = useState<Tab>('ai');
 
   // ---- AI ----
@@ -167,6 +188,14 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
   const [pushTesting, setPushTesting] = useState<
     Partial<Record<PushChannel, { testing: boolean; result?: { ok: boolean; detail: string } }>>
   >({});
+
+  // ---- Storage ----
+  const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
+  const [defaultDir, setDefaultDir] = useState('');
+  const [autoExport, setAutoExportState] = useState<boolean>(() => getAutoExport());
+  const [storageMsg, setStorageMsg] = useState('');
+  const [storageErr, setStorageErr] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   // ---- Theme ----
   const [themeId, setThemeId] = useState<string>(() => getSavedTheme());
@@ -235,6 +264,7 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
       await loadAi();
       api.getPushSettings().then(applyPush).catch(() => undefined);
       api.listMemories().then(setMemories).catch(() => undefined);
+      getDefaultStorageDir().then(setDefaultDir).catch(() => undefined);
     })();
   }, []);
 
@@ -400,6 +430,74 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
     }
   };
 
+  const effectiveStorageDir = storageDir || defaultDir;
+
+  const pickStorageDir = async () => {
+    setStorageErr('');
+    setStorageMsg('');
+    try {
+      const picked = await openDialog({
+        directory: true,
+        multiple: false,
+        title: '选择随记保存目录',
+        defaultPath: effectiveStorageDir || undefined,
+      });
+      if (typeof picked === 'string' && picked) {
+        setStorageDir(picked);
+        setStorageDirState(picked);
+        notifyStorageChanged();
+        setStorageMsg('存储位置已更新');
+      }
+    } catch (e) {
+      setStorageErr(e instanceof Error ? e.message : '选择目录失败');
+    }
+  };
+
+  const resetStorageDir = () => {
+    setStorageDir('');
+    setStorageDirState('');
+    notifyStorageChanged();
+    setStorageMsg('已恢复为默认目录');
+    setStorageErr('');
+  };
+
+  const toggleAutoExport = (on: boolean) => {
+    setAutoExport(on);
+    setAutoExportState(on);
+    notifyStorageChanged();
+    setStorageMsg(on ? '已开启：新碎片会自动保存为 Markdown' : '已关闭自动保存');
+  };
+
+  const exportAllNotes = async () => {
+    if (exporting) return;
+    if (!effectiveStorageDir) {
+      setStorageErr('还没有可用的保存目录，请先选择目录');
+      return;
+    }
+    setExporting(true);
+    setStorageErr('');
+    setStorageMsg('');
+    try {
+      const list = fragments.filter((f) => !f.deleted_at && f.status === 'done');
+      const exported = loadExportedIds();
+      let ok = 0;
+      for (const f of list) {
+        try {
+          await writeNoteToDir(effectiveStorageDir, f);
+          exported.add(f.id);
+          ok++;
+        } catch (e) {
+          setStorageErr(`第 ${ok + 1} 条导出失败：${e instanceof Error ? e.message : String(e)}`);
+          break;
+        }
+      }
+      saveExportedIds(exported);
+      setStorageMsg(`已导出 ${ok} / ${list.length} 条随记到「${effectiveStorageDir}」`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const capMeta = CAPS.find((c) => c.k === selectedCap)!;
   const capP = aiInfo?.providers[selectedCap];
   const capActive = !!aiInfo?.active[capMeta.activeKey];
@@ -411,7 +509,7 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
     <div className="modal-backdrop settings-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="settings-modal" role="dialog" aria-label="设置">
         <header className="sm-head">
-          <Icon name="settings" size={16} color="#33604F" />
+          <Icon name="settings" size={16} color="var(--pine)" />
           <span className="t">设置</span>
           <button className="sm-close" onClick={onClose} title="关闭（Esc）">
             ×
@@ -423,6 +521,7 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
             {([
               { k: 'ai', icon: 'spark', label: 'AI 模型' },
               { k: 'push', icon: 'send', label: '报告推送' },
+              { k: 'storage', icon: 'folder', label: '存储' },
               { k: 'theme', icon: 'palette', label: '外观' },
               { k: 'memory', icon: 'bulb', label: '长期记忆' },
             ] as { k: Tab; icon: IconName; label: string }[]).map((t) => (
@@ -870,6 +969,83 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
               </div>
             )}
 
+            {/* ================= 存储 ================= */}
+            {tab === 'storage' && (
+              <div className="sm-pane">
+                <div className="sm-pane-head">
+                  <div>
+                    <div className="sm-pane-title">存储</div>
+                    <div className="sm-pane-sub">
+                      指定随记在本地电脑上的保存位置：开启自动保存后，每条碎片会以 Markdown 文件写入该目录。
+                    </div>
+                  </div>
+                </div>
+                {storageErr && <div className="dk-error" style={{ marginBottom: 10 }}>{storageErr}</div>}
+
+                <div className="sm-storage-card">
+                  <div className="sm-storage-h">
+                    <Icon name="folder" size={15} sw={1.8} color="var(--pine)" />
+                    随记保存位置
+                    <span className={'sm-storage-badge' + (storageDir ? ' custom' : '')}>
+                      {storageDir ? '自定义目录' : '默认目录'}
+                    </span>
+                  </div>
+                  <div className="sm-storage-path" title={effectiveStorageDir || '加载中…'}>
+                    {effectiveStorageDir || '加载中…'}
+                  </div>
+                  <div className="sm-storage-actions">
+                    <button className="dk-btn ghost" onClick={() => void pickStorageDir()}>
+                      选择目录…
+                    </button>
+                    {storageDir && (
+                      <button className="dk-btn ghost" onClick={resetStorageDir}>
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="sm-auto-row" style={{ marginTop: 12, marginBottom: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={autoExport}
+                      onChange={(e) => toggleAutoExport(e.target.checked)}
+                    />
+                    <span>
+                      <b>新碎片自动保存为 Markdown</b>
+                      <i>开启后，新记录（包括手机 / 宠物同步进来的）会自动写入上面的目录，已导出的不会重复写</i>
+                    </span>
+                  </label>
+                </div>
+
+                <div className="sm-storage-card">
+                  <div className="sm-storage-h">
+                    <Icon name="inbox" size={15} sw={1.8} color="var(--ink-2)" />
+                    导出全部随记
+                  </div>
+                  <p className="sf-note" style={{ margin: '0 0 10px' }}>
+                    把现有的 {fragments.filter((f) => !f.deleted_at && f.status === 'done').length} 条碎片全部导出为 Markdown
+                    文件（带 frontmatter：归属、主题、标签、来源、时间），文件名按时间 + id 命名，重复导出会覆盖同名文件。
+                  </p>
+                  <div className="sm-storage-actions">
+                    <button className="dk-btn" disabled={exporting} onClick={() => void exportAllNotes()}>
+                      {exporting ? '导出中…' : '导出全部到该目录'}
+                    </button>
+                  </div>
+                </div>
+
+                {storageMsg && <div className="sf-ok" style={{ margin: '8px 2px 0' }}>{storageMsg}</div>}
+
+                <div className="sm-storage-note">
+                  <b>其他数据存在哪：</b>
+                  <ul>
+                    <li>离线缓存（用于断网浏览的 SQLite）在系统应用数据目录中</li>
+                    <li>图片、语音等原文件保存在服务端的对象存储（MinIO / S3）</li>
+                    <li>碎片、报告、长期记忆等结构化数据保存在服务端 PostgreSQL</li>
+                  </ul>
+                </div>
+              </div>
+            )}
+
             {/* ================= 外观 ================= */}
             {tab === 'theme' && (
               <div className="sm-pane">
@@ -913,10 +1089,10 @@ export default function SettingsView({ onClose, onSaved }: { onClose: () => void
                             </div>
                           </div>
                           <div className="tp-dots">
-                            <i style={{ background: '#4C5E9C' }} />
-                            <i style={{ background: '#A8752C' }} />
-                            <i style={{ background: '#2F7A68' }} />
-                            <i style={{ background: '#BF5B3F' }} />
+                            <i style={{ background: v['--cat-proj'] }} />
+                            <i style={{ background: v['--cat-think'] }} />
+                            <i style={{ background: v['--cat-know'] }} />
+                            <i style={{ background: v['--cat-todo'] }} />
                           </div>
                         </div>
                         <div className="theme-meta">

@@ -303,6 +303,15 @@ async fn fetch_link(
         }
     }
 
+    tracing::info!(
+        "[采集] 链接解析 url={} 标题=「{}」 正文={}字 无头渲染={} AI总结={} 摘要={}字",
+        url,
+        title,
+        body_chars,
+        rendered,
+        ai_summarized,
+        summary.chars().count()
+    );
     Ok(Json(LinkInfo {
         url,
         title,

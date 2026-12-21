@@ -197,17 +197,18 @@ pub async fn send_push(
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| format!("http client: {e}"))?;
-    match channel {
+    let result = match channel {
         "feishu" => send_feishu(&client, map, payload).await,
         "dingtalk" => send_dingtalk(&client, map, payload).await,
         "wecom" => send_wecom(&client, map, payload).await,
         "email" => send_email(map, payload).await,
         other => Err(format!("未知推送通道: {other}")),
+    };
+    match &result {
+        Ok(detail) => tracing::info!("[推送] channel={channel} 标题=「{}」成功: {detail}", payload.title),
+        Err(e) => tracing::warn!("[推送] channel={channel} 标题=「{}」失败: {e}", payload.title),
     }
-    .map_err(|e| {
-        tracing::warn!("推送失败 channel={channel}: {e}");
-        e
-    })
+    result
 }
 
 /// 按指定通道推送某份周报（不传通道则推所有已配置可用的通道）
@@ -258,6 +259,12 @@ pub async fn push_report(
                 .collect()
         }
     };
+    tracing::info![
+        "[推送] 开始推送报告 report={} 目标通道={:?} 链接={}",
+        report_id,
+        targets,
+        payload.url
+    ];
     let mut results = Vec::new();
     for ch in targets {
         match send_push(state, &ch, &map, &payload).await {

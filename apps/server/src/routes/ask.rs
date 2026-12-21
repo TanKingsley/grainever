@@ -185,6 +185,7 @@ async fn ask(
     CurrentUser(user_id): CurrentUser,
     Json(req): Json<AskReq>,
 ) -> AppResult<Json<AskResp>> {
+    let started = std::time::Instant::now();
     let q = req.q.trim().to_string();
     if q.is_empty() {
         return Err(AppError::BadRequest("q 不能为空".into()));
@@ -262,6 +263,16 @@ async fn ask(
         }
     }
 
+    tracing::info!(
+        "[问答] q=「{}」 关键词={:?} 命中={} 语义={} 记忆={} 回答来源={} 耗时={}ms",
+        q,
+        terms,
+        hits.len(),
+        semantic,
+        memories_used,
+        answer_source,
+        started.elapsed().as_millis()
+    );
     Ok(Json(AskResp {
         answer,
         answer_source,

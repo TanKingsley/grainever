@@ -123,7 +123,7 @@ export default function TopicsView({
             {stats.length === 0 && (
               <div className="dk-empty" style={{ padding: '28px 8px' }}>
                 <span className="dk-empty-ic">
-                  <Icon name="tag" size={20} color="#96A29A" />
+                  <Icon name="tag" size={20} color="var(--ink-3)" />
                 </span>
                 <span className="dk-empty-title">还没有主题</span>
                 <span className="dk-empty-sub">记几条碎片后，AI 会把同类内容归到同一个主题下</span>
@@ -147,7 +147,7 @@ export default function TopicsView({
                       {(Object.keys(CATS) as Category[])
                         .filter((k) => s.counts[k] > 0)
                         .map((k) => (
-                          <i key={k} style={{ background: CATS[k].color }} />
+                          <i key={k} style={{ background: `var(--cat-${k})` }} />
                         ))}
                     </span>
                     <span className="tps-date">{fmtDate(s.lastAt)}</span>
@@ -187,7 +187,7 @@ export default function TopicsView({
                   <div className="tp-legend">
                     {(Object.keys(CATS) as Category[]).map((k) => (
                       <span key={k}>
-                        <i style={{ background: CATS[k].color }} />
+                        <i style={{ background: `var(--cat-${k})` }} />
                         {CATS[k].label} <b>{cur.counts[k]}</b>
                       </span>
                     ))}
@@ -219,7 +219,7 @@ export default function TopicsView({
 
               <div className="tp-card tp-summary">
                 <div className="tp-card-h">
-                  <Icon name="spark" size={14} sw={1.7} color="#33604F" />
+                  <Icon name="spark" size={14} sw={1.7} color="var(--pine)" />
                   主题综述
                   {sm && <span className="more">{fmtDate(sm.updated_at)} 更新</span>}
                   <button
@@ -248,7 +248,7 @@ export default function TopicsView({
               {cur.pendingTodos.length > 0 && (
                 <div className="tp-card">
                   <div className="tp-card-h">
-                    <Icon name="check" size={14} sw={1.9} color="#BF5B3F" />
+                    <Icon name="check" size={14} sw={1.9} color="var(--cat-todo)" />
                     该主题下的待办
                   </div>
                   <div className="tp-todos">
@@ -265,7 +265,7 @@ export default function TopicsView({
 
               <div className="tp-card">
                 <div className="tp-card-h">
-                  <Icon name="list" size={14} sw={1.7} color="#5C6B63" />
+                  <Icon name="list" size={14} sw={1.7} color="var(--ink-2)" />
                   时间脉络
                   <span className="more">点击查看碎片详情</span>
                 </div>
@@ -274,10 +274,10 @@ export default function TopicsView({
                     const cat = f.cat ?? 'think';
                     return (
                       <button key={f.id} className="tp-tl-row" onClick={() => onOpen(f)}>
-                        <span className="tp-tl-dot" style={{ background: CATS[cat].color }} />
+                        <span className="tp-tl-dot" style={{ background: `var(--cat-${cat})` }} />
                         <span className="tp-tl-date">{fmtDate(f.created_at)}</span>
                         <span className="tp-tl-body">
-                          <span className="tp-tl-cat" style={{ color: CATS[cat].color }}>
+                          <span className="tp-tl-cat" style={{ color: `var(--cat-${cat})` }}>
                             {CATS[cat].label}
                           </span>
                           <span className="tp-tl-text">{f.summary || f.content}</span>
@@ -291,7 +291,7 @@ export default function TopicsView({
               {oldest && (
                 <div className="tp-card tp-origin">
                   <div className="tp-card-h">
-                    <Icon name="clock" size={14} sw={1.7} color="#5C6B63" />
+                    <Icon name="clock" size={14} sw={1.7} color="var(--ink-2)" />
                     最早的起点
                   </div>
                   <div className="tp-origin-quote">「{oldest.summary || oldest.content}」</div>
@@ -302,7 +302,7 @@ export default function TopicsView({
           ) : (
             <div className="dk-empty">
               <span className="dk-empty-ic">
-                <Icon name="tag" size={22} color="#96A29A" />
+                <Icon name="tag" size={22} color="var(--ink-3)" />
               </span>
               <span className="dk-empty-title">选择一个主题查看汇总</span>
             </div>

@@ -56,12 +56,12 @@ export function Icon({
       width={size}
       height={size}
       viewBox="0 0 24 24"
-      fill={fill ? color : 'none'}
-      stroke={fill ? 'none' : color}
+      fill={fill ? 'currentColor' : 'none'}
+      stroke={fill ? 'none' : 'currentColor'}
       strokeWidth={sw}
       strokeLinecap="round"
       strokeLinejoin="round"
-      style={{ flexShrink: 0, display: 'block', ...style }}
+      style={{ color, flexShrink: 0, display: 'block', ...style }}
     >
       {ICON_PATHS[name]}
     </svg>

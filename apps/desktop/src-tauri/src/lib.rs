@@ -129,6 +129,27 @@ mod macos_service {
     }
 }
 
+/// 把一条随记以 Markdown 写入用户指定的目录（同名覆盖）
+#[tauri::command]
+fn write_note_markdown(dir: String, filename: String, content: String) -> Result<String, String> {
+    let safe_name: String = filename
+        .chars()
+        .map(|c| if c == '/' || c == '\\' || c == ':' || c == '\0' { '_' } else { c })
+        .collect();
+    let path = std::path::Path::new(&dir);
+    std::fs::create_dir_all(path).map_err(|e| e.to_string())?;
+    let file = path.join(safe_name);
+    std::fs::write(&file, content).map_err(|e| e.to_string())?;
+    Ok(file.to_string_lossy().to_string())
+}
+
+/// 默认的随记保存目录：~/Documents/拾穗随记
+#[tauri::command]
+fn default_storage_dir(app: AppHandle) -> Result<String, String> {
+    let base = app.path().document_dir().map_err(|e| e.to_string())?;
+    Ok(base.join("拾穗随记").to_string_lossy().to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -145,6 +166,8 @@ pub fn run() {
         ))
         // 自动更新（发布时在 tauri.conf.json 配置 endpoints / pubkey 并签名即可启用）
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 原生目录选择（设置「存储」页选择随记保存位置）
+        .plugin(tauri_plugin_dialog::init())
         // 全局快捷键 Alt+Space 唤出/隐藏宠物
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -155,7 +178,7 @@ pub fn run() {
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![toggle_pet, set_pet_click_through])
+        .invoke_handler(tauri::generate_handler![toggle_pet, set_pet_click_through, write_note_markdown, default_storage_dir])
         .setup(|app| {
             // macOS：不显示 Dock 图标，做成常驻菜单栏小工具
             #[cfg(target_os = "macos")]

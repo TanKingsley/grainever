@@ -25,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "grainever_server=debug,tower_http=info".into()),
+                .unwrap_or_else(|_| "grainever_server=info,tower_http=warn".into()),
         )
         .init();
 
@@ -80,6 +80,16 @@ async fn main() -> anyhow::Result<()> {
     // 周日 20:00 后自动生成周报
     weekly::spawn_scheduler(state.clone());
     tracing::info!("拾穗服务端已启动: http://{addr}");
+    tracing::info!(
+        "[启动] AI 服务商 -> 对话:{} Embedding:{} ASR:{} 视觉:{} | 对象存储:{} | 自动更新推送:{}",
+        if state.config.ai_chat.ready() { state.config.ai_chat.base.as_str() } else { "未配置" },
+        if state.config.ai_embed.ready() { state.config.ai_embed.base.as_str() } else { "未配置" },
+        if state.config.ai_asr.ready() { state.config.ai_asr.base.as_str() } else { "未配置" },
+        if state.config.ai_vision.ready() { state.config.ai_vision.base.as_str() } else { "未配置" },
+        if state.storage.is_some() { "已连接" } else { "未连接" },
+        "见设置页"
+    );
+    tracing::info!("日志级别可通过环境变量 RUST_LOG 调整，例如 RUST_LOG=grainever_server=debug");
 
     axum::serve(listener, routes::app(state)).await?;
     Ok(())

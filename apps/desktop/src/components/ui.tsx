@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
 import { Icon, type IconName } from './Icon';
 import { fileUrl } from '../lib/api';
@@ -14,10 +15,13 @@ export function Logo({ size = 30 }: { size?: number }) {
   );
 }
 
+export const catColorVar = (k: Category) => `var(--cat-${k})`;
+export const catSoftVar = (k: Category) => `var(--cat-${k}-soft)`;
+
 /** 签名元素：四色沉积层条，段宽 = 数量占比 */
 export function StratBar({ counts, height = 10 }: { counts: number[]; height?: number }) {
   const total = counts.reduce((a, b) => a + b, 0);
-  const colors = (Object.keys(CATS) as Category[]).map((k) => CATS[k].color);
+  const colors = (Object.keys(CATS) as Category[]).map((k) => catColorVar(k));
   return (
     <div className="strat" style={{ height }}>
       {counts.map((n, i) => (
@@ -37,8 +41,8 @@ export function StratBar({ counts, height = 10 }: { counts: number[]; height?: n
 export function CatChip({ cat, topic, lg = false }: { cat: Category; topic?: string | null; lg?: boolean }) {
   const c = CATS[cat];
   return (
-    <span className={'cat-chip' + (lg ? ' lg' : '')} style={{ background: c.soft, color: c.color }}>
-      <i className="dot" style={{ background: c.color }}></i>
+    <span className={'cat-chip' + (lg ? ' lg' : '')} style={{ background: catSoftVar(cat), color: catColorVar(cat) }}>
+      <i className="dot" style={{ background: catColorVar(cat) }}></i>
       {c.label}
       {topic ? ' · #' + topic : ''}
     </span>
@@ -138,6 +142,115 @@ function MiniAudio({ src }: { src: string }) {
   );
 }
 
+/** 归属选择器：自定义弹出菜单，替代原生 select（避免系统下拉框样式/暗色模式不一致） */
+export function CatPicker({
+  value,
+  onChange,
+  size = 'sm',
+}: {
+  value: Category | null;
+  onChange: (cat: Category) => void;
+  size?: 'sm' | 'md';
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (btnRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const toggle = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const r = btnRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const menuH = 4 * 32 + 12;
+    const menuW = 128;
+    const openUp = window.innerHeight - r.bottom < menuH + 8;
+    setPos({
+      left: Math.max(6, Math.min(r.left, window.innerWidth - menuW - 6)),
+      top: openUp ? Math.max(6, r.top - menuH - 4) : r.bottom + 4,
+    });
+    setOpen(true);
+  };
+
+  const c = value ? CATS[value] : null;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={'cat-picker-btn ' + size + (open ? ' open' : '')}
+        title="修改归属"
+        onClick={toggle}
+      >
+        {value ? (
+          <>
+            <i className="dot" style={{ background: `var(--cat-${value})` }} />
+            {CATS[value].label}
+          </>
+        ) : (
+          '未分类'
+        )}
+        <span className="chev">
+          <Icon name="chev" size={10} sw={2.2} />
+        </span>
+      </button>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            className="cat-picker-menu"
+            style={{ left: pos.left, top: pos.top }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(Object.keys(CATS) as Category[]).map((k) => (
+              <button
+                key={k}
+                type="button"
+                className={'cat-picker-item' + (k === value ? ' on' : '')}
+                onClick={() => {
+                  onChange(k);
+                  setOpen(false);
+                }}
+              >
+                <i className="dot" style={{ background: `var(--cat-${k})` }} />
+                <span>{CATS[k].label}</span>
+                {k === value && (
+                  <span className="check">
+                    <Icon name="check" size={12} sw={2.2} />
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 export function FragCard({
   f,
   fresh,
@@ -173,7 +286,7 @@ export function FragCard({
       className={
         'frag-card dk-frag kind-' + f.kind + (fresh ? ' fresh' : '') + (onOpen ? ' clickable' : '')
       }
-      style={{ ['--strat-c' as string]: c.color }}
+      style={{ ['--strat-c' as string]: catColorVar(cat) }}
       onClick={onOpen}
     >
       <div className="top">
@@ -218,40 +331,23 @@ export function FragCard({
       <div className="txt">{body}</div>
 
       <div className="foot">
-        {f.tags.slice(0, 3).map((t) => (
-          <span key={t} className="tag">
-            #{t}
-          </span>
-        ))}
-        <span className="src">
+        <span className="frag-tags">
+          {f.tags.slice(0, 2).map((t) => (
+            <span key={t} className="tag">
+              #{t}
+            </span>
+          ))}
+        </span>
+        <span className="src" title={`${km.label}${f.source ? ' · ' + f.source : ''}`}>
           <Icon name={km.icon} size={12} sw={1.6} />
-          {km.label}
-          {f.source ? ' · ' + f.source : ''}
+          <span className="src-text">
+            {km.label}
+            {f.source ? ' · ' + f.source : ''}
+          </span>
         </span>
         {(onSetCat || onDelete) && (
           <span className="frag-ops" onClick={(e) => e.stopPropagation()}>
-            {onSetCat && (
-              <select
-                className="frag-cat-select"
-                value={f.cat ?? ''}
-                title="修改归属"
-                onChange={(e) => {
-                  const v = e.target.value as Category;
-                  if (v) onSetCat(v);
-                }}
-              >
-                {!f.cat && (
-                  <option value="" disabled>
-                    未分类
-                  </option>
-                )}
-                {(Object.keys(CATS) as Category[]).map((k) => (
-                  <option key={k} value={k}>
-                    {CATS[k].label}
-                  </option>
-                ))}
-              </select>
-            )}
+            {onSetCat && <CatPicker value={f.cat} onChange={onSetCat} />}
             {onDelete && (
               <button
                 className={'frag-del' + (confirmDel ? ' confirm' : '')}

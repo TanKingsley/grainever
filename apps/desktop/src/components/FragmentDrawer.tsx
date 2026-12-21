@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
 import { fileUrl, type LinkInfo } from '../lib/api';
 import { Icon } from './Icon';
-import { CatChip, fmtDate, fmtTime, kindMeta } from './ui';
+import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
 
 /**
  * 碎片详情抽屉：点卡片展开查阅
@@ -25,6 +25,7 @@ export default function FragmentDrawer({
   const [confirmDel, setConfirmDel] = useState(false);
   const cat = f.cat ?? 'think';
   const c = CATS[cat];
+  const catColor = catColorVar(cat);
   const km = kindMeta(f);
   const meta = (f.meta ?? {}) as Record<string, unknown>;
   const img = typeof meta.img === 'string' ? meta.img : '';
@@ -60,7 +61,7 @@ export default function FragmentDrawer({
       <div className="drawer-backdrop" onClick={onClose} />
       <aside className="drawer" role="dialog" aria-label="碎片详情">
         <header className="drawer-head">
-          <div className="drawer-head-left" style={{ ['--strat-c' as string]: c.color }}>
+          <div className="drawer-head-left" style={{ ['--strat-c' as string]: `var(--cat-${cat})` }}>
             <CatChip cat={cat} topic={f.topic} />
             {pending && <span className="pending-badge">{pendingLabel || '待同步'}</span>}
           </div>
@@ -97,7 +98,7 @@ export default function FragmentDrawer({
 
           <section className="drawer-sec">
             <div className="drawer-sec-h">
-              <Icon name="spark" size={13} sw={1.7} color="#33604F" />
+              <Icon name="spark" size={13} sw={1.7} color="var(--pine)" />
               总结
             </div>
             {summary ? (
@@ -111,7 +112,7 @@ export default function FragmentDrawer({
 
           <section className="drawer-sec">
             <div className="drawer-sec-h">
-              <Icon name={km.icon} size={13} sw={1.7} color="#5C6B63" />
+              <Icon name={km.icon} size={13} sw={1.7} color="var(--ink-2)" />
               {f.kind === 'voice' ? '转写原文' : f.kind === 'image' ? '图片原文 / OCR' : f.kind === 'link' ? '原文摘录' : '原文'}
               <button className="drawer-copy" onClick={() => void copyRaw()}>
                 {copied ? '已复制' : '复制'}
@@ -123,7 +124,7 @@ export default function FragmentDrawer({
           {entities.length > 0 && (
             <section className="drawer-sec">
               <div className="drawer-sec-h">
-                <Icon name="tag" size={13} sw={1.7} color="#5C6B63" />
+                <Icon name="tag" size={13} sw={1.7} color="var(--ink-2)" />
                 关键实体
               </div>
               <div className="drawer-chips">
@@ -138,13 +139,13 @@ export default function FragmentDrawer({
 
           <section className="drawer-sec">
             <div className="drawer-sec-h">
-              <Icon name="inbox" size={13} sw={1.7} color="#5C6B63" />
+              <Icon name="inbox" size={13} sw={1.7} color="var(--ink-2)" />
               信息
             </div>
             <div className="drawer-meta">
               <div className="row">
                 <span className="k">归属</span>
-                <span className="v" style={{ color: c.color, fontWeight: 600 }}>
+                <span className="v" style={{ color: catColor, fontWeight: 600 }}>
                   {c.label}
                 </span>
               </div>
@@ -201,27 +202,10 @@ export default function FragmentDrawer({
         </div>
 
         <footer className="drawer-foot">
-          <label className="drawer-cat">
+          <div className="drawer-cat">
             <span>归属</span>
-            <select
-              value={f.cat ?? ''}
-              onChange={(e) => {
-                const v = e.target.value as Category;
-                if (v) onSetCat(v);
-              }}
-            >
-              {!f.cat && (
-                <option value="" disabled>
-                  未分类
-                </option>
-              )}
-              {(Object.keys(CATS) as Category[]).map((k) => (
-                <option key={k} value={k}>
-                  {CATS[k].label}
-                </option>
-              ))}
-            </select>
-          </label>
+            <CatPicker value={f.cat} onChange={onSetCat} size="md" />
+          </div>
           <div className="drawer-actions">
             {f.cat === 'todo' ? (
               <button className="drawer-btn" onClick={onToggleDone}>

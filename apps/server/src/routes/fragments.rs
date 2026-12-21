@@ -136,6 +136,15 @@ async fn create_fragment(
     .fetch_one(&state.pool)
     .await?;
 
+    tracing::info!(
+        "[碎片] 新建 user={} kind={} source={} 归属={} 主题={} 摘要=「{}」",
+        user_id,
+        fragment.kind,
+        fragment.source,
+        fragment.cat.map(|c| c.label()).unwrap_or("未分类"),
+        fragment.topic.as_deref().unwrap_or("-"),
+        fragment.summary.as_deref().unwrap_or("").chars().take(30).collect::<String>()
+    );
     broadcast_fragment(&state, user_id, "upsert", &fragment);
 
     // 异步计算语义向量（未配置 embedding 模型时直接跳过）
@@ -217,6 +226,7 @@ async fn delete_fragment(
     .await?
     .ok_or(AppError::NotFound)?;
 
+    tracing::info!("[碎片] 删除 id={} user={}", id, user_id);
     broadcast_fragment(&state, user_id, "delete", &deleted);
     Ok(Json(deleted))
 }
