@@ -38,20 +38,35 @@ fn settings_json(state: &AppState, map: &std::collections::HashMap<String, Strin
     let feishu_secret = eff(map, "push.feishu_secret");
     let dingtalk_secret = eff(map, "push.dingtalk_secret");
     let email_pass = eff(map, "push.email_pass");
-    let day = eff(map, "push.schedule_day");
-    let day = if day.is_empty() { "7".to_string() } else { day };
-    let time = eff(map, "push.schedule_time");
-    let time = if time.is_empty() {
-        if day == "daily" { "06:00".to_string() } else { "20:00".to_string() }
-    } else {
-        time
-    };
+    let daily_time = eff(map, "report.daily_time");
+    let daily_time = if daily_time.is_empty() { "08:00".to_string() } else { daily_time };
+    let weekly_day = eff(map, "report.weekly_day");
+    let weekly_day = if weekly_day.is_empty() { "5".to_string() } else { weekly_day };
+    let weekly_time = eff(map, "report.weekly_time");
+    let weekly_time = if weekly_time.is_empty() { "17:00".to_string() } else { weekly_time };
     let review_time = eff(map, "review.time");
     let review_time = if review_time.is_empty() { "06:00".to_string() } else { review_time };
+    // 日报 / 周报推送时间独立配置，也独立于平台内生成时间
+    let legacy_push_time = eff(map, "push.push_time");
+    let push_daily_time = eff(map, "push.daily_time");
+    let push_daily_time = if push_daily_time.is_empty() {
+        if legacy_push_time.is_empty() { "08:30".to_string() } else { legacy_push_time.clone() }
+    } else {
+        push_daily_time
+    };
+    let push_weekly_time = eff(map, "push.weekly_time");
+    let push_weekly_time = if push_weekly_time.is_empty() {
+        if legacy_push_time.is_empty() { "17:30".to_string() } else { legacy_push_time }
+    } else {
+        push_weekly_time
+    };
     serde_json::json!({
         "auto": eff(map, "push.auto") == "true",
-        "schedule_day": day,
-        "schedule_time": time,
+        "daily_time": daily_time,
+        "weekly_day": weekly_day,
+        "weekly_time": weekly_time,
+        "push_daily_time": push_daily_time,
+        "push_weekly_time": push_weekly_time,
         "review_time": review_time,
         "feishu": {
             "webhook": eff(map, "push.feishu_webhook"),
@@ -142,9 +157,24 @@ struct SavePushSettings {
     /// 1=周一 … 7=周日
     #[serde(default)]
     schedule_day: Option<String>,
-    /// HH:MM
+    /// HH:MM 旧字段（兼容旧客户端）
     #[serde(default)]
     schedule_time: Option<String>,
+    /// 日报生成时间 HH:MM（默认 08:00）
+    #[serde(default)]
+    daily_time: Option<String>,
+    /// 周报生成星期（1=周一 … 7=周日，默认 5=周五）
+    #[serde(default)]
+    weekly_day: Option<String>,
+    /// 周报生成时间 HH:MM（默认 17:00）
+    #[serde(default)]
+    weekly_time: Option<String>,
+    /// 日报外部推送时间 HH:MM（默认 08:30）
+    #[serde(default)]
+    push_daily_time: Option<String>,
+    /// 周报外部推送时间 HH:MM（默认 17:30）
+    #[serde(default)]
+    push_weekly_time: Option<String>,
     /// 每日「昨日重温」生成时间 HH:MM
     #[serde(default)]
     review_time: Option<String>,
@@ -194,6 +224,27 @@ async fn save_push_settings(
         parts.next().is_none() && matches!(h, Some(0..=23)) && matches!(m, Some(0..=59))
     }) {
         updates.push(("push.schedule_time".into(), t.to_string()));
+    }
+    let valid_time = |s: &str| {
+        let mut parts = s.split(':');
+        let h: Option<u32> = parts.next().and_then(|x| x.parse().ok());
+        let m: Option<u32> = parts.next().and_then(|x| x.parse().ok());
+        parts.next().is_none() && matches!(h, Some(0..=23)) && matches!(m, Some(0..=59))
+    };
+    if let Some(t) = body.daily_time.as_ref().map(|s| s.trim()).filter(|s| valid_time(s)) {
+        updates.push(("report.daily_time".into(), t.to_string()));
+    }
+    if let Some(d) = body.weekly_day.as_ref().map(|s| s.trim()).filter(|s| matches!(*s, "1" | "2" | "3" | "4" | "5" | "6" | "7")) {
+        updates.push(("report.weekly_day".into(), d.to_string()));
+    }
+    if let Some(t) = body.weekly_time.as_ref().map(|s| s.trim()).filter(|s| valid_time(s)) {
+        updates.push(("report.weekly_time".into(), t.to_string()));
+    }
+    if let Some(t) = body.push_daily_time.as_ref().map(|s| s.trim()).filter(|s| valid_time(s)) {
+        updates.push(("push.daily_time".into(), t.to_string()));
+    }
+    if let Some(t) = body.push_weekly_time.as_ref().map(|s| s.trim()).filter(|s| valid_time(s)) {
+        updates.push(("push.weekly_time".into(), t.to_string()));
     }
     if let Some(t) = body.review_time.as_ref().map(|s| s.trim()).filter(|s| {
         let mut parts = s.split(':');

@@ -12,6 +12,11 @@ use crate::state::AppState;
 /// 异步加工一个碎片：语音转写 / 图片理解 / 链接抓取总结 → AI 理解归类 → 写回并广播 → 向量化
 /// 由创建接口、启动恢复任务异步调用；不阻塞用户请求。
 pub async fn process_fragment(state: AppState, id: Uuid, user_id: Uuid) {
+    let _ = process_fragment_and_get(state, id, user_id).await;
+}
+
+/// 异步加工并返回完成后的碎片（供微信公众号主动推送等需要拿到结果的调用方使用）
+pub async fn process_fragment_and_get(state: AppState, id: Uuid, user_id: Uuid) -> Option<Fragment> {
     match process_inner(&state, id).await {
         Ok(Some(done)) => {
             broadcast_fragment(&state, user_id, "upsert", &done);
@@ -24,9 +29,11 @@ pub async fn process_fragment(state: AppState, id: Uuid, user_id: Uuid) {
                     }
                 });
             }
+            Some(done)
         }
         Ok(None) => {
             tracing::info!("[异步加工] 记录已被删除或无需处理，跳过 fragment={id}");
+            None
         }
         Err(e) => {
             tracing::error!("[异步加工] 失败 fragment={id}: {e}");
@@ -44,6 +51,7 @@ pub async fn process_fragment(state: AppState, id: Uuid, user_id: Uuid) {
             if let Ok(Some(f)) = updated {
                 broadcast_fragment(&state, user_id, "upsert", &f);
             }
+            None
         }
     }
 }

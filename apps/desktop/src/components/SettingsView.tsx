@@ -8,6 +8,7 @@ import {
   type MemoryKind,
   type PushChannel,
   type PushSettings,
+  type WechatSettings,
 } from '../lib/api';
 import type { Fragment } from '@grainever/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
@@ -109,8 +110,11 @@ const emptyAiForm: AiForm = {
 
 type PushForm = {
   auto: boolean;
-  schedule_day: string;
-  schedule_time: string;
+  daily_time: string;
+  weekly_day: string;
+  weekly_time: string;
+  push_daily_time: string;
+  push_weekly_time: string;
   review_time: string;
   feishu_enabled: boolean;
   dingtalk_enabled: boolean;
@@ -130,8 +134,11 @@ type PushForm = {
 };
 const emptyPushForm: PushForm = {
   auto: false,
-  schedule_day: '7',
-  schedule_time: '20:00',
+  daily_time: '08:00',
+  weekly_day: '5',
+  weekly_time: '17:00',
+  push_daily_time: '08:30',
+  push_weekly_time: '17:30',
   review_time: '06:00',
   feishu_enabled: true,
   dingtalk_enabled: true,
@@ -150,7 +157,15 @@ const emptyPushForm: PushForm = {
   email_to: '',
 };
 
-type Tab = 'ai' | 'push' | 'storage' | 'theme' | 'memory';
+type Tab = 'ai' | 'sources' | 'schedule' | 'wechat' | 'storage' | 'theme' | 'memory';
+
+type WxChannelForm = {
+  enabled: boolean;
+  app_id: string;
+  app_secret: string;
+  token: string;
+  allow_active_push: boolean;
+};
 
 /**
  * 设置弹窗：居中浮窗 + 左侧 Tab（AI 模型 / 报告推送 / 长期记忆）
@@ -191,6 +206,95 @@ export default function SettingsView({
     Partial<Record<PushChannel, { testing: boolean; result?: { ok: boolean; detail: string } }>>
   >({});
 
+  // ---- WeChat MP 消息源 ----
+  const emptyWxForm = (): { sandbox: WxChannelForm; subscription: WxChannelForm } => ({
+    sandbox: { enabled: false, app_id: '', app_secret: '', token: '', allow_active_push: true },
+    subscription: { enabled: false, app_id: '', app_secret: '', token: '', allow_active_push: false },
+  });
+  const [wxInfo, setWxInfo] = useState<WechatSettings | null>(null);
+  const [wxForm, setWxForm] = useState(emptyWxForm);
+  const [wxLoading, setWxLoading] = useState(false);
+  const [wxSaving, setWxSaving] = useState(false);
+  const [wxMsg, setWxMsg] = useState('');
+  const [wxErr, setWxErr] = useState('');
+  const applyWx = (s: WechatSettings) => {
+    setWxInfo(s);
+    setWxForm({
+      sandbox: {
+        enabled: s.sandbox.enabled,
+        app_id: s.sandbox.app_id,
+        app_secret: '',
+        token: s.sandbox.token,
+        allow_active_push: s.sandbox.allow_active_push,
+      },
+      subscription: {
+        enabled: s.subscription.enabled,
+        app_id: s.subscription.app_id,
+        app_secret: '',
+        token: s.subscription.token,
+        allow_active_push: s.subscription.allow_active_push,
+      },
+    });
+  };
+  const patchWx = (
+    ch: 'sandbox' | 'subscription',
+    field: keyof WxChannelForm,
+    value: boolean | string,
+  ) => {
+    setWxForm((f) => ({ ...f, [ch]: { ...f[ch], [field]: value } }));
+    setWxMsg('');
+  };
+  const saveWechat = async () => {
+    if (wxSaving) return;
+    setWxSaving(true);
+    setWxErr('');
+    setWxMsg('');
+    try {
+      const res = await api.saveWechatSettings({
+        sandbox: {
+          enabled: wxForm.sandbox.enabled,
+          app_id: wxForm.sandbox.app_id.trim(),
+          app_secret: wxForm.sandbox.app_secret.trim() || undefined,
+          token: wxForm.sandbox.token.trim(),
+          allow_active_push: wxForm.sandbox.allow_active_push,
+        },
+        subscription: {
+          enabled: wxForm.subscription.enabled,
+          app_id: wxForm.subscription.app_id.trim(),
+          app_secret: wxForm.subscription.app_secret.trim() || undefined,
+          token: wxForm.subscription.token.trim(),
+          allow_active_push: wxForm.subscription.allow_active_push,
+        },
+      });
+      applyWx(res);
+      setWxMsg('已保存并即时生效');
+    } catch (e) {
+      setWxErr(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setWxSaving(false);
+    }
+  };
+  useEffect(() => {
+    if (tab !== 'wechat') return;
+    let cancelled = false;
+    setWxLoading(true);
+    setWxErr('');
+    api
+      .getWechatSettings()
+      .then((res) => {
+        if (!cancelled) applyWx(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setWxErr(e instanceof Error ? e.message : '读取消息源配置失败');
+      })
+      .finally(() => {
+        if (!cancelled) setWxLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
   // ---- Storage ----
   const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
   const [defaultDir, setDefaultDir] = useState('');
@@ -229,8 +333,11 @@ export default function SettingsView({
     setPushInfo(p);
     setPushForm({
       auto: p.auto,
-      schedule_day: p.schedule_day || '7',
-      schedule_time: p.schedule_time || '20:00',
+      daily_time: p.daily_time || '08:00',
+      weekly_day: p.weekly_day || '5',
+      weekly_time: p.weekly_time || '17:00',
+      push_daily_time: p.push_daily_time || '08:30',
+      push_weekly_time: p.push_weekly_time || '17:30',
       review_time: p.review_time || '06:00',
       feishu_enabled: p.feishu.enabled !== false,
       dingtalk_enabled: p.dingtalk.enabled !== false,
@@ -332,30 +439,23 @@ export default function SettingsView({
     setPushForm((f) => ({ ...f, [k]: v }));
   };
 
-  const savePush = async () => {
+  const savePushSources = async () => {
     if (pushSaving) return;
     setPushSaving(true);
     setPushErr('');
     setPushMsg('');
     try {
       const res = await api.savePushSettings({
-        auto: pushForm.auto,
-        schedule_day: pushForm.schedule_day,
-        schedule_time: pushForm.schedule_time,
-        review_time: pushForm.review_time || '06:00',
         feishu: {
           webhook: pushForm.feishu_webhook,
           secret: pushForm.feishu_secret.trim() || undefined,
-          enabled: pushForm.feishu_enabled,
         },
         dingtalk: {
           webhook: pushForm.dingtalk_webhook,
           secret: pushForm.dingtalk_secret.trim() || undefined,
-          enabled: pushForm.dingtalk_enabled,
         },
-        wecom: { webhook: pushForm.wecom_webhook, enabled: pushForm.wecom_enabled },
+        wecom: { webhook: pushForm.wecom_webhook },
         email: {
-          enabled: pushForm.email_enabled,
           host: pushForm.email_host,
           port: pushForm.email_port,
           user: pushForm.email_user,
@@ -365,13 +465,45 @@ export default function SettingsView({
         },
       });
       applyPush(res);
-      setPushMsg('推送设置已保存');
+      setPushMsg('推送源已保存');
     } catch (e) {
       setPushErr(e instanceof Error ? e.message : '保存失败');
     } finally {
       setPushSaving(false);
     }
   };
+
+  const savePushSchedule = async () => {
+    if (pushSaving) return;
+    setPushSaving(true);
+    setPushErr('');
+    setPushMsg('');
+    try {
+      const res = await api.savePushSettings({
+        auto: pushForm.auto,
+        daily_time: pushForm.daily_time || '08:00',
+        weekly_day: pushForm.weekly_day || '5',
+        weekly_time: pushForm.weekly_time || '17:00',
+        push_daily_time: pushForm.push_daily_time || '08:30',
+        push_weekly_time: pushForm.push_weekly_time || '17:30',
+        review_time: pushForm.review_time || '06:00',
+        feishu: { enabled: pushForm.feishu_enabled },
+        dingtalk: { enabled: pushForm.dingtalk_enabled },
+        wecom: { enabled: pushForm.wecom_enabled },
+        email: { enabled: pushForm.email_enabled },
+      });
+      applyPush(res);
+      setPushMsg('报告计划已保存');
+    } catch (e) {
+      setPushErr(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setPushSaving(false);
+    }
+  };
+  useEffect(() => {
+    setPushMsg('');
+    setPushErr('');
+  }, [tab]);
 
   const testPush = async (channel: PushChannel) => {
     setPushTesting((t) => ({ ...t, [channel]: { testing: true } }));
@@ -524,7 +656,9 @@ export default function SettingsView({
           <nav className="sm-tabs">
             {([
               { k: 'ai', icon: 'spark', label: 'AI 模型' },
-              { k: 'push', icon: 'send', label: '报告推送' },
+              { k: 'sources', icon: 'send', label: '推送源' },
+              { k: 'schedule', icon: 'calendar', label: '报告计划' },
+              { k: 'wechat', icon: 'inbox', label: '消息源' },
               { k: 'storage', icon: 'folder', label: '存储' },
               { k: 'theme', icon: 'palette', label: '外观' },
               { k: 'memory', icon: 'bulb', label: '长期记忆' },
@@ -674,14 +808,14 @@ export default function SettingsView({
               </div>
             )}
 
-            {/* ================= 报告推送 ================= */}
-            {tab === 'push' && (
+            {/* ================= 推送源 ================= */}
+            {tab === 'sources' && (
               <div className="sm-pane">
                 <div className="sm-pane-head">
                   <div>
-                    <div className="sm-pane-title">报告推送</div>
+                    <div className="sm-pane-title">推送源</div>
                     <div className="sm-pane-sub">
-                      日报 / 周报生成后推送到已启用且已配置的飞书 / 钉钉 / 企业微信 / 邮箱通道，消息中附带公开报告链接。
+                      配置飞书 / 钉钉 / 企业微信 / 邮箱的发送凭据；配置完成后再到「报告计划」里绑定到自动推送。
                     </div>
                   </div>
                   <div className="sm-pane-actions">
@@ -689,91 +823,17 @@ export default function SettingsView({
                     <button className="dk-btn ghost" onClick={() => api.getPushSettings().then(applyPush).catch(() => undefined)}>
                       重新读取
                     </button>
-                    <button className="dk-btn" disabled={pushSaving} onClick={() => void savePush()}>
-                      {pushSaving ? '保存中…' : '保存推送设置'}
+                    <button className="dk-btn" disabled={pushSaving} onClick={() => void savePushSources()}>
+                      {pushSaving ? '保存中…' : '保存推送源'}
                     </button>
                   </div>
                 </div>
                 {pushErr && <div className="dk-error" style={{ marginBottom: 10 }}>{pushErr}</div>}
 
-                <label className="sm-auto-row">
-                  <input
-                    type="checkbox"
-                    checked={pushForm.auto}
-                    onChange={(e) => patchPush('auto', e.target.checked)}
-                  />
-                  <span>
-                    <b>到点自动生成并推送</b>
-                    <i>开启后，到下方设定的时间会自动生成报告（每天=次日上午生成前一天日报 / 每周=生成当周周报），并推送到所有已配置的通道</i>
-                  </span>
-                </label>
-
-                <div className="sm-schedule-row">
-                  <span className="lab">
-                    <Icon name="clock" size={13} sw={1.8} />
-                    报告时间
-                  </span>
-                  <span className="every">{pushForm.schedule_day === 'daily' ? '每天' : '每周'}</span>
-                  <select
-                    value={pushForm.schedule_day}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setPushMsg('');
-                      setPushForm((f) => ({
-                        ...f,
-                        schedule_day: v,
-                        // 切换模式时给一个合理的默认时间：每天=次日 06:00，每周=周日 20:00
-                        schedule_time:
-                          v === 'daily' && f.schedule_time === '20:00'
-                            ? '06:00'
-                            : v !== 'daily' && f.schedule_time === '06:00'
-                              ? '20:00'
-                              : f.schedule_time,
-                      }));
-                    }}
-                  >
-                    <option value="daily">每天</option>
-                    <option value="1">周一</option>
-                    <option value="2">周二</option>
-                    <option value="3">周三</option>
-                    <option value="4">周四</option>
-                    <option value="5">周五</option>
-                    <option value="6">周六</option>
-                    <option value="7">周日</option>
-                  </select>
-                  <input
-                    type="time"
-                    value={pushForm.schedule_time}
-                    onChange={(e) => patchPush('schedule_time', e.target.value)}
-                  />
-                  <span className="hint">
-                    {pushForm.schedule_day === 'daily'
-                      ? `每天 ${pushForm.schedule_time || '06:00'} 自动生成前一天的日报`
-                      : `每周${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][Number(pushForm.schedule_day) % 7]} ${pushForm.schedule_time || '20:00'} 生成本周周报`}
-                    ；开启上方开关时同步推送
-                  </span>
-                </div>
-
-                <div className="sm-schedule-row">
-                  <span className="lab">
-                    <Icon name="refresh" size={13} sw={1.8} />
-                    重温时间
-                  </span>
-                  <input
-                    type="time"
-                    value={pushForm.review_time || '06:00'}
-                    onChange={(e) => patchPush('review_time', e.target.value)}
-                  />
-                  <span className="hint">
-                    每天 {pushForm.review_time || '06:00'} 自动从昨天新增的知识/随想中精选 1–3 条「昨日重温」；周一特殊处理，回顾上周一至周日整周内容（上周重温）：先规则预筛，再由模型按语义与重要性梳理成结构化内容
-                  </span>
-                </div>
-
                 <div className="sm-split">
                   <div className="sm-list">
                     {CHANNELS.map((ch) => {
                       const configured = pushChannelConfigured(ch.k);
-                      const enabled = pushForm[`${ch.k}_enabled` as 'feishu_enabled' | 'dingtalk_enabled' | 'wecom_enabled' | 'email_enabled'];
                       return (
                         <button
                           key={ch.k}
@@ -787,10 +847,7 @@ export default function SettingsView({
                             <b>{ch.title}</b>
                             <i>{ch.desc}</i>
                           </span>
-                          <span
-                            className={'sm-dot' + (configured ? (enabled ? ' on' : ' off') : '')}
-                            title={!configured ? '未配置' : enabled ? '已配置 · 参与推送' : '已配置 · 已停用推送'}
-                          />
+                          <span className={'sm-dot' + (configured ? ' on' : '')} title={configured ? '已配置' : '未配置'} />
                         </button>
                       );
                     })}
@@ -810,22 +867,6 @@ export default function SettingsView({
                         {pushChannelConfigured(selectedCh) ? '已配置' : '未配置'}
                       </span>
                     </div>
-                    <label className="sm-enable-row">
-                      <input
-                        type="checkbox"
-                        checked={pushForm[`${selectedCh}_enabled` as 'feishu_enabled' | 'dingtalk_enabled' | 'wecom_enabled' | 'email_enabled']}
-                        onChange={(e) =>
-                          patchPush(
-                            `${selectedCh}_enabled` as 'feishu_enabled' | 'dingtalk_enabled' | 'wecom_enabled' | 'email_enabled',
-                            e.target.checked,
-                          )
-                        }
-                      />
-                      <span>
-                        <b>参与推送</b>
-                        <i>关闭后该通道不会用于报告页「推送到平台」与到点自动推送</i>
-                      </span>
-                    </label>
 
                     {selectedCh === 'feishu' && (
                       <>
@@ -984,6 +1025,336 @@ export default function SettingsView({
                         ))}
                     </div>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 报告计划 ================= */}
+            {tab === 'schedule' && (() => {
+              const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+              const weeklyLabel = `每周${weekdays[Number(pushForm.weekly_day) % 7]}`;
+              const pushDailyTime = pushForm.push_daily_time || '08:30';
+              const pushWeeklyTime = pushForm.push_weekly_time || '17:30';
+              const dailyTime = pushForm.daily_time || '08:00';
+              const weeklyTime = pushForm.weekly_time || '17:00';
+              return (
+                <div className="sm-pane">
+                  <div className="sm-pane-head">
+                    <div>
+                      <div className="sm-pane-title">报告计划</div>
+                      <div className="sm-pane-sub">
+                        平台内报告生成与外部推送时间相互独立：到点先生成报告，再按推送时间发送到绑定推送源。
+                      </div>
+                    </div>
+                    <div className="sm-pane-actions">
+                      {pushMsg && <span className="st-saved">{pushMsg}</span>}
+                      <button
+                        className="dk-btn ghost"
+                        onClick={() => api.getPushSettings().then(applyPush).catch(() => undefined)}
+                      >
+                        重新读取
+                      </button>
+                      <button className="dk-btn" disabled={pushSaving} onClick={() => void savePushSchedule()}>
+                        {pushSaving ? '保存中…' : '保存报告计划'}
+                      </button>
+                    </div>
+                  </div>
+                  {pushErr && <div className="dk-error" style={{ marginBottom: 10 }}>{pushErr}</div>}
+
+                  <div className="plan-grid">
+                    <section className="plan-card">
+                      <div className="plan-card-h">
+                        <span className="plan-num num-mono">01</span>
+                        <div>
+                          <b>平台内报告生成</b>
+                          <span>只生成到拾穗平台内，不影响外部推送</span>
+                        </div>
+                      </div>
+                      <div className="sm-schedule-row plan-row">
+                        <span className="lab">
+                          <Icon name="calendar" size={13} sw={1.8} />
+                          日报
+                        </span>
+                        <span className="every">每天</span>
+                        <input
+                          type="time"
+                          value={pushForm.daily_time || '08:00'}
+                          onChange={(e) => patchPush('daily_time', e.target.value)}
+                        />
+                      </div>
+                      <div className="plan-desc">
+                        每天 {pushForm.daily_time || '08:00'} 自动生成前一天的日报（仅平台内，可在报告页手动重新生成）
+                      </div>
+
+                      <div className="sm-schedule-row plan-row">
+                        <span className="lab">
+                          <Icon name="chart" size={13} sw={1.8} />
+                          周报
+                        </span>
+                        <span className="every">每周</span>
+                        <select
+                          value={pushForm.weekly_day || '5'}
+                          onChange={(e) => patchPush('weekly_day', e.target.value)}
+                        >
+                          <option value="1">周一</option>
+                          <option value="2">周二</option>
+                          <option value="3">周三</option>
+                          <option value="4">周四</option>
+                          <option value="5">周五</option>
+                          <option value="6">周六</option>
+                          <option value="7">周日</option>
+                        </select>
+                        <input
+                          type="time"
+                          value={pushForm.weekly_time || '17:00'}
+                          onChange={(e) => patchPush('weekly_time', e.target.value)}
+                        />
+                      </div>
+                      <div className="plan-desc">
+                        {weeklyLabel} {pushForm.weekly_time || '17:00'} 自动生成本周周报（仅平台内，可在报告页手动重新生成）
+                      </div>
+
+                      <div className="plan-divider" />
+
+                      <div className="sm-schedule-row plan-row">
+                        <span className="lab">
+                          <Icon name="refresh" size={13} sw={1.8} />
+                          重温生成
+                        </span>
+                        <input
+                          type="time"
+                          value={pushForm.review_time || '06:00'}
+                          onChange={(e) => patchPush('review_time', e.target.value)}
+                        />
+                      </div>
+                      <div className="plan-desc">
+                        每天 {pushForm.review_time || '06:00'} 从昨天新增的知识/随想中精选 1–3 条「昨日重温」；周一回顾上周一至周日整周内容，由模型梳理成结构化要点与思考问题
+                      </div>
+                    </section>
+
+                    <section className={'plan-card' + (pushForm.auto ? ' on' : '')}>
+                      <div className="plan-card-h">
+                        <span className="plan-num num-mono">02</span>
+                        <div>
+                          <b>外部推送</b>
+                          <span>按独立时间把已生成报告发送到绑定推送源</span>
+                        </div>
+                      </div>
+                      <label className="sm-auto-row plan-auto">
+                        <input
+                          type="checkbox"
+                          checked={pushForm.auto}
+                          onChange={(e) => patchPush('auto', e.target.checked)}
+                        />
+                        <span>
+                          <b>到点自动推送到外部渠道</b>
+                          <i>推送时间独立于报告生成时间；关闭后只有报告页手动推送才会发送</i>
+                        </span>
+                      </label>
+                      <div className={'plan-push-scope' + (pushForm.auto ? '' : ' off')}>
+                        <div className="plan-push-scope-h">沿用的报告周期与独立推送时间</div>
+                        <div className="sm-schedule-row plan-row">
+                          <span className="plan-push-tag">日报</span>
+                          <span className="plan-push-cycle">
+                            每天 {dailyTime} 生成
+                          </span>
+                          <span className="plan-push-arrow">→</span>
+                          <input
+                            type="time"
+                            value={pushDailyTime}
+                            onChange={(e) => patchPush('push_daily_time', e.target.value)}
+                          />
+                          <span className="plan-push-cycle">推送昨日日报</span>
+                        </div>
+                        <div className="sm-schedule-row plan-row">
+                          <span className="plan-push-tag">周报</span>
+                          <span className="plan-push-cycle">
+                            {weeklyLabel} {weeklyTime} 生成
+                          </span>
+                          <span className="plan-push-arrow">→</span>
+                          <input
+                            type="time"
+                            value={pushWeeklyTime}
+                            onChange={(e) => patchPush('push_weekly_time', e.target.value)}
+                          />
+                          <span className="plan-push-cycle">推送本周周报</span>
+                        </div>
+                        <div className="plan-desc">
+                          {pushForm.auto
+                            ? '沿用上方日报 / 周报生成周期，日报与周报的推送时间可分别设置；若推送时间早于生成时间，会在报告生成完成后补推'
+                            : '自动推送已关闭，开启后按以上时间发送；当前只有报告页手动「推送到平台」才会发送'}
+                        </div>
+                      </div>
+
+                      <div className="plan-bind-h">
+                        绑定推送源 <span>仅已配置的源可勾选</span>
+                      </div>
+                      <div className="plan-bind-chips">
+                        {CHANNELS.map((ch) => {
+                          const configured = pushChannelConfigured(ch.k);
+                          const enabled =
+                            pushForm[
+                              `${ch.k}_enabled` as 'feishu_enabled' | 'dingtalk_enabled' | 'wecom_enabled' | 'email_enabled'
+                            ];
+                          return (
+                            <div
+                              key={ch.k}
+                              className={
+                                'plan-bind-chip' + (!configured ? ' disabled' : enabled ? ' on' : '')
+                              }
+                            >
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  disabled={!configured}
+                                  checked={configured && enabled}
+                                  onChange={(e) =>
+                                    patchPush(
+                                      `${ch.k}_enabled` as
+                                        | 'feishu_enabled'
+                                        | 'dingtalk_enabled'
+                                        | 'wecom_enabled'
+                                        | 'email_enabled',
+                                      e.target.checked,
+                                    )
+                                  }
+                                />
+                                <span>{ch.title}</span>
+                              </label>
+                              {!configured && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCh(ch.k);
+                                    setTab('sources');
+                                  }}
+                                >
+                                  去配置
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* ================= 微信消息源 ================= */}
+            {tab === 'wechat' && (
+              <div className="sm-pane">
+                <div className="sm-pane-head">
+                  <div>
+                    <div className="sm-pane-title">微信消息源</div>
+                    <div className="sm-pane-sub">
+                      绑定微信公众号回调（明文 XML + SHA1 验签）：测试号支持智能客服主动回执，个人订阅号用被动 XML 秒回确认；消息统一进入时间线并异步加工。
+                    </div>
+                  </div>
+                  <div className="sm-pane-actions">
+                    {wxMsg && <span className="st-saved">{wxMsg}</span>}
+                    <button
+                      className="dk-btn ghost"
+                      disabled={wxLoading}
+                      onClick={() => {
+                        setWxLoading(true);
+                        api
+                          .getWechatSettings()
+                          .then(applyWx)
+                          .catch(() => undefined)
+                          .finally(() => setWxLoading(false));
+                      }}
+                    >
+                      重新读取
+                    </button>
+                    <button className="dk-btn" disabled={wxSaving || wxLoading} onClick={() => void saveWechat()}>
+                      {wxSaving ? '保存中…' : '保存消息源配置'}
+                    </button>
+                  </div>
+                </div>
+                {wxErr && <div className="dk-error" style={{ marginBottom: 10 }}>{wxErr}</div>}
+                <div className="wx-grid">
+                  {(['sandbox', 'subscription'] as const).map((ch) => {
+                    const info = wxInfo?.[ch];
+                    const form = wxForm[ch];
+                    const isSandbox = ch === 'sandbox';
+                    return (
+                      <section className={'wx-card' + (form.enabled ? ' on' : '')} key={ch}>
+                        <div className="wx-card-h">
+                          <div>
+                            <b>{isSandbox ? '测试号' : '个人订阅号'}</b>
+                            <span className="num-mono">{isSandbox ? 'SANDBOX' : 'SUBSCRIPTION'}</span>
+                          </div>
+                          <label className="wx-switch">
+                            <input
+                              type="checkbox"
+                              checked={form.enabled}
+                              onChange={(e) => patchWx(ch, 'enabled', e.target.checked)}
+                            />
+                            启用
+                          </label>
+                        </div>
+                        <div className="wx-field">
+                          <span>回调 URL</span>
+                          <code>{info?.callback_url || '保存并配置公网地址后生成'}</code>
+                        </div>
+                        <label className="wx-field">
+                          <span>AppID</span>
+                          <input
+                            spellCheck={false}
+                            placeholder={isSandbox ? '测试号 appID' : '订阅号 AppID'}
+                            value={form.app_id}
+                            onChange={(e) => patchWx(ch, 'app_id', e.target.value)}
+                          />
+                        </label>
+                        <label className="wx-field">
+                          <span>AppSecret</span>
+                          <input
+                            type="password"
+                            spellCheck={false}
+                            placeholder={
+                              info?.app_secret_set
+                                ? `${info.app_secret_masked}（留空保持不变）`
+                                : '微信后台 AppSecret'
+                            }
+                            value={form.app_secret}
+                            onChange={(e) => patchWx(ch, 'app_secret', e.target.value)}
+                          />
+                        </label>
+                        <label className="wx-field">
+                          <span>Token</span>
+                          <input
+                            spellCheck={false}
+                            placeholder={isSandbox ? '如 grainever_sandbox' : '如 grainever_sub'}
+                            value={form.token}
+                            onChange={(e) => patchWx(ch, 'token', e.target.value)}
+                          />
+                        </label>
+                        <label className="wx-active-row">
+                          <input
+                            type="checkbox"
+                            checked={form.allow_active_push}
+                            onChange={(e) => patchWx(ch, 'allow_active_push', e.target.checked)}
+                          />
+                          <span>
+                            <b>允许主动推送（客服消息）</b>
+                            <i>
+                              {isSandbox
+                                ? '开启：先回 success，AI 加工完成后主动推送摘要 / 分类 / 标签。'
+                                : '个人订阅号没有客服消息权限，建议关闭；关闭时同步回一条被动 XML 确认。'}
+                            </i>
+                          </span>
+                        </label>
+                        <div className="wx-foot">
+                          绑定账号：{info?.bind_user_id || '保存后自动绑定当前登录账号'}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </div>
+                <div className="wx-note">
+                  提示：微信服务器要求公网 HTTPS 回调地址；如果当前显示的是 127.0.0.1，请先把服务部署到公网并配置 PUBLIC_BASE_URL。测试号需在微信后台开启「接收语音识别结果」，语音消息才能直接拿到转写文本。
                 </div>
               </div>
             )}

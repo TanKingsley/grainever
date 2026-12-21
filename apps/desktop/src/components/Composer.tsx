@@ -522,15 +522,6 @@ export default function Composer({
                   {describeOverride(parsedPreview)}
                 </span>
               )}
-              {privateActive && (
-                <span
-                  className="cap-cmd-hint cap-private-hint"
-                  title="不调用 AI，不进入检索/报告/重温"
-                >
-                  <Icon name="lock" size={10} sw={1.8} />
-                  {sensitiveHit ? `敏感词「${sensitiveHit}」→ 自动私密` : '私密'}
-                </span>
-              )}
               {(busy || uploading) && processing && <span className="hint">{processing}</span>}
             </div>
             <button

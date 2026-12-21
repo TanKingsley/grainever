@@ -89,3 +89,389 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* 微信消息源 */
+.wx-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 900px) {
+  .wx-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.wx-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+.wx-card.on {
+  border-color: color-mix(in srgb, var(--pine) 38%, var(--hairline));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pine) 8%, transparent);
+}
+.wx-card-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.wx-card-h > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.wx-card-h b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.wx-card-h span {
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  color: var(--ink-muted);
+}
+.wx-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.wx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+.wx-field code {
+  display: block;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-canvas, var(--paper));
+  border: 1px solid var(--hairline);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-primary);
+  word-break: break-all;
+}
+.wx-field input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-primary);
+  padding: 7px 9px;
+  font-size: 12px;
+  outline: none;
+}
+.wx-field input:focus {
+  border-color: var(--pine);
+}
+.wx-active-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.wx-active-row input {
+  margin-top: 2px;
+  accent-color: var(--pine);
+}
+.wx-active-row span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wx-active-row b {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.wx-active-row i {
+  font-style: normal;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.wx-foot {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  padding-top: 8px;
+  border-top: 1px dashed var(--hairline);
+  word-break: break-all;
+}
+.wx-note {
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--hairline);
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+}
+
+/* 报告计划两个独立卡片 */
+.plan-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.plan-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px 14px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--bg-surface);
+}
+.plan-card.on {
+  border-color: color-mix(in srgb, var(--pine) 30%, var(--hairline));
+}
+.plan-card-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+.plan-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.plan-card-h > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.plan-card-h b {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.plan-card-h span {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.plan-row {
+  margin-top: 2px;
+}
+.plan-desc {
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+  padding-left: 2px;
+}
+.plan-divider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 4px 0;
+}
+.plan-auto {
+  margin-top: 0;
+}
+.plan-bind-h {
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.plan-bind-h span {
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.plan-bind-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.plan-bind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-surface-solid, var(--card));
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+.plan-bind-chip.on {
+  border-color: color-mix(in srgb, var(--pine) 38%, var(--hairline));
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-weight: 600;
+}
+.plan-bind-chip.disabled {
+  opacity: 0.75;
+  background: transparent;
+  border-style: dashed;
+}
+.plan-bind-chip label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.plan-bind-chip.disabled label {
+  cursor: default;
+}
+.plan-bind-chip input {
+  accent-color: var(--pine);
+}
+.plan-bind-chip button {
+  border: none;
+  background: transparent;
+  color: var(--pine);
+  font-size: 10.5px;
+  cursor: pointer;
+  padding: 0 1px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* 报告计划：周几下拉与时间输入统一成同一套克制控件风格 */
+.plan-card .sm-schedule-row select,
+.plan-card .sm-schedule-row input[type='time'] {
+  height: 30px;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background-color: var(--bg-surface-solid, var(--card));
+  color: var(--ink-primary);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.plan-card .sm-schedule-row select {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 86px;
+  padding: 0 26px 0 10px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238A918C' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+}
+.plan-card .sm-schedule-row input[type='time'] {
+  padding: 0 8px;
+  min-width: 92px;
+}
+.plan-card .sm-schedule-row select:hover,
+.plan-card .sm-schedule-row input[type='time']:hover {
+  border-color: var(--hairline-strong, var(--line));
+}
+.plan-card .sm-schedule-row select:focus,
+.plan-card .sm-schedule-row input[type='time']:focus {
+  border-color: var(--pine);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pine) 14%, transparent);
+}
+[data-theme='dark'] .plan-card .sm-schedule-row select,
+[data-theme='night'] .plan-card .sm-schedule-row select {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23AEB9B1' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");
+}
+.plan-card .sm-schedule-row select option {
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-primary);
+}
+
+/* 外部推送：显式说明沿用日报/周报周期 */
+.plan-push-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-surface-solid, var(--card));
+}
+.plan-push-scope.off {
+  opacity: 0.62;
+}
+.plan-push-scope-h {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 1.4px;
+  color: var(--ink-muted);
+  margin-bottom: 1px;
+}
+.plan-push-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+}
+.plan-push-row b {
+  color: var(--pine);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+.plan-push-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-size: 9.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.plan-push-scope .plan-desc {
+  margin-top: 3px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hairline);
+}
+
+/* 外部推送：日报/周报独立推送时间行 */
+.plan-push-scope .sm-schedule-row {
+  margin: 0;
+  padding: 5px 7px;
+  background: transparent;
+  border-color: var(--hairline);
+  gap: 7px;
+}
+.plan-push-cycle {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.plan-push-arrow {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+.plan-push-scope .sm-schedule-row input[type='time'] {
+  height: 28px;
+  min-width: 86px;
+}

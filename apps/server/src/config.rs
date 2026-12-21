@@ -38,6 +38,8 @@ pub struct Config {
 
     /// 对外可访问的服务地址（用于生成周报分享链接，推送到各平台时使用）
     pub public_base_url: String,
+    /// 微信公众号接口地址（默认官方地址，可用 WECHAT_API_BASE 指向 mock）
+    pub wechat_api_base: String,
 
     // 账户与鉴权
     pub jwt_secret: String,
@@ -109,6 +111,10 @@ impl Config {
                 .unwrap_or_else(|_| "http://127.0.0.1:8080".into())
                 .trim_end_matches('/')
                 .to_string(),
+            wechat_api_base: env::var("WECHAT_API_BASE")
+                .unwrap_or_else(|_| "https://api.weixin.qq.com".into())
+                .trim_end_matches('/')
+                .to_string(),
             jwt_secret: env::var("JWT_SECRET").unwrap_or_else(|_| "grainever-dev-secret-change-me".into()),
             auth_required: env::var("AUTH_REQUIRED").map(|v| v == "true" || v == "1").unwrap_or(false),
             auth_dev_mode: env::var("AUTH_DEV_MODE").map(|v| v != "false" && v != "0").unwrap_or(true),
@@ -153,6 +159,7 @@ pub(crate) fn test_config() -> Config {
         ai_asr: ProviderCfg::default(),
         ai_vision: ProviderCfg::default(),
         public_base_url: "http://127.0.0.1:8080".into(),
+        wechat_api_base: "https://api.weixin.qq.com".into(),
         jwt_secret: "test-secret".into(),
         auth_required: false,
         auth_dev_mode: true,

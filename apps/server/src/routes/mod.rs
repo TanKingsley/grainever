@@ -8,6 +8,7 @@ pub mod review;
 pub mod settings;
 pub mod sync;
 pub mod topics;
+pub mod wechat_mp;
 
 use axum::extract::Request;
 use axum::middleware::{self, Next};
@@ -50,6 +51,7 @@ pub fn app(state: AppState) -> Router {
         .merge(sync::router())
         .merge(auth_routes::me_router())
         .merge(review::router())
+        .merge(wechat_mp::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::auth_middleware,
@@ -59,6 +61,7 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/r/{id}", get(ask::public_report))
         .merge(auth_routes::public_router())
+        .merge(wechat_mp::public_router())
         .merge(protected)
         .layer(CorsLayer::permissive()) // 开发期放开；上线改为桌面端 origin
         .layer(TraceLayer::new_for_http())

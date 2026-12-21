@@ -665,17 +665,49 @@ pub fn spawn_scheduler(state: AppState) {
                     }
                 }
 
-                let day_setting = map
-                    .get("push.schedule_day")
+                let parse_hm = |s: &str, dh: u32, dm: u32| {
+                    let mut parts = s.split(':');
+                    let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(dh);
+                    let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(dm);
+                    (h.min(23), m.min(59))
+                };
+                let reached = |h: u32, m: u32| -> bool {
+                    now.hour() > h || (now.hour() == h && now.minute() >= m)
+                };
+                let write_marker = |key: &'static str, value: &str| {
+                    let st = state.clone();
+                    let val = value.to_string();
+                    async move {
+                        let _ = sqlx::query(
+                            "INSERT INTO user_settings (user_id, key, value, updated_at)
+                             VALUES ($1, $2, $3, now())
+                             ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                        )
+                        .bind(uid)
+                        .bind(key)
+                        .bind(&val)
+                        .execute(&st.pool)
+                        .await;
+                    }
+                };
+
+                // ── ① 平台内报告生成（日报 / 周报独立配置）────────────────
+                let daily_time = map
+                    .get("report.daily_time")
                     .cloned()
-                    .unwrap_or_else(|| "7".into());
-                let time_setting = map
-                    .get("push.schedule_time")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "08:00".into());
+                let weekly_day_setting = map
+                    .get("report.weekly_day")
                     .cloned()
-                    .unwrap_or_else(|| "20:00".into());
-                // 1=周一 … 7=周日；daily / 0 = 每天
-                let daily = matches!(day_setting.as_str(), "daily" | "0");
-                let want_weekday = match day_setting.as_str() {
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "5".into());
+                let weekly_time = map
+                    .get("report.weekly_time")
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "17:00".into());
+                let weekly_weekday = match weekly_day_setting.as_str() {
                     "1" => Weekday::Mon,
                     "2" => Weekday::Tue,
                     "3" => Weekday::Wed,
@@ -684,58 +716,146 @@ pub fn spawn_scheduler(state: AppState) {
                     "6" => Weekday::Sat,
                     _ => Weekday::Sun,
                 };
-                if !daily && now.weekday() != want_weekday {
-                    continue;
+                let (dh, dm) = parse_hm(&daily_time, 8, 0);
+                if reached(dh, dm) {
+                    let marker_value = daily_target.to_string();
+                    if map.get("report.last_daily").map(|s| s.as_str())
+                        != Some(marker_value.as_str())
+                    {
+                        match generate_daily_for_date(&state, uid, daily_target).await {
+                            Ok(_) => {
+                                tracing::info!(
+                                    "已按计划生成每日报告 user={uid} date={daily_target}"
+                                );
+                                write_marker("report.last_daily", &marker_value).await;
+                            }
+                            Err(e) => tracing::warn!("自动生成日报失败 user={uid}: {e}"),
+                        }
+                    }
                 }
-                let (want_h, want_m) = {
-                    let mut parts = time_setting.split(':');
-                    let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(20);
-                    let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                    (h.min(23), m.min(59))
-                };
-                if now.hour() < want_h || (now.hour() == want_h && now.minute() < want_m) {
-                    continue;
+                let (wh, wm) = parse_hm(&weekly_time, 17, 0);
+                if now.weekday() == weekly_weekday && reached(wh, wm) {
+                    let marker_value = ws.to_string();
+                    if map.get("report.last_weekly").map(|s| s.as_str())
+                        != Some(marker_value.as_str())
+                    {
+                        match generate_for_week(&state, uid, ws).await {
+                            Ok(_) => {
+                                tracing::info!(
+                                    "已按计划生成每周报告 user={uid} week_start={ws}"
+                                );
+                                write_marker("report.last_weekly", &marker_value).await;
+                            }
+                            Err(e) => tracing::warn!("自动生成周报失败 user={uid}: {e}"),
+                        }
+                    }
                 }
-                let marker_value = if daily {
-                    today.to_string()
-                } else {
-                    ws.to_string()
-                };
-                if map.get("push.last_auto_week").map(|s| s.as_str()) == Some(marker_value.as_str()) {
-                    continue;
+
+                // ── ② 外部推送：独立开关 + 日报/周报独立推送时间，绑定已配置且勾选的推送源 ──
+                if map.get("push.auto").map(|s| s.as_str()) == Some("true") {
+                    let legacy_push_time = map.get("push.push_time").cloned().unwrap_or_default();
+                    let push_daily_time = map
+                        .get("push.daily_time")
+                        .cloned()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if legacy_push_time.trim().is_empty() {
+                                "08:30".into()
+                            } else {
+                                legacy_push_time.clone()
+                            }
+                        });
+                    let push_weekly_time = map
+                        .get("push.weekly_time")
+                        .cloned()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| {
+                            if legacy_push_time.trim().is_empty() {
+                                "17:30".into()
+                            } else {
+                                legacy_push_time.clone()
+                            }
+                        });
+                    // 日报推送：每天按日报推送时间推送昨日日报
+                    let (pdh, pdm) = parse_hm(&push_daily_time, 8, 30);
+                    if reached(pdh, pdm) {
+                        let daily_push_marker = daily_target.to_string();
+                        if map.get("push.last_push_daily").map(|s| s.as_str())
+                            != Some(daily_push_marker.as_str())
+                        {
+                            let exists: Option<Uuid> = sqlx::query_scalar(
+                                "SELECT id FROM weekly_reports
+                                 WHERE user_id = $1 AND period_type = 'daily' AND week_start = $2",
+                            )
+                            .bind(uid)
+                            .bind(daily_target)
+                            .fetch_optional(&state.pool)
+                            .await
+                            .unwrap_or(None);
+                            if exists.is_some() {
+                                match crate::push::auto_push_if_enabled(
+                                    &state, uid, "daily", daily_target,
+                                )
+                                .await
+                                {
+                                    Ok(n) => {
+                                        if n > 0 {
+                                            tracing::info!(
+                                                "已自动推送每日报告 user={uid} 到 {n} 个通道"
+                                            );
+                                        }
+                                        write_marker("push.last_push_daily", &daily_push_marker)
+                                            .await;
+                                    }
+                                    Err(e) => tracing::warn!("自动推送日报失败 user={uid}: {e}"),
+                                }
+                            }
+                        }
+                    }
+                    // 周报推送：在周报生成星期，按周报推送时间推送本周周报
+                    if now.weekday() == weekly_weekday {
+                        let (pwh, pwm) = parse_hm(&push_weekly_time, 17, 30);
+                        if reached(pwh, pwm) {
+                            let weekly_push_marker = ws.to_string();
+                            if map.get("push.last_push_weekly").map(|s| s.as_str())
+                                != Some(weekly_push_marker.as_str())
+                            {
+                                let exists: Option<Uuid> = sqlx::query_scalar(
+                                    "SELECT id FROM weekly_reports
+                                     WHERE user_id = $1 AND period_type = 'weekly' AND week_start = $2",
+                                )
+                                .bind(uid)
+                                .bind(ws)
+                                .fetch_optional(&state.pool)
+                                .await
+                                .unwrap_or(None);
+                                if exists.is_some() {
+                                    match crate::push::auto_push_if_enabled(
+                                        &state, uid, "weekly", ws,
+                                    )
+                                    .await
+                                    {
+                                        Ok(n) => {
+                                            if n > 0 {
+                                                tracing::info!(
+                                                    "已自动推送每周报告 user={uid} 到 {n} 个通道"
+                                                );
+                                            }
+                                            write_marker(
+                                                "push.last_push_weekly",
+                                                &weekly_push_marker,
+                                            )
+                                            .await;
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!("自动推送周报失败 user={uid}: {e}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                let res = if daily {
-                    generate_daily_for_date(&state, uid, daily_target).await
-                } else {
-                    generate_for_week(&state, uid, ws).await
-                };
-                if let Err(e) = res {
-                    tracing::warn!("自动生成报告失败 user={uid}: {e}");
-                    continue;
-                }
-                let (ptype, pdate) = if daily {
-                    ("daily", daily_target)
-                } else {
-                    ("weekly", ws)
-                };
-                tracing::info!(
-                    "已按计划生成{period}报告 user={uid} date={pdate}",
-                    period = if daily { "每日" } else { "每周" }
-                );
-                match crate::push::auto_push_if_enabled(&state, uid, ptype, pdate).await {
-                    Ok(n) if n > 0 => tracing::info!("已自动推送报告 user={uid} 到 {n} 个通道"),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!("自动推送报告失败: {e}"),
-                }
-                let _ = sqlx::query(
-                    "INSERT INTO user_settings (user_id, key, value, updated_at)
-                     VALUES ($1, 'push.last_auto_week', $2, now())
-                     ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-                )
-                .bind(uid)
-                .bind(&marker_value)
-                .execute(&state.pool)
-                .await;
             }
         }
     });

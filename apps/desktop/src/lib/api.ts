@@ -149,8 +149,11 @@ export type PushChannel = 'feishu' | 'dingtalk' | 'wecom' | 'email';
 
 export interface PushSettings {
   auto: boolean;
-  schedule_day: string;
-  schedule_time: string;
+  daily_time: string;
+  weekly_day: string;
+  weekly_time: string;
+  push_daily_time?: string;
+  push_weekly_time?: string;
   review_time?: string;
   feishu: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
   dingtalk: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
@@ -159,14 +162,17 @@ export interface PushSettings {
 }
 
 export interface SavePushInput {
-  auto: boolean;
-  schedule_day: string;
-  schedule_time: string;
+  auto?: boolean;
+  daily_time?: string;
+  weekly_day?: string;
+  weekly_time?: string;
+  push_daily_time?: string;
+  push_weekly_time?: string;
   review_time?: string;
-  feishu: { webhook: string; secret?: string; enabled: boolean };
-  dingtalk: { webhook: string; secret?: string; enabled: boolean };
-  wecom: { webhook: string; enabled: boolean };
-  email: { enabled: boolean; host: string; port: string; user: string; pass?: string; from: string; to: string };
+  feishu?: { webhook?: string; secret?: string; enabled?: boolean };
+  dingtalk?: { webhook?: string; secret?: string; enabled?: boolean };
+  wecom?: { webhook?: string; enabled?: boolean };
+  email?: { enabled?: boolean; host?: string; port?: string; user?: string; pass?: string; from?: string; to?: string };
 }
 
 export interface TopicSummary {
@@ -179,6 +185,30 @@ export interface PushResult {
   channel: PushChannel | string;
   ok: boolean;
   detail: string;
+}
+
+export interface WechatChannelSettings {
+  enabled: boolean;
+  app_id: string;
+  app_secret_set: boolean;
+  app_secret_masked: string;
+  token: string;
+  allow_active_push: boolean;
+  bind_user_id?: string | null;
+  callback_url: string;
+}
+
+export interface WechatSettings {
+  sandbox: WechatChannelSettings;
+  subscription: WechatChannelSettings;
+}
+
+export interface SaveWechatChannel {
+  enabled: boolean;
+  app_id: string;
+  app_secret?: string;
+  token: string;
+  allow_active_push: boolean;
 }
 
 export interface ReviewDigest {
@@ -326,6 +356,15 @@ export const api = {
   },
   savePushSettings(input: SavePushInput) {
     return request<PushSettings>('/api/v1/settings/push', { method: 'PUT', body: JSON.stringify(input) });
+  },
+  getWechatSettings() {
+    return request<WechatSettings>('/api/v1/settings/wechat');
+  },
+  saveWechatSettings(input: { sandbox: SaveWechatChannel; subscription: SaveWechatChannel }) {
+    return request<WechatSettings>('/api/v1/settings/wechat', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
   },
   testPush(channel: PushChannel) {
     return request<{ ok: boolean; detail: string }>('/api/v1/settings/push/test', {
