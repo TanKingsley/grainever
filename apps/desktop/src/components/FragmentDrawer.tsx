@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
-import { fileUrl, type LinkInfo } from '../lib/api';
+import { fileUrl, type LinkInfo, type ReviewDigest } from '../lib/api';
 import { Icon } from './Icon';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
 
@@ -10,14 +10,18 @@ import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './u
  */
 export default function FragmentDrawer({
   f,
+  review,
   onClose,
   onSetCat,
+  onTogglePrivate,
   onToggleDone,
   onDelete,
 }: {
   f: Fragment;
+  review?: ReviewDigest | null;
   onClose: () => void;
   onSetCat: (cat: Category) => void;
+  onTogglePrivate?: () => void;
   onToggleDone: () => void;
   onDelete: () => void;
 }) {
@@ -63,6 +67,12 @@ export default function FragmentDrawer({
         <header className="drawer-head">
           <div className="drawer-head-left" style={{ ['--strat-c' as string]: `var(--cat-${cat})` }}>
             <CatChip cat={cat} topic={f.topic} />
+            {f.is_private && (
+              <span className="private-chip">
+                <Icon name="lock" size={10} sw={2} />
+                私密
+              </span>
+            )}
             {pending && <span className="pending-badge">{pendingLabel || '待同步'}</span>}
           </div>
           <span className="drawer-time">
@@ -74,6 +84,22 @@ export default function FragmentDrawer({
         </header>
 
         <div className="drawer-body">
+          {onTogglePrivate && (
+            <div className={'drawer-privacy' + (f.is_private ? ' on' : '')}>
+              <span className="ic">
+                <Icon name="lock" size={14} sw={1.7} />
+              </span>
+              <div className="txt">
+                <b>{f.is_private ? '私密保护已开启' : '私密内容保护'}</b>
+                <span>
+                  {f.is_private
+                    ? '不调用 AI，不参与检索、问答、报告、重温与分享'
+                    : '开启后不调用 AI，不进入检索 / 问答 / 报告 / 重温'}
+                </span>
+              </div>
+              <button onClick={onTogglePrivate}>{f.is_private ? '取消私密' : '设为私密'}</button>
+            </div>
+          )}
           {f.kind === 'image' && img && (
             <div className="drawer-media">
               <img src={fileUrl(img)} alt="图片碎片" />
@@ -94,6 +120,39 @@ export default function FragmentDrawer({
                 <div className="d">{link.domain}</div>
               </div>
             </div>
+          )}
+
+          {review && (review.title || review.summary || review.points?.length || review.questions?.length) && (
+            <section className="drawer-sec drawer-review">
+              <div className="drawer-sec-h">
+                <Icon name="refresh" size={13} sw={1.8} color="var(--pine)" />
+                重温梳理
+                {review.source === 'llm' && <span className="review-ai">AI 梳理</span>}
+              </div>
+              {review.title && <div className="drawer-review-title">{review.title}</div>}
+              {review.summary && <p className="drawer-review-summary">{review.summary}</p>}
+              {review.points && review.points.length > 0 && (
+                <ul className="drawer-review-points">
+                  {review.points.map((p, i) => (
+                    <li key={i}>{p}</li>
+                  ))}
+                </ul>
+              )}
+              {review.questions && review.questions.length > 0 && (
+                <div className="drawer-review-questions">
+                  <div className="q-label">想一想</div>
+                  {review.questions.map((q, i) => (
+                    <p key={i}>{q}</p>
+                  ))}
+                </div>
+              )}
+              {review.reason && (
+                <div className="drawer-review-reason">
+                  入选理由：{review.reason}
+                  {typeof review.importance === 'number' ? ` · 重要性 ${review.importance}/5` : ''}
+                </div>
+              )}
+            </section>
           )}
 
           <section className="drawer-sec">

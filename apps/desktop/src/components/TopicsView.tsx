@@ -31,7 +31,7 @@ export default function TopicsView({
   const stats = useMemo(() => {
     const map = new Map<string, Fragment[]>();
     for (const f of fragments) {
-      if (!f.topic) continue;
+      if (f.is_private || !f.topic) continue;
       const arr = map.get(f.topic) ?? [];
       arr.push(f);
       map.set(f.topic, arr);

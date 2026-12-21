@@ -37,6 +37,7 @@ export function makePendingFragment(input: CreateFragmentInput): Fragment {
     done: false,
     source: input.source ?? '电脑',
     meta: { ...(input.meta ?? {}), pending: true },
+    is_private: !!input.is_private,
     client_id: cid,
     created_at: now,
     updated_at: now,

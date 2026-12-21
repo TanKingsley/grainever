@@ -3,7 +3,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::models::Fragment;
+use crate::models::{Category, Fragment};
 use crate::routes::ask::ensure_embedding;
 use crate::routes::capture::fetch_and_summarize;
 use crate::routes::fragments::broadcast_fragment;
@@ -15,7 +15,7 @@ pub async fn process_fragment(state: AppState, id: Uuid, user_id: Uuid) {
     match process_inner(&state, id).await {
         Ok(Some(done)) => {
             broadcast_fragment(&state, user_id, "upsert", &done);
-            if state.llm().map(|l| l.has_embed()).unwrap_or(false) {
+            if !done.is_private && state.llm().map(|l| l.has_embed()).unwrap_or(false) {
                 let st = state.clone();
                 let frag = done.clone();
                 tokio::spawn(async move {
@@ -71,6 +71,24 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
     } else {
         json!({})
     };
+    // 用户在输入框用 /todo、#主题 等前缀显式指定的覆盖值，优先于 AI 预测
+    let override_cat = meta
+        .get("override")
+        .and_then(|o| o.get("cat"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| match s {
+            "proj" => Some(Category::Proj),
+            "think" => Some(Category::Think),
+            "know" => Some(Category::Know),
+            "todo" => Some(Category::Todo),
+            _ => None,
+        });
+    let override_topic = meta
+        .get("override")
+        .and_then(|o| o.get("topic"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let is_placeholder = |s: &str| s.trim().is_empty() || s.trim().starts_with('（') && s.contains("正在");
     let meta_str = |m: &Value, key: &str| m.get(key).and_then(|v| v.as_str()).map(|s| s.to_string());
@@ -79,6 +97,66 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
             obj.insert(key.to_string(), val);
         }
     };
+
+    // 私密防火墙：打开 is_private 后不调用任何外部模型 / 网络抓取 / 向量化，
+    // 仅做本地规则分类与摘要，内容安静留在时间线里。
+    if frag.is_private {
+        let is_placeholder = |s: &str| s.trim().is_empty() || (s.trim().starts_with('（') && s.contains("正在"));
+        if is_placeholder(&content) {
+            content = if !raw_text.trim().is_empty() {
+                raw_text.clone()
+            } else {
+                match kind.as_str() {
+                    "voice" => "（私密语音，未进行 AI 转写）".to_string(),
+                    "image" => "（私密图片，未进行 AI 识别）".to_string(),
+                    "link" => raw_text.clone(),
+                    _ => "（私密内容）".to_string(),
+                }
+            };
+            raw_text = content.clone();
+        }
+        if raw_text.trim().is_empty() {
+            raw_text = content.clone();
+        }
+        let text_for_ai = if raw_text.trim().is_empty() { &content } else { &raw_text };
+        let c = crate::ai::classify::classify(text_for_ai, &kind);
+        let final_cat = override_cat.or(Some(c.cat));
+        let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
+        let updated = sqlx::query_as::<_, Fragment>(
+            "UPDATE fragments SET
+                status = 'done',
+                content = $2,
+                raw_text = $3,
+                summary = $4,
+                entities = $5,
+                cat = $6,
+                topic = $7,
+                tags = $8,
+                due_label = $9,
+                meta = $10
+             WHERE id = $1 AND deleted_at IS NULL
+             RETURNING *",
+        )
+        .bind(id)
+        .bind(&content)
+        .bind(&raw_text)
+        .bind(&c.summary)
+        .bind(&c.entities)
+        .bind(final_cat)
+        .bind(&final_topic)
+        .bind(&c.tags)
+        .bind(&c.due_label)
+        .bind(&meta)
+        .fetch_optional(&state.pool)
+        .await?;
+        tracing::info!(
+            "[异步加工] 私密内容已跳过 AI 处理 fragment={} kind={} 耗时={}ms",
+            id,
+            kind,
+            started.elapsed().as_millis()
+        );
+        return Ok(updated);
+    }
 
     match kind.as_str() {
         "voice" => {
@@ -252,6 +330,8 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
         raw_text.clone()
     };
     let c = state.ai.understand(&text_for_ai, &kind).await;
+    let final_cat = override_cat.or(Some(c.cat));
+    let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
 
     let updated = sqlx::query_as::<_, Fragment>(
         "UPDATE fragments SET
@@ -273,8 +353,8 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
     .bind(&raw_text)
     .bind(&c.summary)
     .bind(&c.entities)
-    .bind(c.cat)
-    .bind(&c.topic)
+    .bind(final_cat)
+    .bind(&final_topic)
     .bind(&c.tags)
     .bind(&c.due_label)
     .bind(&meta)

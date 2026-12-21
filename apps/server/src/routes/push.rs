@@ -46,10 +46,13 @@ fn settings_json(state: &AppState, map: &std::collections::HashMap<String, Strin
     } else {
         time
     };
+    let review_time = eff(map, "review.time");
+    let review_time = if review_time.is_empty() { "06:00".to_string() } else { review_time };
     serde_json::json!({
         "auto": eff(map, "push.auto") == "true",
         "schedule_day": day,
         "schedule_time": time,
+        "review_time": review_time,
         "feishu": {
             "webhook": eff(map, "push.feishu_webhook"),
             "enabled": map.get("push.feishu_enabled").map(|v| v != "false").unwrap_or(true),
@@ -142,6 +145,9 @@ struct SavePushSettings {
     /// HH:MM
     #[serde(default)]
     schedule_time: Option<String>,
+    /// 每日「昨日重温」生成时间 HH:MM
+    #[serde(default)]
+    review_time: Option<String>,
     #[serde(default)]
     feishu: FeishuIn,
     #[serde(default)]
@@ -188,6 +194,14 @@ async fn save_push_settings(
         parts.next().is_none() && matches!(h, Some(0..=23)) && matches!(m, Some(0..=59))
     }) {
         updates.push(("push.schedule_time".into(), t.to_string()));
+    }
+    if let Some(t) = body.review_time.as_ref().map(|s| s.trim()).filter(|s| {
+        let mut parts = s.split(':');
+        let h: Option<u32> = parts.next().and_then(|x| x.parse().ok());
+        let m: Option<u32> = parts.next().and_then(|x| x.parse().ok());
+        parts.next().is_none() && matches!(h, Some(0..=23)) && matches!(m, Some(0..=59))
+    }) {
+        updates.push(("review.time".into(), t.to_string()));
     }
     fn opt(updates: &mut Vec<(String, String)>, key: &str, val: &Option<String>) {
         if let Some(v) = val {

@@ -298,6 +298,12 @@ export function FragCard({
         ) : (
           <CatChip cat={cat} topic={f.topic} />
         )}
+        {f.is_private && (
+          <span className="private-chip">
+            <Icon name="lock" size={10} sw={2} />
+            私密
+          </span>
+        )}
         {pending && <span className="pending-badge">待同步</span>}
         <span className={'kind-pill kind-' + f.kind}>
           <Icon name={km.icon} size={10} sw={2} />
@@ -413,6 +419,12 @@ export function FragmentRow({
       </div>
 
       <div className="fragment-main">
+        {f.is_private && (
+          <span className="private-chip">
+            <Icon name="lock" size={10} sw={2} />
+            私密
+          </span>
+        )}
         {f.status === 'processing' && !pending && (
           <span className="processing-chip">
             <span className="spin" />

@@ -324,6 +324,76 @@ fn log_pet(msg: String) {
     eprintln!("[grainever] pet-debug: {msg}");
 }
 
+/// 宠物气泡打开编辑时临时降低窗口层级，让输入法候选窗能显示在宠物之上；关闭后恢复置顶
+#[tauri::command]
+fn set_pet_editing(app: AppHandle, editing: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(pet) = app.get_webview_window("pet") else { return };
+        let Ok(ptr) = pet.ns_window() else { return };
+        if ptr.is_null() {
+            return;
+        }
+        let addr = ptr as usize;
+        let _ = app.run_on_main_thread(move || unsafe {
+            use objc2::runtime::AnyObject;
+            let ns_win = addr as *mut AnyObject;
+            // 编辑时降到普通窗口之上最低层（1），让输入法候选窗可以浮在宠物之上；
+            // 注意 collectionBehavior 不能混用 CanJoinAllSpaces 与 MoveToActiveSpace，
+            // 否则 AppKit 会在重新唤出时触发断言崩溃。
+            let level: isize = if editing { 1 } else { 25 };
+            let _: () = objc2::msg_send![ns_win, setLevel: level];
+            let behavior: usize = 1 | 16 | 256;
+            let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
+            let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
+            eprintln!("[grainever] pet level={level} editing={editing}");
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, editing);
+    }
+}
+
+/// 读取系统剪贴板纯文本（macOS NSPasteboard；仅本地内存使用，不写日志）
+#[tauri::command]
+fn read_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        if pb.is_null() {
+            return None;
+        }
+        let ns_type: *mut AnyObject = msg_send![
+            class!(NSString),
+            stringWithUTF8String: c"public.utf8-plain-text".as_ptr()
+        ];
+        if ns_type.is_null() {
+            return None;
+        }
+        let s: *mut AnyObject = msg_send![pb, stringForType: ns_type];
+        if s.is_null() {
+            return None;
+        }
+        let utf8: *const std::ffi::c_char = msg_send![s, UTF8String];
+        if utf8.is_null() {
+            return None;
+        }
+        let text = std::ffi::CStr::from_ptr(utf8).to_string_lossy().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 fn show_main(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -579,7 +649,9 @@ pub fn run() {
             save_png_file,
             export_report_pdf,
             log_pet,
-            pet_cursor_local
+            pet_cursor_local,
+            read_clipboard_text,
+            set_pet_editing
         ])
         .setup(|app| {
             // macOS：保持常规激活策略（显示 Dock 图标）；Accessory 策略会导致主窗口无法正常进入全屏/最大化

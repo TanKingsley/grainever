@@ -62,7 +62,7 @@ async fn summarize_topic(
 
     let rows = sqlx::query(
         "SELECT cat, summary, content, due_label, done, created_at FROM fragments
-         WHERE user_id = $1 AND topic = $2 AND deleted_at IS NULL
+         WHERE user_id = $1 AND topic = $2 AND deleted_at IS NULL AND is_private = FALSE
          ORDER BY created_at ASC",
     )
     .bind(user_id)

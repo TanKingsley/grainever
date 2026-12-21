@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Fragment } from '@grainever/core';
+import type { Category, Fragment } from '@grainever/core';
 import { api, fileUrl } from '../lib/api';
+import {
+  parseCommandInput,
+  overrideMeta,
+  describeOverride,
+  detectSensitiveKeywords,
+} from '../lib/commands';
+import {
+  isClipboardHandled,
+  isUsableClipboardText,
+  markClipboardHandled,
+  readSystemClipboard,
+} from '../lib/clipboard';
 import { createWithOffline } from '../lib/offline';
 import { Icon } from './Icon';
 
@@ -33,6 +45,7 @@ export default function Composer({
   const [processing, setProcessing] = useState('');
   const [recSec, setRecSec] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
+  const [privateMode, setPrivateMode] = useState(false);
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -42,6 +55,18 @@ export default function Composer({
   const recorderMimeRef = useRef('');
   const timerRef = useRef<number | undefined>(undefined);
   const streamRef = useRef<MediaStream | null>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const attachmentRef = useRef(attachment);
+  attachmentRef.current = attachment;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const uploadingRef = useRef(uploading);
+  uploadingRef.current = uploading;
+  const linkModeRef = useRef(linkMode);
+  linkModeRef.current = linkMode;
+  const composingRef = useRef(false);
+  const compEndRef = useRef(0);
 
   useEffect(() => {
     taRef.current?.focus();
@@ -59,15 +84,98 @@ export default function Composer({
 
   const locked = busy || uploading || recSec !== null;
 
+  // 输入法（中文/日文等）候选编辑期间，回车用于上屏，不应触发提交
+  const isImeComposing = (e: React.KeyboardEvent) =>
+    composingRef.current ||
+    e.nativeEvent.isComposing ||
+    e.keyCode === 229 ||
+    performance.now() - compEndRef.current < 40;
+
   const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s.trim());
 
+  // 初始固定一行（提示文字不参与撑高）；只有用户输入内容超过一行时才展开到第二行
+  const autoSizeTa = () => {
+    const el = taRef.current;
+    if (!el) return;
+    if (!el.value.trim()) {
+      el.style.height = '26px';
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    el.style.height = 'auto';
+    const maxH = 52;
+    const next = Math.min(el.scrollHeight, maxH);
+    el.style.height = `${Math.max(26, next)}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  };
+
+  useEffect(() => {
+    autoSizeTa();
+  }, [text, linkMode, recSec]);
+
+  useEffect(() => {
+    const onResize = () => autoSizeTa();
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // 输入框聚焦且为空时，尝试把系统剪贴板文本带入（只填入，不自动提交）
+  const tryFillFromClipboard = async () => {
+    if (
+      linkModeRef.current ||
+      busyRef.current ||
+      uploadingRef.current ||
+      recSecRef.current !== null ||
+      textRef.current.trim() ||
+      attachmentRef.current
+    ) {
+      return;
+    }
+    const clip = await readSystemClipboard();
+    if (!clip || !isUsableClipboardText(clip)) return;
+    const value = clip.trim();
+    if (isClipboardHandled(value)) return;
+    // 异步读取期间用户可能已经输入或添加附件，再次确认
+    if (
+      linkModeRef.current ||
+      busyRef.current ||
+      uploadingRef.current ||
+      recSecRef.current !== null ||
+      textRef.current.trim() ||
+      attachmentRef.current
+    ) {
+      return;
+    }
+    markClipboardHandled(value);
+    setText(value);
+    window.setTimeout(() => {
+      const el = taRef.current;
+      if (el) {
+        el.focus();
+        el.selectionStart = el.selectionEnd = el.value.length;
+      }
+    }, 0);
+  };
+
+  useEffect(() => {
+    const onWindowFocus = () => {
+      if (document.activeElement === taRef.current) void tryFillFromClipboard();
+    };
+    window.addEventListener('focus', onWindowFocus);
+    return () => window.removeEventListener('focus', onWindowFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const submitText = async () => {
-    const content = text.trim();
+    const parsed = parseCommandInput(text);
+    const content = parsed.content;
     if (locked || (!content && !attachment)) return;
+    const over = overrideMeta(parsed);
+    const effectivePrivate = privateMode || !!parsed.private || !!detectSensitiveKeywords(text);
     // 无附件且是链接 → 自动走抓取 + 解析 + AI 总结
     if (!attachment && isUrl(content)) {
       setText('');
-      await submitLink(content);
+      await submitLink(content, over.override, effectivePrivate);
       return;
     }
     setBusy(true);
@@ -80,12 +188,14 @@ export default function Composer({
           content: content || `（正在理解图片：${attachment.name}）`,
           raw_text: content || attachment.name,
           source: '电脑',
+          is_private: effectivePrivate,
           meta: {
             img: attachment.url,
             ocrKey: attachment.key,
             name: attachment.name,
             src: '图片',
             ...(content ? { supplement: content } : {}),
+            ...over,
           },
         });
       } else if (attachment?.kind === 'voice') {
@@ -95,12 +205,14 @@ export default function Composer({
           content: content || '（正在转写语音…）',
           raw_text: content,
           source: '电脑',
+          is_private: effectivePrivate,
           meta: {
             audio: attachment.url,
             audioKey: attachment.key,
             dur: attachment.dur,
             src: '语音',
             ...(content ? { supplement: content } : {}),
+            ...over,
           },
         });
       } else {
@@ -110,11 +222,13 @@ export default function Composer({
           content,
           raw_text: content,
           source: '电脑',
-          meta: { src: '文字' },
+          is_private: effectivePrivate,
+          meta: { src: '文字', ...over },
         });
       }
       setText('');
       setAttachment(null);
+      setPrivateMode(false);
       onCreate(f);
     } catch (e) {
       onError(e instanceof Error ? e.message : '发送失败');
@@ -124,9 +238,14 @@ export default function Composer({
   };
 
   // ---- 链接：先瞬时入库，抓取正文 + AI 总结交给后台异步处理 ----
-  const submitLink = async (urlOverride?: string) => {
+  const submitLink = async (
+    urlOverride?: string,
+    override?: { cat?: Category; topic?: string },
+    forcePrivate?: boolean,
+  ) => {
     const url = (urlOverride ?? linkUrl).trim();
     if (!url || locked) return;
+    const effectivePrivate = !!forcePrivate || privateMode || !!detectSensitiveKeywords(url);
     setBusy(true);
     try {
       const domain = url.split('://')[1]?.split('/')[0] ?? '';
@@ -136,10 +255,16 @@ export default function Composer({
         content: url,
         raw_text: url,
         source: '电脑',
-        meta: { link: { url, domain, title: domain || url }, src: '网页链接' },
+        is_private: effectivePrivate,
+        meta: {
+          link: { url, domain, title: domain || url },
+          src: '网页链接',
+          ...(override ? { override } : {}),
+        },
       });
       setLinkUrl('');
       setLinkMode(false);
+      setPrivateMode(false);
       onCreate(f);
     } catch (e) {
       onError(e instanceof Error ? e.message : '保存链接失败');
@@ -232,6 +357,10 @@ export default function Composer({
     }
   };
 
+  const parsedPreview = parseCommandInput(text);
+  const sensitiveHit = detectSensitiveKeywords(text);
+  const privateActive = privateMode || !!parsedPreview.private || !!sensitiveHit;
+
   return (
     <div className="cap-shell">
       {attachment && (
@@ -280,7 +409,15 @@ export default function Composer({
             placeholder="粘贴网页链接，回车抓取标题与摘要…"
             value={linkUrl}
             onChange={(e) => setLinkUrl(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compEndRef.current = performance.now();
+            }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
                 void submitLink();
@@ -288,6 +425,13 @@ export default function Composer({
               if (e.key === 'Escape') setLinkMode(false);
             }}
           />
+          <button
+            className={'tool' + (privateActive ? ' on' : '')}
+            title={privateActive ? '私密已开启' : '设为私密：不抓取正文、不调用 AI'} 
+            onClick={() => setPrivateMode((v) => !v)}
+          >
+            <Icon name="lock" size={14} />
+          </button>
           <button className="dk-btn" disabled={!linkUrl.trim() || locked} onClick={() => void submitLink()}>
             抓取
           </button>
@@ -309,14 +453,23 @@ export default function Composer({
         <>
           <textarea
             ref={taRef}
-            rows={2}
+            rows={1}
             placeholder={
               attachment
-                ? '补充说明（可选），回车直接存入…'
-                : '想到什么就写什么，回车发送（Shift+回车换行）…'
+                ? '补充说明（可选）…'
+                : '记下此刻的想法…'
             }
             value={text}
+            onFocus={() => void tryFillFromClipboard()}
+            onClick={() => void tryFillFromClipboard()}
             onChange={(e) => setText(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compEndRef.current = performance.now();
+            }}
             onPaste={(e) => {
               const pasted = e.clipboardData.getData('text').trim();
               if (isUrl(pasted)) {
@@ -328,6 +481,7 @@ export default function Composer({
               }
             }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void submitText();
@@ -354,11 +508,34 @@ export default function Composer({
                 <Icon name="mic" size={15} />
                 <span className="tool-label">语音</span>
               </button>
+              <button
+                className={'tool' + (privateActive ? ' on' : '')}
+                title={privateActive ? '私密已开启：不调用 AI，不进入检索/报告/重温' : '设为私密：不调用 AI，不进入检索/报告/重温（也可用 /privacy 前缀）'}
+                disabled={locked}
+                onClick={() => setPrivateMode((v) => !v)}
+              >
+                <Icon name="lock" size={14} />
+                <span className="tool-label">私密</span>
+              </button>
+              {(parsedPreview.cat || parsedPreview.topic) && (
+                <span className="cap-cmd-hint" title="提交时将按该归属/主题入库">
+                  {describeOverride(parsedPreview)}
+                </span>
+              )}
+              {privateActive && (
+                <span
+                  className="cap-cmd-hint cap-private-hint"
+                  title="不调用 AI，不进入检索/报告/重温"
+                >
+                  <Icon name="lock" size={10} sw={1.8} />
+                  {sensitiveHit ? `敏感词「${sensitiveHit}」→ 自动私密` : '私密'}
+                </span>
+              )}
               {(busy || uploading) && processing && <span className="hint">{processing}</span>}
             </div>
             <button
               className="dk-btn"
-              disabled={(!text.trim() && !attachment) || locked}
+              disabled={(!parsedPreview.content && !attachment) || locked}
               onClick={() => void submitText()}
             >
               {busy ? '处理中…' : '存入'}

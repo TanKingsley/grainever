@@ -125,7 +125,7 @@ async fn semantic_search(
     let rows = sqlx::query(
         "SELECT e.fragment_id, e.vec FROM embeddings e
          JOIN fragments f ON f.id = e.fragment_id
-         WHERE f.user_id = $1 AND f.deleted_at IS NULL",
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE",
     )
     .bind(user_id)
     .fetch_all(&state.pool)
@@ -151,7 +151,7 @@ async fn semantic_search(
         return Ok(Some(vec![]));
     }
     let frags = sqlx::query_as::<_, Fragment>(
-        "SELECT * FROM fragments WHERE user_id = $1 AND id = ANY($2) AND deleted_at IS NULL",
+        "SELECT * FROM fragments WHERE user_id = $1 AND id = ANY($2) AND deleted_at IS NULL AND is_private = FALSE",
     )
     .bind(user_id)
     .bind(&ids)
@@ -297,6 +297,9 @@ async fn ai_status(State(state): State<AppState>) -> Json<serde_json::Value> {
 
 /// 给一条碎片生成并保存向量（新建碎片后异步调用；失败只记录日志）
 pub async fn ensure_embedding(state: &AppState, fragment: &Fragment) -> anyhow::Result<()> {
+    if fragment.is_private {
+        return Ok(());
+    }
     let llm_arc = state.llm();
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
         return Ok(());
@@ -338,7 +341,7 @@ async fn backfill_embeddings(
     let rows = sqlx::query_as::<_, Fragment>(
         "SELECT f.* FROM fragments f
          LEFT JOIN embeddings e ON e.fragment_id = f.id
-         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND e.fragment_id IS NULL
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE AND e.fragment_id IS NULL
          ORDER BY f.created_at DESC LIMIT 500",
     )
     .bind(user_id)

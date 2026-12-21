@@ -121,7 +121,7 @@ async fn extract_memories(
     };
     let frags = sqlx::query(
         "SELECT topic, content FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
          ORDER BY created_at DESC LIMIT 80",
     )
     .bind(user_id)

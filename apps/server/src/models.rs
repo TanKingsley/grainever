@@ -46,6 +46,7 @@ pub struct Fragment {
     pub done: bool,
     pub source: String,
     pub meta: Value,
+    pub is_private: bool,
     pub client_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -65,6 +66,9 @@ pub struct CreateFragment {
     pub source: String,
     #[serde(default)]
     pub meta: Value,
+    /// 私密内容：跳过 AI 加工、向量化，不进入检索 / 报告 / 重温
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 fn default_source() -> String {
@@ -78,6 +82,7 @@ pub struct UpdateFragment {
     pub tags: Option<Vec<String>>,
     pub done: Option<bool>,
     pub due_label: Option<String>,
+    pub is_private: Option<bool>,
     /// 乐观锁：客户端修改时基于的 updated_at；服务端版本更新过则返回 409 冲突
     pub base_updated_at: Option<DateTime<Utc>>,
 }

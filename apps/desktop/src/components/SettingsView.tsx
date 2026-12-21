@@ -111,6 +111,7 @@ type PushForm = {
   auto: boolean;
   schedule_day: string;
   schedule_time: string;
+  review_time: string;
   feishu_enabled: boolean;
   dingtalk_enabled: boolean;
   wecom_enabled: boolean;
@@ -131,6 +132,7 @@ const emptyPushForm: PushForm = {
   auto: false,
   schedule_day: '7',
   schedule_time: '20:00',
+  review_time: '06:00',
   feishu_enabled: true,
   dingtalk_enabled: true,
   wecom_enabled: true,
@@ -229,6 +231,7 @@ export default function SettingsView({
       auto: p.auto,
       schedule_day: p.schedule_day || '7',
       schedule_time: p.schedule_time || '20:00',
+      review_time: p.review_time || '06:00',
       feishu_enabled: p.feishu.enabled !== false,
       dingtalk_enabled: p.dingtalk.enabled !== false,
       wecom_enabled: p.wecom.enabled !== false,
@@ -339,6 +342,7 @@ export default function SettingsView({
         auto: pushForm.auto,
         schedule_day: pushForm.schedule_day,
         schedule_time: pushForm.schedule_time,
+        review_time: pushForm.review_time || '06:00',
         feishu: {
           webhook: pushForm.feishu_webhook,
           secret: pushForm.feishu_secret.trim() || undefined,
@@ -747,6 +751,21 @@ export default function SettingsView({
                       ? `每天 ${pushForm.schedule_time || '06:00'} 自动生成前一天的日报`
                       : `每周${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][Number(pushForm.schedule_day) % 7]} ${pushForm.schedule_time || '20:00'} 生成本周周报`}
                     ；开启上方开关时同步推送
+                  </span>
+                </div>
+
+                <div className="sm-schedule-row">
+                  <span className="lab">
+                    <Icon name="refresh" size={13} sw={1.8} />
+                    重温时间
+                  </span>
+                  <input
+                    type="time"
+                    value={pushForm.review_time || '06:00'}
+                    onChange={(e) => patchPush('review_time', e.target.value)}
+                  />
+                  <span className="hint">
+                    每天 {pushForm.review_time || '06:00'} 自动从昨天新增的知识/随想中精选 1–3 条「昨日重温」；周一特殊处理，回顾上周一至周日整周内容（上周重温）：先规则预筛，再由模型按语义与重要性梳理成结构化内容
                   </span>
                 </div>
 

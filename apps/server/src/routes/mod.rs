@@ -4,6 +4,7 @@ pub mod capture;
 pub mod fragments;
 pub mod memory;
 pub mod push;
+pub mod review;
 pub mod settings;
 pub mod sync;
 pub mod topics;
@@ -48,6 +49,7 @@ pub fn app(state: AppState) -> Router {
         .merge(settings::router())
         .merge(sync::router())
         .merge(auth_routes::me_router())
+        .merge(review::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::auth_middleware,

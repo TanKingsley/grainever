@@ -5,6 +5,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { currentMonitor, getCurrentWindow, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { api, fileUrl } from '../lib/api';
+import { parseCommandInput, overrideMeta, detectSensitiveKeywords } from '../lib/commands';
+import {
+  isClipboardHandled,
+  isUsableClipboardText,
+  markClipboardHandled,
+  readSystemClipboard,
+} from '../lib/clipboard';
 import { Icon } from '../components/Icon';
 
 const MODEL_URL = '/models/Pelican.glb';
@@ -69,6 +76,7 @@ export default function Pet() {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [recSec, setRecSec] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [privateMode, setPrivateMode] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -76,6 +84,22 @@ export default function Pet() {
   const streamRef = useRef<MediaStream | null>(null);
   const recSecRef = useRef<number | null>(null);
   recSecRef.current = recSec;
+  const bubbleTaRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef(text);
+  textRef.current = text;
+  const attachmentRef = useRef(attachment);
+  attachmentRef.current = attachment;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const uploadingRef = useRef(uploading);
+  uploadingRef.current = uploading;
+  const composingRef = useRef(false);
+  const compEndRef = useRef(0);
+  const isImeComposing = (e: React.KeyboardEvent) =>
+    composingRef.current ||
+    e.nativeEvent.isComposing ||
+    e.keyCode === 229 ||
+    performance.now() - compEndRef.current < 40;
 
   useEffect(() => {
     return () => {
@@ -83,6 +107,65 @@ export default function Pet() {
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
   }, []);
+
+  // 气泡打开编辑时降低窗口层级，避免遮挡输入法候选窗；关闭后恢复置顶
+  useEffect(() => {
+    void invoke('set_pet_editing', { editing: open }).catch(() => undefined);
+    return () => {
+      if (open) void invoke('set_pet_editing', { editing: false }).catch(() => undefined);
+    };
+  }, [open]);
+
+  // 气泡输入框多行自适应高度，超出最大高度后出现滚动条
+  useEffect(() => {
+    if (!open) return;
+    const el = bubbleTaRef.current;
+    if (!el) return;
+    if (!el.value.trim()) {
+      el.style.height = '18px';
+      el.style.overflowY = 'hidden';
+      return;
+    }
+    el.style.height = 'auto';
+    const maxH = 36;
+    const next = Math.min(el.scrollHeight, maxH);
+    el.style.height = `${Math.max(18, next)}px`;
+    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden';
+  }, [open, text]);
+
+  // 气泡打开时把系统剪贴板文本带入输入框（只填入，不自动发送）
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        if (
+          textRef.current.trim() ||
+          attachmentRef.current ||
+          busyRef.current ||
+          uploadingRef.current ||
+          recSecRef.current !== null
+        ) {
+          return;
+        }
+        const clip = await readSystemClipboard();
+        if (!clip || !isUsableClipboardText(clip)) return;
+        const value = clip.trim();
+        if (isClipboardHandled(value)) return;
+        if (
+          textRef.current.trim() ||
+          attachmentRef.current ||
+          busyRef.current ||
+          uploadingRef.current ||
+          recSecRef.current !== null
+        ) {
+          return;
+        }
+        markClipboardHandled(value);
+        setText(value);
+      })();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   // 兜底：窗口移动/切换应用时可能丢失 pointerup，统一清理拖拽状态
   useEffect(() => {
@@ -121,7 +204,7 @@ export default function Pet() {
       if (speech) {
         setSay(speech);
         window.clearTimeout(sayTimerRef.current);
-        sayTimerRef.current = window.setTimeout(() => setSay(''), 4200);
+        sayTimerRef.current = window.setTimeout(() => setSay(''), 9000);
       }
       if (msg) {
         setStatus(msg);
@@ -585,6 +668,7 @@ export default function Pet() {
         scene.updateMatrixWorld(true);
         startLoop();
         void pollHit();
+        void invoke('set_pet_editing', { editing: openRef.current }).catch(() => undefined);
       } else {
         stopLoop();
       }
@@ -824,9 +908,12 @@ export default function Pet() {
   };
 
   const send = async () => {
-    const content = text.trim();
+    const parsed = parseCommandInput(text);
+    const content = parsed.content;
     if (busy || uploading || recSec !== null) return;
     if (!content && !attachment) return;
+    const over = overrideMeta(parsed);
+    const effectivePrivate = privateMode || !!parsed.private || !!detectSensitiveKeywords(text);
     setBusy(true);
     setStatus('已保存，AI 正在后台理解…');
     try {
@@ -838,12 +925,14 @@ export default function Pet() {
           content: content || `（正在理解图片：${attachment.name}）`,
           raw_text: content || attachment.name,
           source: '宠物',
+          is_private: effectivePrivate,
           meta: {
             img: attachment.url,
             ocrKey: attachment.key,
             name: attachment.name,
             src: '图片',
             ...(content ? { supplement: content } : {}),
+            ...over,
           },
         });
       } else if (attachment?.kind === 'voice') {
@@ -853,7 +942,15 @@ export default function Pet() {
           content: content || '（正在转写语音…）',
           raw_text: content,
           source: '宠物',
-          meta: { audio: attachment.url, audioKey: attachment.key, dur: attachment.dur, src: '语音' },
+          is_private: effectivePrivate,
+          meta: {
+            audio: attachment.url,
+            audioKey: attachment.key,
+            dur: attachment.dur,
+            src: '语音',
+            ...(content ? { supplement: content } : {}),
+            ...over,
+          },
         });
       } else if (attachment?.kind === 'link' || /https?:\/\/\S+/i.test(content)) {
         const url =
@@ -867,10 +964,12 @@ export default function Pet() {
           content: supplement || url,
           raw_text: url,
           source: '宠物',
+          is_private: effectivePrivate,
           meta: {
             link: { url, domain, title: domain || url },
             src: '网页链接',
             ...(supplement ? { supplement } : {}),
+            ...over,
           },
         });
       } else {
@@ -879,11 +978,14 @@ export default function Pet() {
           kind: 'text',
           content,
           source: '宠物',
+          is_private: effectivePrivate,
+          meta: { ...over },
         });
       }
       setText('');
       setAttachment(null);
       setLinkDraft(null);
+      setPrivateMode(false);
       setStatus(f.cat ? `已存入 #${f.topic ?? '未分类'}` : '已存入，AI 正在后台理解…');
       window.setTimeout(() => {
         setOpen(false);
@@ -940,7 +1042,15 @@ export default function Pet() {
                 placeholder="粘贴网页链接…"
                 value={linkDraft}
                 onChange={(e) => setLinkDraft(e.target.value)}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={() => {
+                  composingRef.current = false;
+                  compEndRef.current = performance.now();
+                }}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     confirmLink();
@@ -955,20 +1065,29 @@ export default function Pet() {
           )}
 
           <textarea
+            ref={bubbleTaRef}
             autoFocus
-            rows={2}
+            rows={1}
             placeholder={
               attachment?.kind === 'image'
-                ? '补充图片说明（可选），回车发送…'
+                ? '补充图片说明（可选）…'
                 : attachment?.kind === 'voice'
-                  ? '编辑或补充语音内容，回车发送…'
+                  ? '编辑或补充语音内容…'
                   : attachment?.kind === 'link'
-                    ? '补充你对这个链接的想法（可选），回车发送…'
-                    : '想到什么就写什么，或点下方图标插图片/语音/链接…'
+                    ? '补充对链接的想法（可选）…'
+                    : '想到什么就写什么…'
             }
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={() => {
+              composingRef.current = false;
+              compEndRef.current = performance.now();
+            }}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void send();
@@ -1002,6 +1121,14 @@ export default function Pet() {
               onClick={() => setLinkDraft(linkDraft === null ? '' : null)}
             >
               <Icon name="link" size={13} />
+            </button>
+            <button
+              className={'pet-tool' + (privateMode ? ' on' : '')}
+              title={privateMode ? '私密已开启：不调用 AI' : '设为私密：不调用 AI，不进入检索/报告/重温'}
+              disabled={busy || uploading}
+              onClick={() => setPrivateMode((v) => !v)}
+            >
+              <Icon name="lock" size={13} />
             </button>
             <span className="grow" />
             <button className="btn" disabled={!canSend} onClick={() => void send()}>

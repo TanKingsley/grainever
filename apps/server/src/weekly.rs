@@ -310,7 +310,7 @@ async fn generate_report_inner(
 ) -> anyhow::Result<serde_json::Value> {
     let rows = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL AND created_at >= $2 AND created_at < $3
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND created_at >= $2 AND created_at < $3
          ORDER BY created_at DESC",
     )
     .bind(user_id)
@@ -321,7 +321,7 @@ async fn generate_report_inner(
 
     let prev_total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL AND created_at >= $2 AND created_at < $3",
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND created_at >= $2 AND created_at < $3",
     )
     .bind(user_id)
     .bind(prev_start_utc)
@@ -353,7 +353,7 @@ async fn generate_report_inner(
 
     let forgot = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
            AND cat IS DISTINCT FROM 'todo' AND created_at < $2
          ORDER BY created_at ASC LIMIT 1",
     )
@@ -628,6 +628,43 @@ pub fn spawn_scheduler(state: AppState) {
                     Ok(m) => m,
                     Err(_) => continue,
                 };
+
+                // 每日「昨日重温」：按用户配置的时间（默认 06:00）为昨天生成重温精选
+                let review_time = map
+                    .get("review.time")
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "06:00".into());
+                let (rh, rm) = {
+                    let mut parts = review_time.split(':');
+                    let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(6);
+                    let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    (h.min(23), m.min(59))
+                };
+                if now.hour() > rh || (now.hour() == rh && now.minute() >= rm) {
+                    let target = today - Duration::days(1);
+                    let marker = target.to_string();
+                    if map.get("review.last_run").map(|s| s.as_str()) != Some(marker.as_str()) {
+                        match crate::routes::review::generate_for_day(&state, uid, target).await {
+                            Ok(n) => {
+                                tracing::info!(
+                                    "已生成昨日重温 user={uid} day={target} items={n}"
+                                );
+                                let _ = sqlx::query(
+                                    "INSERT INTO user_settings (user_id, key, value, updated_at)
+                                     VALUES ($1, 'review.last_run', $2, now())
+                                     ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                                )
+                                .bind(uid)
+                                .bind(&marker)
+                                .execute(&state.pool)
+                                .await;
+                            }
+                            Err(e) => tracing::warn!("生成昨日重温失败 user={uid}: {e}"),
+                        }
+                    }
+                }
+
                 let day_setting = map
                     .get("push.schedule_day")
                     .cloned()

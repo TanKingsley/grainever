@@ -151,3 +151,43 @@
   color: var(--ink-3);
   padding: 14px 4px;
 }
+
+/* AI 待办 Triage 提示条 */
+.todo-triage-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--pine) 28%, var(--hairline));
+  border-radius: 9px;
+  background: var(--pine-soft);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+.todo-triage-bar b {
+  color: var(--pine);
+  font-weight: 700;
+}
+.todo-triage-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pine);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--pine) 18%, transparent);
+  flex-shrink: 0;
+}
+.todo-triage-bar button {
+  margin-left: auto;
+  border: 1px solid color-mix(in srgb, var(--pine) 35%, transparent);
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--pine);
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.todo-triage-bar button:hover {
+  border-color: var(--pine);
+}

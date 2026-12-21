@@ -67,6 +67,21 @@ async fn list_fragments(
     Ok(Json(rows))
 }
 
+
+/// 高信号敏感词规则（本地检测，与前端保持一致；命中即自动按私密处理，不调用模型）
+pub fn detect_sensitive_keyword(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    const WORDS: &[&str] = &[
+        "密码", "口令", "password", "passcode", "验证码", "api key", "apikey", "api_key",
+        "secret", "私钥", "密钥", "token", "access key",
+        "银行卡", "卡号", "信用卡", "工资", "薪资", "收入", "余额", "转账", "支付宝",
+        "微信支付", "收款码", "支付密码", "发票", "税务", "公积金", "社保",
+        "身份证", "护照", "驾驶证", "证件号", "手机号", "住址",
+        "病历", "诊断", "处方", "用药", "体检报告", "化验单", "过敏史", "医保",
+    ];
+    WORDS.iter().find(|w| lower.contains(&w.to_lowercase())).copied()
+}
+
 async fn create_fragment(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
@@ -111,12 +126,23 @@ async fn create_fragment(
     } else {
         body.raw_text.clone()
     };
+    // 支持顶层 is_private、meta.private，以及敏感词规则自动判定（安全优先）
+    let keyword_hit = detect_sensitive_keyword(&format!("{} {}", body.content, body.raw_text));
+    let is_private = body.is_private
+        || meta
+            .get("private")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        || keyword_hit.is_some();
+    if let Some(kw) = keyword_hit {
+        tracing::info!("[隐私] 命中敏感词规则，自动设为私密 user={} keyword={}", user_id, kw);
+    }
 
     // 先瞬时落库（status=processing），AI 理解放到后台异步执行，不阻塞用户
     let fragment = sqlx::query_as::<_, Fragment>(
         "INSERT INTO fragments
-            (user_id, kind, status, raw_text, content, source, meta, client_id)
-         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7)
+            (user_id, kind, status, raw_text, content, source, meta, is_private, client_id)
+         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7, $8)
          RETURNING *",
     )
     .bind(user_id)
@@ -125,6 +151,7 @@ async fn create_fragment(
     .bind(&body.content)
     .bind(&body.source)
     .bind(&meta)
+    .bind(is_private)
     .bind(&effective_client_id)
     .fetch_one(&state.pool)
     .await?;
@@ -180,8 +207,9 @@ async fn update_fragment(
             topic     = COALESCE($2, topic),
             tags      = COALESCE($3, tags),
             done      = COALESCE($4, done),
-            due_label = COALESCE($5, due_label)
-         WHERE id = $6 AND user_id = $7 AND deleted_at IS NULL
+            due_label = COALESCE($5, due_label),
+            is_private = COALESCE($6, is_private)
+         WHERE id = $7 AND user_id = $8 AND deleted_at IS NULL
          RETURNING *",
     )
     .bind(body.cat)
@@ -189,11 +217,43 @@ async fn update_fragment(
     .bind(body.tags)
     .bind(body.done)
     .bind(body.due_label)
+    .bind(body.is_private)
     .bind(id)
     .bind(user_id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
+
+    // 事后开启私密：清理可能已经外泄到派生索引/缓存里的痕迹
+    if body.is_private == Some(true) {
+        let _ = sqlx::query("DELETE FROM embeddings WHERE fragment_id = $1")
+            .bind(id)
+            .execute(&state.pool)
+            .await;
+        let _ = sqlx::query("DELETE FROM topic_summaries WHERE user_id = $1")
+            .bind(user_id)
+            .execute(&state.pool)
+            .await;
+        let _ = sqlx::query(
+            "DELETE FROM daily_reviews WHERE user_id = $1 AND fragment_id = $2",
+        )
+        .bind(user_id)
+        .bind(id)
+        .execute(&state.pool)
+        .await;
+        let _ = sqlx::query(
+            "DELETE FROM weekly_reports WHERE user_id = $1 AND generated_at >= $2",
+        )
+        .bind(user_id)
+        .bind(updated.created_at)
+        .execute(&state.pool)
+        .await;
+        tracing::info!(
+            "[隐私] 已设为私密并清理派生数据 fragment={} user={}",
+            id,
+            user_id
+        );
+    }
 
     broadcast_fragment(&state, user_id, "upsert", &updated);
     Ok(Json(updated))
@@ -239,7 +299,7 @@ async fn search_fragments(
     let limit = params.limit.unwrap_or(30).clamp(1, 100);
     let rows = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
            AND (content % $2 OR content ILIKE '%' || $2 || '%'
                 OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
                 OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%'))
@@ -261,7 +321,7 @@ async fn weekly_summary(
 ) -> AppResult<Json<serde_json::Value>> {
     let counts: Vec<(Option<crate::models::Category>, i64)> = sqlx::query_as(
         "SELECT cat, count(*) FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
            AND created_at >= date_trunc('week', now())
          GROUP BY cat",
     )

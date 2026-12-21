@@ -894,10 +894,10 @@
   background: var(--pine);
   flex-shrink: 0;
 }
-.inspector-section:nth-child(2) .inspector-h .zh::before {
+.inspector-heat .inspector-h .zh::before {
   background: var(--cat-think, var(--think));
 }
-.inspector-section:nth-child(3) .inspector-h .zh::before {
+.inspector-todos .inspector-h .zh::before {
   background: var(--cat-todo, var(--todo));
 }
 .topic-index-row {
@@ -1415,4 +1415,474 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 输入框行内前缀指令解析提示 */
+.cap-cmd-hint {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  margin-left: 4px;
+  border-radius: 6px;
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 今日重温卡片 */
+.review-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 14px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--pine) 5%, var(--bg-surface-solid, var(--card))),
+    var(--bg-surface-solid, var(--card)) 65%
+  );
+}
+.review-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-primary);
+}
+.review-head b {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.review-head > svg {
+  color: var(--pine);
+}
+.review-kicker {
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  color: var(--ink-muted);
+}
+.review-count {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+.review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.review-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--bg-surface);
+}
+.review-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
+.review-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.review-meta i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.review-meta em {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-text {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.review-entities {
+  font-size: 10px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.review-btn {
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: transparent;
+  color: var(--ink-secondary);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color var(--t-fast, 0.15s) ease, color var(--t-fast, 0.15s) ease;
+}
+.review-btn:hover:not(:disabled) {
+  border-color: var(--pine);
+  color: var(--pine);
+}
+.review-btn.primary {
+  background: var(--pine-soft);
+  border-color: color-mix(in srgb, var(--pine) 30%, transparent);
+  color: var(--pine);
+  font-weight: 600;
+}
+.review-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.review-err {
+  font-size: 11px;
+  color: var(--cat-todo);
+}
+.review-day {
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  letter-spacing: 0.3px;
+}
+
+/* 昨日重温：结构化梳理内容 */
+.review-ai {
+  margin-left: auto;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  color: var(--pine);
+  background: var(--pine-soft);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.review-title {
+  font-family: var(--font-serif, var(--serif));
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink-primary);
+  letter-spacing: 0.2px;
+}
+.review-points {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 1px;
+}
+.review-point {
+  position: relative;
+  padding-left: 11px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+.review-point::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 0.72em;
+  width: 5px;
+  height: 1px;
+  background: var(--pine);
+  opacity: 0.7;
+}
+.review-reason {
+  font-size: 10px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
+/* 昨日重温：思考问题 + 抽屉中的重温梳理 */
+.review-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--pine) 5%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--pine) 45%, transparent);
+}
+.review-questions em {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  color: var(--pine);
+}
+.review-question {
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--ink-primary);
+}
+.drawer-review {
+  padding: 12px 13px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--pine) 4%, var(--bg-surface-solid, var(--card)));
+}
+.drawer-review .drawer-sec-h {
+  margin-bottom: 8px;
+}
+.drawer-review-title {
+  font-family: var(--font-serif, var(--serif));
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+.drawer-review-summary {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.85;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+}
+.drawer-review-points {
+  margin: 9px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-secondary);
+}
+.drawer-review-questions {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(255, 253, 249, 0.6);
+  border-left: 2px solid color-mix(in srgb, var(--pine) 50%, transparent);
+}
+.drawer-review-questions .q-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 1.4px;
+  color: var(--pine);
+  margin-bottom: 5px;
+}
+.drawer-review-questions p {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--ink-primary);
+}
+.drawer-review-questions p:last-child {
+  margin-bottom: 0;
+}
+.drawer-review-reason {
+  margin-top: 9px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+/* 昨日重温卡片：统一固定高度，完整梳理点击进抽屉查看 */
+.review-item {
+  min-height: 0;
+}
+.review-item-main {
+  height: 76px;
+  overflow: hidden;
+  justify-content: flex-start;
+}
+.review-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.review-text {
+  flex: 1;
+  min-height: 0;
+  -webkit-line-clamp: 2;
+}
+
+/* 重温卡片标题：与右侧栏其他分区一致使用色块锚点 */
+.review-head::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--pine);
+  flex-shrink: 0;
+}
+.review-head > svg {
+  display: none;
+}
+
+/* 私密内容保护 */
+.private-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--chip-bg, var(--bg-surface));
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  border-radius: 999px;
+  padding: 1px 7px;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+.dk-composer .tool.on,
+.cap-shell .dk-link-row .tool.on {
+  background: var(--pine-soft);
+  color: var(--pine);
+}
+.cap-private-hint {
+  margin-left: 4px;
+}
+.drawer-privacy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--bg-surface);
+  margin-bottom: 2px;
+}
+.drawer-privacy.on {
+  border-color: color-mix(in srgb, var(--pine) 32%, var(--hairline));
+  background: var(--pine-soft);
+}
+.drawer-privacy .ic {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  border: 1px solid var(--hairline);
+}
+.drawer-privacy.on .ic {
+  color: var(--pine);
+  border-color: transparent;
+}
+.drawer-privacy .txt {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.drawer-privacy .txt b {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.drawer-privacy .txt span {
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+.drawer-privacy button {
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-secondary);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.drawer-privacy button:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+}
+.drawer-privacy.on button {
+  color: var(--pine);
+  border-color: color-mix(in srgb, var(--pine) 30%, transparent);
+}
+
+/* 输入框多行自适应：可见换行 + 超出后纵向滚动，方便回看前文 */
+.capture-dock .dk-composer > textarea {
+  height: auto;
+  min-height: 26px;
+  max-height: 132px;
+  overflow-x: hidden;
+  overflow-y: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  resize: none;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(31, 36, 33, 0.18) transparent;
+}
+.capture-dock .dk-composer > textarea::-webkit-scrollbar {
+  width: 4px;
+}
+.capture-dock .dk-composer > textarea::-webkit-scrollbar-thumb {
+  background: rgba(31, 36, 33, 0.18);
+  border-radius: 99px;
+}
+.pet-bubble textarea {
+  max-height: 132px;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  resize: none;
+  white-space: pre-wrap;
+  scrollbar-width: thin;
+}
+.pet-bubble textarea::-webkit-scrollbar {
+  width: 4px;
+}
+.pet-bubble textarea::-webkit-scrollbar-thumb {
+  background: rgba(31, 36, 33, 0.18);
+  border-radius: 99px;
+}
+
+/* 输入框严格限制：初始 1 行，最多 2 行，超出滚动 */
+.capture-dock .dk-composer > textarea {
+  max-height: 52px;
+  height: auto;
+  min-height: 26px;
+}
+.pet-bubble textarea {
+  max-height: 44px;
+}
+
+/* 输入框初始严格一行 */
+.pet-bubble textarea {
+  line-height: 18px;
+  min-height: 18px;
+  max-height: 36px;
 }

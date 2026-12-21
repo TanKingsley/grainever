@@ -29,6 +29,7 @@ export interface Fragment {
   done: boolean;
   source: string;
   meta: Record<string, unknown>;
+  is_private: boolean;
   client_id: string | null;
   created_at: string;
   updated_at: string;
@@ -42,6 +43,8 @@ export interface CreateFragmentInput {
   content: string;
   source?: string;
   meta?: Record<string, unknown>;
+  /** 私密内容：跳过 AI 加工、向量化，不进入检索/报告/重温 */
+  is_private?: boolean;
 }
 
 export interface UpdateFragmentInput {
@@ -50,6 +53,7 @@ export interface UpdateFragmentInput {
   tags?: string[];
   done?: boolean;
   due_label?: string | null;
+  is_private?: boolean;
   /** 乐观锁：本次修改基于的 updated_at */
   base_updated_at?: string | null;
 }

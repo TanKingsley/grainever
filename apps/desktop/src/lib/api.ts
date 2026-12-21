@@ -151,6 +151,7 @@ export interface PushSettings {
   auto: boolean;
   schedule_day: string;
   schedule_time: string;
+  review_time?: string;
   feishu: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
   dingtalk: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
   wecom: { webhook: string; enabled: boolean };
@@ -161,6 +162,7 @@ export interface SavePushInput {
   auto: boolean;
   schedule_day: string;
   schedule_time: string;
+  review_time?: string;
   feishu: { webhook: string; secret?: string; enabled: boolean };
   dingtalk: { webhook: string; secret?: string; enabled: boolean };
   wecom: { webhook: string; enabled: boolean };
@@ -177,6 +179,30 @@ export interface PushResult {
   channel: PushChannel | string;
   ok: boolean;
   detail: string;
+}
+
+export interface ReviewDigest {
+  title?: string;
+  summary?: string;
+  points?: string[];
+  questions?: string[];
+  reason?: string;
+  importance?: number;
+  source?: 'llm' | 'rule' | string;
+}
+
+export interface ReviewItem {
+  id: string;
+  cat: string | null;
+  topic: string | null;
+  summary: string | null;
+  content: string;
+  entities: string[];
+  tags: string[];
+  created_at: string;
+  position: number;
+  feedback: string | null;
+  review?: ReviewDigest | null;
 }
 
 export interface MeResponse {
@@ -361,6 +387,24 @@ export const api = {
   },
   me() {
     return request<MeResponse>('/api/v1/me');
+  },
+  reviewDaily() {
+    return request<{
+      day: string | null;
+      period_kind?: 'daily' | 'weekly' | string;
+      range_start?: string | null;
+      range_end?: string | null;
+      items: ReviewItem[];
+    }>('/api/v1/review/daily');
+  },
+  reviewFeedback(id: string, action: 'later' | 'mastered') {
+    return request<{ ok: boolean; action: string }>(`/api/v1/review/${id}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  },
+  recordFragmentOpen(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/fragments/${id}/open`, { method: 'POST' });
   },
   loginPassword(input: {
     target: string;

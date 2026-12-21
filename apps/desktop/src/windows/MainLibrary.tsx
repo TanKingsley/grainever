@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { API_BASE, api, ApiError, connectSync, fileUrl, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { API_BASE, api, ApiError, connectSync, fileUrl, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
@@ -23,6 +23,7 @@ import AuthModal from '../components/AuthModal';
 import SettingsView from '../components/SettingsView';
 import FragmentDrawer from '../components/FragmentDrawer';
 import TopicsView from '../components/TopicsView';
+import ReviewCard from '../components/ReviewCard';
 
 type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly';
 
@@ -158,6 +159,7 @@ export default function MainLibrary() {
   const [hitRange, setHitRange] = useState<'all' | '7' | '30'>('all');
   const [topQuery, setTopQuery] = useState('');
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [detailReview, setDetailReview] = useState<{ id: string; review: ReviewDigest } | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [syncOk, setSyncOk] = useState(false);
@@ -265,41 +267,109 @@ export default function MainLibrary() {
     };
   }, [fragments, storageDir, defaultStorageDir, autoExport, loading]);
 
-  // 每日提醒：优先提醒到期待办；没有待办时，捞一条一周前的旧记录让宠物问一句「还记得吗」
+  // 每日提醒：在宠物每天首次被唤醒时触发（定时任务生成新一期重温后也能再次触发）
+  // 优先级：昨日/上周重温第一条 > 到期待办 > 一周前旧记录回顾
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const remindingRef = useRef(false);
   useEffect(() => {
-    if (loading) return;
-    const today = new Date().toDateString();
-    const key = 'grainever-remind-date';
-    try {
-      if (localStorage.getItem(key) === today) return;
-    } catch {
-      return;
-    }
-    const live = fragments.filter((f) => !f.deleted_at);
-    const due = live.filter((f) => f.cat === 'todo' && !f.done && f.due_label);
-    if (due.length) {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    const readKey = () => {
       try {
-        localStorage.setItem(key, today);
+        return localStorage.getItem('grainever-remind-key-v2') || '';
+      } catch {
+        return '';
+      }
+    };
+    const writeKey = (v: string) => {
+      try {
+        localStorage.setItem('grainever-remind-key-v2', v);
       } catch {
         /* 忽略 */
       }
-      const first = due[0].content.slice(0, 18);
-      petSay('attack', `有 ${due.length} 条到期待办：「${first}${due[0].content.length > 18 ? '…' : ''}」`);
-      return;
-    }
-    const weekAgo = Date.now() - 7 * 86400000;
-    const old = live.filter((f) => +new Date(f.created_at) < weekAgo);
-    if (!old.length) return;
-    try {
-      localStorage.setItem(key, today);
-    } catch {
-      /* 忽略 */
-    }
-    const dayNum = Math.floor(Date.now() / 86400000);
-    const pick = old[dayNum % old.length];
-    const text = (pick.summary || pick.content).slice(0, 24);
-    setTimeout(() => petSay('idle', `还记得这条吗？「${text}${(pick.summary || pick.content).length > 24 ? '…' : ''}」`), 2500);
-  }, [loading, fragments]);
+    };
+
+    const remind = async () => {
+      if (remindingRef.current) return;
+      remindingRef.current = true;
+      try {
+        const today = new Date().toDateString();
+        let review: Awaited<ReturnType<typeof api.reviewDaily>> | null = null;
+        try {
+          review = await api.reviewDaily();
+        } catch {
+          review = null;
+        }
+        const first = review?.items?.[0];
+        if (first) {
+          const keyVal = `${today}|${review?.day ?? first.id}`;
+          if (readKey() === keyVal) return;
+          writeKey(keyVal);
+          const raw = first.summary || first.content || '';
+          const txt = raw.slice(0, 24);
+          const prefix = review?.period_kind === 'weekly' ? '上周重温' : '昨日重温';
+          window.setTimeout(() => {
+            petSay('idle', `${prefix}：${txt}${raw.length > 24 ? '…' : ''}`);
+          }, 400);
+          return;
+        }
+        const keyVal = `${today}|fallback`;
+        if (readKey() === keyVal) return;
+        writeKey(keyVal);
+        const live = fragmentsRef.current.filter((f) => !f.deleted_at);
+        const due = live.filter((f) => f.cat === 'todo' && !f.done && f.due_label);
+        if (due.length) {
+          const firstDue = due[0].content.slice(0, 18);
+          petSay(
+            'attack',
+            `有 ${due.length} 条到期待办：「${firstDue}${due[0].content.length > 18 ? '…' : ''}」`,
+          );
+          return;
+        }
+        const weekAgo = Date.now() - 7 * 86400000;
+        const old = live.filter((f) => +new Date(f.created_at) < weekAgo);
+        if (!old.length) return;
+        const dayNum = Math.floor(Date.now() / 86400000);
+        const pick = old[dayNum % old.length];
+        const raw = pick.summary || pick.content;
+        const text = raw.slice(0, 24);
+        window.setTimeout(() => {
+          petSay('idle', `还记得这条吗？「${text}${raw.length > 24 ? '…' : ''}」`);
+        }, 2500);
+      } finally {
+        remindingRef.current = false;
+      }
+    };
+
+    listen<boolean>('pet-visibility', (ev) => {
+      if (ev.payload) void remind();
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+
+    // 如果应用启动时宠物窗口已经可见（例如 --show-pet / 上次保持显示），也立刻触发一次
+    window.setTimeout(() => {
+      void (async () => {
+        try {
+          const { Window } = await import('@tauri-apps/api/window');
+          const pet = await Window.getByLabel('pet');
+          if (!cancelled && pet && (await pet.isVisible())) void remind();
+        } catch {
+          /* 忽略 */
+        }
+      })();
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   // WebSocket 实时同步：其他设备（或宠物窗口）写入的碎片即时出现
   useEffect(() => {
@@ -396,12 +466,13 @@ export default function MainLibrary() {
 
   const topics = useMemo(() => {
     const m = new Map<string, number>();
-    for (const f of active) if (f.topic) m.set(f.topic, (m.get(f.topic) ?? 0) + 1);
+    for (const f of active) if (!f.is_private && f.topic) m.set(f.topic, (m.get(f.topic) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   }, [active]);
 
-  const todos = useMemo(() => active.filter((f) => f.cat === 'todo'), [active]);
+  const todos = useMemo(() => active.filter((f) => !f.is_private && f.cat === 'todo'), [active]);
   const pendingTodos = todos.filter((t) => !t.done);
+  const aiPendingTodos = todos.filter((t) => !t.done && !t.due_label);
 
   const heat = useMemo(() => heat14BySlot(active), [active]);
   const streak = useMemo(() => streakDays(active), [active]);
@@ -631,6 +702,40 @@ export default function MainLibrary() {
     }
   };
 
+  const togglePrivate = async (f: Fragment) => {
+    const next = !f.is_private;
+    const optimistic: Fragment = {
+      ...f,
+      is_private: next,
+      meta: { ...(f.meta ?? {}), pendingUpdate: true },
+    };
+    try {
+      const updated = await api.updateFragment(f.id, {
+        is_private: next,
+        base_updated_at: f.updated_at,
+      });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => upsertLocal(fs, optimistic));
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', {
+          id: f.id,
+          patch: { is_private: next },
+          base_updated_at: f.updated_at,
+          local: optimistic,
+        });
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        return;
+      }
+      setError(e instanceof Error ? e.message : '私密设置失败');
+    }
+  };
+
   const confirmTodo = async (t: Fragment) => {
     try {
       const updated = await api.updateFragment(t.id, {
@@ -728,6 +833,12 @@ export default function MainLibrary() {
 
   const rail = (
     <div className="inspector">
+      <ReviewCard
+        onOpen={(id, review) => {
+          setDetailReview(review ? { id, review } : null);
+          setDetailId(id);
+        }}
+      />
       {active.length === 0 ? (
         <div className="inspector-section">
           <div className="inspector-h">
@@ -743,14 +854,14 @@ export default function MainLibrary() {
       ) : (
         <>
           {topics.length > 0 && (
-            <div className="inspector-section">
+            <div className="inspector-section inspector-topics">
               <div className="inspector-h">
                 <span className="zh">主题</span>
                 <span className="en">TOPICS</span>
                 <span className="more">点击筛选</span>
               </div>
               <div className="topic-index">
-                {topics.slice(0, 10).map(([t, n]) => (
+                {topics.slice(0, 5).map(([t, n]) => (
                   <button
                     key={t}
                     className={'topic-index-row' + (topicFilter === t ? ' on' : '')}
@@ -766,7 +877,7 @@ export default function MainLibrary() {
           )}
 
           {active.length >= 8 && (
-            <div className="inspector-section">
+            <div className="inspector-section inspector-heat">
               <div className="inspector-h">
                 <span className="zh">记录热力</span>
                 <span className="en">ACTIVITY</span>
@@ -791,7 +902,7 @@ export default function MainLibrary() {
           )}
 
           {todos.length > 0 && (
-            <div className="inspector-section">
+            <div className="inspector-section inspector-todos">
               <div className="inspector-h">
                 <span className="zh">待办</span>
                 <span className="en">TODO</span>
@@ -904,7 +1015,7 @@ export default function MainLibrary() {
             >
               <Icon name={it.icon} size={16} sw={1.6} />
               {it.t}
-              {it.k === 'todo' && pendingTodos.length ? <span className="n">{pendingTodos.length}</span> : null}
+              {it.k === 'todo' && aiPendingTodos.length ? <span className="n">{aiPendingTodos.length}</span> : null}
             </span>
           ))}
 
@@ -1272,7 +1383,10 @@ export default function MainLibrary() {
                           key={f.id}
                           f={f}
                           highlight={submitted}
-                          onOpen={() => setDetailId(f.id)}
+                          onOpen={() => {
+                            setDetailId(f.id);
+                            void api.recordFragmentOpen(f.id).catch(() => undefined);
+                          }}
                           onSetCat={(cat) => void changeCat(f, cat)}
                           onDelete={() => void removeFrag(f)}
                         />
@@ -1301,6 +1415,23 @@ export default function MainLibrary() {
                   const aiPending = openList.filter((t) => !t.due_label);
                   return (
                     <>
+                      {aiPending.length > 0 && (
+                        <div className="todo-triage-bar">
+                          <span className="todo-triage-dot" />
+                          <span>
+                            AI 新发现 <b>{aiPending.length}</b> 条待办，等待确认
+                          </span>
+                          <button
+                            onClick={() =>
+                              document
+                                .getElementById('todo-triage')
+                                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                            }
+                          >
+                            去确认
+                          </button>
+                        </div>
+                      )}
                       <div className="todo-group">
                         <div className="todo-group-h">
                           <span className="zh">今日</span>
@@ -1331,7 +1462,7 @@ export default function MainLibrary() {
                         </div>
                       </div>
 
-                      <div className="todo-group">
+                      <div className="todo-group" id="todo-triage">
                         <div className="todo-group-h">
                           <span className="zh">待确认</span>
                           <span className="en">AI 发现</span>
@@ -1401,7 +1532,16 @@ export default function MainLibrary() {
           </>
         )}
 
-        {view === 'weekly' && <WeeklyView me={me} onOpenAuth={() => setAuthOpen(true)} />}
+        {view === 'weekly' && (
+          <WeeklyView
+            me={me}
+            onOpenAuth={() => setAuthOpen(true)}
+            onOpenFragment={(id, review) => {
+              setDetailReview(review ? { id, review } : null);
+              setDetailId(id);
+            }}
+          />
+        )}
 
 
       </main>
@@ -1414,8 +1554,13 @@ export default function MainLibrary() {
         return (
           <FragmentDrawer
             f={detail}
-            onClose={() => setDetailId(null)}
+            review={detailReview?.id === detail.id ? detailReview.review : null}
+            onClose={() => {
+              setDetailId(null);
+              setDetailReview(null);
+            }}
             onSetCat={(cat) => void changeCat(detail, cat)}
+            onTogglePrivate={() => void togglePrivate(detail)}
             onToggleDone={() => void toggleTodo(detail)}
             onDelete={() => {
               setDetailId(null);
@@ -1471,7 +1616,15 @@ export default function MainLibrary() {
   );
 }
 
-function WeeklyView({ me, onOpenAuth }: { me: MeResponse | null; onOpenAuth: () => void }) {
+function WeeklyView({
+  me,
+  onOpenAuth,
+  onOpenFragment,
+}: {
+  me: MeResponse | null;
+  onOpenAuth: () => void;
+  onOpenFragment: (id: string, review?: ReviewDigest | null) => void;
+}) {
   const [reportType, setReportType] = useState<'daily' | 'weekly'>('daily');
   const [reports, setReports] = useState<WeeklyReport[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1742,6 +1895,7 @@ function WeeklyView({ me, onOpenAuth }: { me: MeResponse | null; onOpenAuth: () 
                     <button onClick={() => void copyShare()}>{copied ? '已复制' : '复制'}</button>
                   </span>
                 </div>
+                {isDailyReport && <ReviewCard onOpen={onOpenFragment} />}
               </>
             )}
           </div>

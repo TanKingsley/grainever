@@ -266,6 +266,39 @@ impl LlmClient {
         }))
     }
 
+    /// 重温策展：对规则预筛出的候选碎片做语义/重要性筛选，输出结构化重温内容
+    pub async fn curate_review(
+        &self,
+        period_label: &str,
+        candidates_json: &str,
+    ) -> anyhow::Result<Value> {
+        let sys_tpl = r#"你是个人知识库的「重温策展人」。本次重温周期：__PERIOD__。用户长期沉淀了知识、随想等碎片，现在需要从候选列表中挑选 1–3 条最值得回看的，并用结构化方式梳理出来。
+严格要求：
+1. 只输出 JSON（不要 markdown 代码块、不要解释文字），格式：
+{"items":[{"id":"候选id","title":"凝练标题（不超过18字）","summary":"用 1-2 句话梳理这条内容为什么值得重温（不超过90字）","points":["关键点1","关键点2"],"reason":"入选理由，侧重语义价值/重要性判断（不超过36字）","importance":1-5,"questions":["引发思考的开放性问题1","问题2"]}]}
+2. id 必须严格来自输入候选中出现的 id，不得编造；items 数量为 1–3 条，按 importance 从高到低排序。
+3. 优先选择：有明确知识价值/长期复用性、能形成认知复利、重要但可能被遗忘的内容；不要只看是否带实体标签，要综合语义、重要性和时效判断；如果是上周周期，请优先挑选能代表整周脉络或最值得巩固的内容。
+4. points 最多 3 条，每条简洁具体；questions 给 1–3 个能引发反思、迁移或行动的问题（不要泛泛而谈，要结合该条内容，但不得编造候选里没有的信息）。
+5. 语气克制、具体，不要使用 emoji。
+只输出 JSON。"#;
+        let sys = sys_tpl.replace("__PERIOD__", period_label);
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": format!("候选碎片列表（JSON）：\n{}", candidates_json.chars().take(8000).collect::<String>())}
+                ]),
+            )
+            .await?;
+        let cleaned = clean_json_block(&raw);
+        let v: Value = serde_json::from_str(&cleaned)?;
+        if !v.get("items").map(|x| x.is_array()).unwrap_or(false) {
+            anyhow::bail!("模型返回的重温结果缺少 items 数组");
+        }
+        Ok(v)
+    }
+
     /// 结构化理解：返回四分类 + 主题 + 标签 + 时限
     pub async fn understand(&self, text: &str, kind: &str) -> anyhow::Result<Classification> {
         let sys = r#"你是个人碎片整理助手。根据用户的一条碎片，输出 JSON（不要 markdown 代码块）：
