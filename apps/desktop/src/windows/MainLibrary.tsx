@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
-import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
 import { API_BASE, api, ApiError, connectSync, fileUrl, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
@@ -23,15 +22,17 @@ import AuthModal from '../components/AuthModal';
 import SettingsView from '../components/SettingsView';
 import FragmentDrawer from '../components/FragmentDrawer';
 import TopicsView from '../components/TopicsView';
+import PrivacyView from '../components/PrivacyView';
 import ReviewCard from '../components/ReviewCard';
 
-type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly';
+type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly' | 'privacy';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
   { k: 'timeline', icon: 'list', t: '时间线' },
   { k: 'todo', icon: 'inbox', t: '待办看板' },
   { k: 'topics', icon: 'tag', t: '主题' },
   { k: 'weekly', icon: 'chart', t: '报告' },
+  { k: 'privacy', icon: 'lock', t: '隐私' },
 ];
 
 const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
@@ -163,7 +164,6 @@ export default function MainLibrary() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [syncOk, setSyncOk] = useState(false);
-  const [autostart, setAutostart] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const topSearchRef = useRef<HTMLInputElement>(null);
@@ -222,9 +222,6 @@ export default function MainLibrary() {
     api
       .aiStatus()
       .then(setAiStatus)
-      .catch(() => undefined);
-    isAutostartEnabled()
-      .then(setAutostart)
       .catch(() => undefined);
     exportedIdsRef.current = loadExportedIds();
     getDefaultStorageDir()
@@ -318,7 +315,7 @@ export default function MainLibrary() {
         const keyVal = `${today}|fallback`;
         if (readKey() === keyVal) return;
         writeKey(keyVal);
-        const live = fragmentsRef.current.filter((f) => !f.deleted_at);
+        const live = fragmentsRef.current.filter((f) => !f.deleted_at && !f.is_private);
         const due = live.filter((f) => f.cat === 'todo' && !f.done && f.due_label);
         if (due.length) {
           const firstDue = due[0].content.slice(0, 18);
@@ -457,35 +454,38 @@ export default function MainLibrary() {
   }, []);
 
   const active = useMemo(() => fragments.filter((f) => !f.deleted_at), [fragments]);
+  // 私密碎片只进入隐私页，不进入时间线、分类计数、热力、待办与主题
+  const normal = useMemo(() => active.filter((f) => !f.is_private), [active]);
+  const privateFrags = useMemo(() => active.filter((f) => f.is_private), [active]);
 
   const counts = useMemo(() => {
     const c: Record<Category, number> = { proj: 0, think: 0, know: 0, todo: 0 };
-    for (const f of active) if (f.cat) c[f.cat]++;
+    for (const f of normal) if (f.cat) c[f.cat]++;
     return c;
-  }, [active]);
+  }, [normal]);
 
   const topics = useMemo(() => {
     const m = new Map<string, number>();
-    for (const f of active) if (!f.is_private && f.topic) m.set(f.topic, (m.get(f.topic) ?? 0) + 1);
+    for (const f of normal) if (f.topic) m.set(f.topic, (m.get(f.topic) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
-  }, [active]);
+  }, [normal]);
 
-  const todos = useMemo(() => active.filter((f) => !f.is_private && f.cat === 'todo'), [active]);
+  const todos = useMemo(() => normal.filter((f) => f.cat === 'todo'), [normal]);
   const pendingTodos = todos.filter((t) => !t.done);
   const aiPendingTodos = todos.filter((t) => !t.done && !t.due_label);
 
-  const heat = useMemo(() => heat14BySlot(active), [active]);
-  const streak = useMemo(() => streakDays(active), [active]);
+  const heat = useMemo(() => heat14BySlot(normal), [normal]);
+  const streak = useMemo(() => streakDays(normal), [normal]);
 
   const timeline = useMemo(
     () =>
-      active.filter(
+      normal.filter(
         (f) =>
           (kindFilter === 'all' || f.kind === kindFilter) &&
           (!catFilter || f.cat === catFilter) &&
           (!topicFilter || f.topic === topicFilter),
       ),
-    [active, kindFilter, catFilter, topicFilter],
+    [normal, kindFilter, catFilter, topicFilter],
   );
 
   const grouped = useMemo(() => {
@@ -839,7 +839,7 @@ export default function MainLibrary() {
           setDetailId(id);
         }}
       />
-      {active.length === 0 ? (
+      {normal.length === 0 ? (
         <div className="inspector-section">
           <div className="inspector-h">
             <span className="zh">开始使用</span>
@@ -876,7 +876,7 @@ export default function MainLibrary() {
             </div>
           )}
 
-          {active.length >= 8 && (
+          {normal.length >= 8 && (
             <div className="inspector-section inspector-heat">
               <div className="inspector-h">
                 <span className="zh">记录热力</span>
@@ -926,7 +926,7 @@ export default function MainLibrary() {
             </div>
           )}
 
-          {active.length > 0 && active.length < 8 && (
+          {normal.length > 0 && normal.length < 8 && (
             <div className="inspector-section">
               <div className="inspector-h">
                 <span className="zh">提示</span>
@@ -966,6 +966,7 @@ export default function MainLibrary() {
     { id: 'todo', icon: 'check', label: '打开待办看板', run: () => setView('todo') },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
     { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
+    { id: 'privacy', icon: 'lock', label: '打开隐私', run: () => setView('privacy') },
     { id: 'settings', icon: 'settings', label: '打开设置', run: () => setSettingsOpen(true) },
     { id: 'pet', icon: 'spark', label: '唤出 / 隐藏桌面宠物', hint: 'Alt+Space', run: () => togglePet() },
   ];
@@ -976,7 +977,11 @@ export default function MainLibrary() {
     void cachePutFragment(f);
     setFreshId(f.id);
     setError('');
-    if (view !== 'timeline') setView('timeline');
+    if (f.is_private) {
+      if (view !== 'privacy') setView('privacy');
+    } else if (view !== 'timeline') {
+      setView('timeline');
+    }
     window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
   };
 
@@ -1016,6 +1021,7 @@ export default function MainLibrary() {
               <Icon name={it.icon} size={16} sw={1.6} />
               {it.t}
               {it.k === 'todo' && aiPendingTodos.length ? <span className="n">{aiPendingTodos.length}</span> : null}
+              {it.k === 'privacy' && privateFrags.length ? <span className="n">{privateFrags.length}</span> : null}
             </span>
           ))}
 
@@ -1059,23 +1065,6 @@ export default function MainLibrary() {
             ))}
           </div>
           <div className="d">近 14 天 · 桌面 / 手机 / 平板</div>
-          <label className="dk-autostart">
-            <input
-              type="checkbox"
-              checked={autostart}
-              onChange={(e) => {
-                const next = e.target.checked;
-                setAutostart(next);
-                void (next ? enableAutostart() : disableAutostart())
-                  .then(() => isAutostartEnabled().then(setAutostart))
-                  .catch((err) => {
-                    setError('开机自启设置失败：' + String(err));
-                    setAutostart(!next);
-                  });
-              }}
-            />
-            开机自启（启动后驻留托盘）
-          </label>
         </div>
       </aside>
 
@@ -1088,7 +1077,7 @@ export default function MainLibrary() {
               <div className="topbar-title">
                 <h1>GrainEver</h1>
                 <div className="sub top-status">
-                  <span className="num-mono">{active.length}</span> 条碎片 · {loading ? '加载中…' : '已同步'}
+                  <span className="num-mono">{normal.length}</span> 条碎片 · {loading ? '加载中…' : '已同步'}
                   <span
                     className={'sync-dot' + (syncOk ? ' on' : '')}
                     title={syncOk ? '实时同步已连接' : '离线缓存'}
@@ -1226,7 +1215,7 @@ export default function MainLibrary() {
                     </div>
                   );
                 })}
-                {loading && !active.length && (
+                {loading && !normal.length && (
                   <div className="dk-frags">
                     {[0, 1, 2, 3].map((i) => (
                       <div key={i} className="frag-card dk-frag sk-card">
@@ -1400,7 +1389,7 @@ export default function MainLibrary() {
         )}
 
         {view === 'topics' && (
-          <TopicsView fragments={active} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
+          <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
         )}
 
         {view === 'todo' && (
@@ -1543,6 +1532,19 @@ export default function MainLibrary() {
           />
         )}
 
+        {view === 'privacy' && (
+          <>
+            {pageTop('隐私', '敏感内容只留在这里：不进入时间线、AI 与报告')}
+            <PrivacyView
+              fragments={active}
+              onOpen={(f) => {
+                setDetailReview(null);
+                setDetailId(f.id);
+              }}
+              onChanged={() => void reload()}
+            />
+          </>
+        )}
 
       </main>
 
@@ -1596,6 +1598,7 @@ export default function MainLibrary() {
               .aiStatus()
               .then(setAiStatus)
               .catch(() => undefined);
+            void reload();
           }}
         />
       )}

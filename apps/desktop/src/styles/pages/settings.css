@@ -475,3 +475,49 @@
   height: 28px;
   min-width: 86px;
 }
+
+/* 绑定推送源：去掉内部 checkbox，整块可点击，用圆点/对勾表示选中 */
+.plan-bind-chip {
+  cursor: pointer;
+  user-select: none;
+  padding: 5px 10px 5px 7px;
+  gap: 6px;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.plan-bind-chip.disabled {
+  cursor: default;
+}
+.plan-bind-chip:not(.disabled):hover {
+  border-color: color-mix(in srgb, var(--pine) 45%, var(--hairline));
+}
+.plan-bind-chip:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--pine) 20%, transparent);
+}
+.plan-bind-chip .plan-bind-mark {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hairline-strong, var(--hairline));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--on-accent, #fff);
+  flex-shrink: 0;
+  background: transparent;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.plan-bind-chip.on .plan-bind-mark {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: var(--on-accent, #fff);
+}
+.plan-bind-chip.disabled .plan-bind-mark {
+  opacity: 0.45;
+  border-style: dashed;
+}
+.plan-bind-chip label,
+.plan-bind-chip input {
+  display: none;
+}
+

@@ -26,6 +26,8 @@ pub fn me_router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/me", get(me).put(update_profile))
         .route("/api/v1/me/password", put(change_password))
+        .route("/api/v1/privacy/lock", get(get_privacy_lock).put(set_privacy_lock))
+        .route("/api/v1/privacy/lock/verify", post(verify_privacy_lock))
 }
 
 // ---------- 密码哈希（PBKDF2-HMAC-SHA256，格式 pbkdf2_sha256$iterations$salt$hash） ----------
@@ -500,6 +502,95 @@ async fn change_password(
         .bind(user_id)
         .execute(&state.pool)
         .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+const PRIVACY_HASH_KEY: &str = "privacy_password_hash";
+
+async fn load_privacy_hash(state: &AppState, user_id: Uuid) -> AppResult<Option<String>> {
+    let row = sqlx::query("SELECT value FROM user_settings WHERE user_id = $1 AND key = $2")
+        .bind(user_id)
+        .bind(PRIVACY_HASH_KEY)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|r| r.get::<String, _>("value")))
+}
+
+async fn get_privacy_lock(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let configured = load_privacy_hash(&state, user_id).await?.is_some();
+    Ok(Json(serde_json::json!({ "configured": configured })))
+}
+
+#[derive(Deserialize)]
+struct SetPrivacyLockReq {
+    #[serde(default)]
+    current_password: Option<String>,
+    new_password: String,
+}
+
+async fn set_privacy_lock(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<SetPrivacyLockReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let new_pw = req.new_password;
+    let len = new_pw.chars().count();
+    if len < 6 {
+        return Err(AppError::BadRequest("隐私密码至少 6 位".into()));
+    }
+    if len > 128 {
+        return Err(AppError::BadRequest("隐私密码不能超过 128 位".into()));
+    }
+    if let Some(stored) = load_privacy_hash(&state, user_id).await? {
+        let current = req.current_password.unwrap_or_default();
+        if current.is_empty() {
+            return Err(AppError::BadRequest("请输入当前隐私密码".into()));
+        }
+        let ok = tokio::task::spawn_blocking(move || verify_password(&current, &stored))
+            .await
+            .unwrap_or(false);
+        if !ok {
+            return Err(AppError::BadRequest("当前隐私密码不正确".into()));
+        }
+    }
+    let hash = tokio::task::spawn_blocking(move || hash_password(&new_pw))
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+    sqlx::query(
+        "INSERT INTO user_settings (user_id, key, value, updated_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+    )
+    .bind(user_id)
+    .bind(PRIVACY_HASH_KEY)
+    .bind(&hash)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct VerifyPrivacyLockReq {
+    password: String,
+}
+
+async fn verify_privacy_lock(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<VerifyPrivacyLockReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let stored = load_privacy_hash(&state, user_id)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("尚未设置隐私密码".into()))?;
+    let password = req.password;
+    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        return Err(AppError::BadRequest("隐私密码不正确".into()));
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

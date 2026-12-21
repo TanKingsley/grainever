@@ -12,6 +12,7 @@ import {
 } from '../lib/api';
 import type { Fragment } from '@grainever/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { Icon, type IconName } from './Icon';
 import { THEMES, applyTheme, getSavedTheme } from '../lib/themes';
 import {
@@ -302,6 +303,7 @@ export default function SettingsView({
   const [storageMsg, setStorageMsg] = useState('');
   const [storageErr, setStorageErr] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [autostart, setAutostart] = useState(false);
 
   // ---- Theme ----
   const [themeId, setThemeId] = useState<string>(() => getSavedTheme());
@@ -375,6 +377,7 @@ export default function SettingsView({
       api.getPushSettings().then(applyPush).catch(() => undefined);
       api.listMemories().then(setMemories).catch(() => undefined);
       getDefaultStorageDir().then(setDefaultDir).catch(() => undefined);
+      isAutostartEnabled().then(setAutostart).catch(() => undefined);
     })();
   }, []);
 
@@ -567,6 +570,19 @@ export default function SettingsView({
   };
 
   const effectiveStorageDir = storageDir || defaultDir;
+
+  const toggleAutostart = async (next: boolean) => {
+    setAutostart(next);
+    setStorageErr('');
+    try {
+      if (next) await enableAutostart();
+      else await disableAutostart();
+      setAutostart(await isAutostartEnabled());
+    } catch (err) {
+      setAutostart(!next);
+      setStorageErr('开机自启设置失败：' + String(err));
+    }
+  };
 
   const pickStorageDir = async () => {
     setStorageErr('');
@@ -1199,32 +1215,53 @@ export default function SettingsView({
                           return (
                             <div
                               key={ch.k}
+                              role="button"
+                              tabIndex={configured ? 0 : -1}
                               className={
                                 'plan-bind-chip' + (!configured ? ' disabled' : enabled ? ' on' : '')
                               }
+                              title={
+                                !configured
+                                  ? '该推送源尚未配置，请先到「推送源」完成配置'
+                                  : enabled
+                                    ? '点击取消绑定'
+                                    : '点击绑定该推送源'
+                              }
+                              onClick={() => {
+                                if (!configured) return;
+                                patchPush(
+                                  `${ch.k}_enabled` as
+                                    | 'feishu_enabled'
+                                    | 'dingtalk_enabled'
+                                    | 'wecom_enabled'
+                                    | 'email_enabled',
+                                  !enabled,
+                                );
+                              }}
+                              onKeyDown={(e) => {
+                                if (!configured) return;
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  patchPush(
+                                    `${ch.k}_enabled` as
+                                      | 'feishu_enabled'
+                                      | 'dingtalk_enabled'
+                                      | 'wecom_enabled'
+                                      | 'email_enabled',
+                                    !enabled,
+                                  );
+                                }
+                              }}
                             >
-                              <label>
-                                <input
-                                  type="checkbox"
-                                  disabled={!configured}
-                                  checked={configured && enabled}
-                                  onChange={(e) =>
-                                    patchPush(
-                                      `${ch.k}_enabled` as
-                                        | 'feishu_enabled'
-                                        | 'dingtalk_enabled'
-                                        | 'wecom_enabled'
-                                        | 'email_enabled',
-                                      e.target.checked,
-                                    )
-                                  }
-                                />
-                                <span>{ch.title}</span>
-                              </label>
+                              <span className="plan-bind-mark" aria-hidden>
+                                {configured && enabled && <Icon name="check" size={10} sw={2.6} />}
+                              </span>
+                              <span>{ch.title}</span>
                               {!configured && (
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={(e) => {
+                                    e.stopPropagation();
                                     setSelectedCh(ch.k);
                                     setTab('sources');
                                   }}
@@ -1421,6 +1458,24 @@ export default function SettingsView({
                       {exporting ? '导出中…' : '导出全部到该目录'}
                     </button>
                   </div>
+                </div>
+
+                <div className="sm-storage-card">
+                  <div className="sm-storage-h">
+                    <Icon name="spark" size={15} sw={1.8} color="var(--ink-2)" />
+                    系统启动
+                  </div>
+                  <label className="sm-auto-row" style={{ marginBottom: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={autostart}
+                      onChange={(e) => void toggleAutostart(e.target.checked)}
+                    />
+                    <span>
+                      <b>开机自启</b>
+                      <i>登录 macOS 后在后台驻留托盘；不会自动弹出主窗口，按 Alt+Space 可随时唤出宠物</i>
+                    </span>
+                  </label>
                 </div>
 
                 {storageMsg && <div className="sf-ok" style={{ margin: '8px 2px 0' }}>{storageMsg}</div>}

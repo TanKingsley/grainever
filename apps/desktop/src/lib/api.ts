@@ -469,6 +469,21 @@ export const api = {
       body: JSON.stringify(input),
     });
   },
+  privacyLockStatus() {
+    return request<{ configured: boolean }>('/api/v1/privacy/lock');
+  },
+  setupPrivacyLock(input: { current_password?: string; new_password: string }) {
+    return request<{ ok: boolean }>('/api/v1/privacy/lock', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  verifyPrivacyLock(password: string) {
+    return request<{ ok: boolean }>('/api/v1/privacy/lock/verify', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+  },
 
   /** 上传文件到对象存储（MinIO），返回对象 key 与访问路径 */
   async uploadFile(file: Blob, filename: string): Promise<UploadResult> {
