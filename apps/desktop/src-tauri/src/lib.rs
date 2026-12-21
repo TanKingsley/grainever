@@ -251,14 +251,25 @@ fn place_pet_on_cursor_monitor(app: &AppHandle, pet: &tauri::WebviewWindow) -> b
     let (pw, ph) = ((240.0 * scale) as i32, (300.0 * scale) as i32);
     let (mw, mh) = (msize.width as i32, msize.height as i32);
     let (px, py) = pet_pos.map(|p| (p.x, p.y)).unwrap_or((i32::MIN, i32::MIN));
-    let inside = px + pw > mpos.x
-        && px < mpos.x + mw
-        && py + ph > mpos.y
-        && py < mpos.y + mh;
-    if !inside {
-        let margin = (40.0 * scale) as i32;
-        let x = mpos.x + mw - pw - margin;
-        let y = mpos.y + mh - ph - margin;
+    // 用窗口中心点判断是否真正在当前显示器内：只露出一点边角（例如切换分辨率后留在屏幕外）也要召回
+    let center_x = px + pw / 2;
+    let center_y = py + ph / 2;
+    let inside = center_x >= mpos.x
+        && center_x < mpos.x + mw
+        && center_y >= mpos.y
+        && center_y < mpos.y + mh;
+    let margin = (40.0 * scale) as i32;
+    let min_x = mpos.x + margin;
+    let max_x = (mpos.x + mw - pw - margin).max(min_x);
+    let min_y = mpos.y + margin;
+    let max_y = (mpos.y + mh - ph - margin).max(min_y);
+    if !inside || px < min_x || px > max_x || py < min_y || py > max_y {
+        // 完全不在当前屏幕时放到右下角；部分超出屏幕时夹回可见区域
+        let (x, y) = if inside {
+            (px.clamp(min_x, max_x), py.clamp(min_y, max_y))
+        } else {
+            (max_x, max_y)
+        };
         eprintln!("[grainever] move pet to cursor monitor at physical {x},{y}");
         let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
         return true;
