@@ -1,0 +1,32 @@
+/* 排版基线 / 等宽数字 / 动画关键帧 */
+.tabular-nums,
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+body {
+  background: var(--bg-canvas, var(--paper));
+  color: var(--ink);
+  font-family: var(--sans);
+  letter-spacing: 0.005em;
+}
+.dk-top h1,
+.sm-head .t,
+.sm-pane-title,
+.tp-detail-head .title,
+.report-title {
+  font-family: var(--font-serif, var(--serif));
+  letter-spacing: 0.5px;
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}

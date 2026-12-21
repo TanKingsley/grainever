@@ -26,9 +26,34 @@ fn remove_block_ci(html: &str, open: &str, close: &str) -> String {
     out
 }
 
-/// 清洗模型生成的 HTML：去掉脚本 / 样式 / 框架注入类标签，只保留安全的展示片段
-fn sanitize_report_html(html: &str) -> String {
-    let mut h = html.to_string();
+/// 剥离模型输出里的 markdown 代码围栏与首尾解释性废话，只留下 HTML 片段本身
+fn strip_llm_html_leak(raw: &str) -> String {
+    let mut t = raw.trim().to_string();
+    // 优先取 ```html / ``` 围栏内的内容
+    if let Some(pos) = t.find("```") {
+        let after_fence = &t[pos + 3..];
+        let after_fence = after_fence
+            .strip_prefix("html")
+            .or_else(|| after_fence.strip_prefix("HTML"))
+            .unwrap_or(after_fence);
+        t = after_fence.trim_start_matches(['\r', '\n']).to_string();
+        if let Some(end) = t.find("```") {
+            t.truncate(end);
+        }
+    }
+    // 兜底：截取第一个 < 到最后一个 >
+    let lower = t.to_lowercase();
+    if let (Some(a), Some(b)) = (lower.find('<'), lower.rfind('>')) {
+        if a < b {
+            t = t[a..=b].to_string();
+        }
+    }
+    t.trim().to_string()
+}
+
+/// 清洗模型生成的 HTML：剥离代码围栏/解释段，去掉脚本 / 样式 / 框架注入类标签，只保留安全的展示片段
+pub(crate) fn sanitize_report_html(html: &str) -> String {
+    let mut h = strip_llm_html_leak(html);
     for (open, close) in [
         ("<script", "</script>"),
         ("<style", "</style>"),
@@ -390,7 +415,7 @@ async fn generate_report_inner(
         })
         .collect();
 
-    let mut html = template_report_html(
+    let html = template_report_html(
         period_label,
         &period_sub,
         period_word,
@@ -402,8 +427,10 @@ async fn generate_report_inner(
         forgot.as_ref(),
         &rows,
     );
-    let mut html_source = "template".to_string();
+    let html_source = "template".to_string();
 
+    let mut report_digest = serde_json::Value::Null;
+    let mut digest_source = "rule".to_string();
     let llm_arc = state.llm();
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
         if !rows.is_empty() {
@@ -431,18 +458,34 @@ async fn generate_report_inner(
                 })).collect::<Vec<_>>(),
             })
             .to_string();
-            match llm.generate_report_html(period_label, &digest).await {
-                Ok(generated) => {
-                    let cleaned = sanitize_report_html(&generated);
-                    if cleaned.trim().len() > 40 {
-                        html = cleaned;
-                        html_source = "llm".into();
-                    }
+            match llm.generate_report_digest(period_label, &digest).await {
+                Ok(d) => {
+                    report_digest = d;
+                    digest_source = "llm".into();
                 }
-                Err(e) => tracing::warn!("报告 HTML 生成失败，使用模板: {e}"),
+                Err(e) => tracing::warn!("报告结构化摘要生成失败，使用规则汇总: {e}"),
             }
         }
     }
+
+    let issue_no = if is_daily {
+        period_start.format("%Y-%m-%d").to_string()
+    } else {
+        format!("{}-W{:02}", period_start.format("%Y"), period_start.iso_week().week())
+    };
+    let delta = rows.len() as i64 - prev_total;
+    let delta_label = if delta > 0 {
+        format!("较上期增加 {} 条", delta)
+    } else if delta < 0 {
+        format!("较上期减少 {} 条", -delta)
+    } else {
+        "与上期持平".to_string()
+    };
+    let summary_text = report_digest["lead"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| template.clone());
 
     tracing::info!(
         "[报告] 生成 {} 报告 user={} period={}~{} 碎片={} 来源={} html={}字",
@@ -451,19 +494,25 @@ async fn generate_report_inner(
         period_start,
         period_end,
         rows.len(),
-        html_source,
+        digest_source,
         html.chars().count()
     );
-    let summary_source = html_source.clone();
+    let summary_source = digest_source.clone();
+    let composition = json!({
+        "proj": by_cat(Category::Proj),
+        "think": by_cat(Category::Think),
+        "know": by_cat(Category::Know),
+        "todo": by_cat(Category::Todo),
+    });
     let summary = json!({
         "period_type": period_type,
+        "issue_no": issue_no,
+        "period": period_sub,
         "total": rows.len(),
-        "by_category": {
-            "proj": by_cat(Category::Proj),
-            "think": by_cat(Category::Think),
-            "know": by_cat(Category::Know),
-            "todo": by_cat(Category::Todo),
-        },
+        "delta": delta,
+        "delta_label": delta_label,
+        "by_category": composition,
+        "composition": composition,
         "themes": themes_json,
         "todos": todos_json,
         "forgot": forgot.map(|f| json!({
@@ -473,8 +522,10 @@ async fn generate_report_inner(
             "topic": f.topic,
             "created_at": f.created_at,
         })),
-        "summary": template,
+        "summary": summary_text,
         "summary_source": summary_source,
+        "digest": report_digest,
+        "digest_source": digest_source,
         "html": html,
         "html_source": html_source,
     });
@@ -557,48 +608,8 @@ pub fn spawn_scheduler(state: AppState) {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             ticker.tick().await;
-            let map = match crate::push::load_settings_map(&state.pool).await {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let day_setting = map.get("push.schedule_day").cloned().unwrap_or_else(|| "7".into());
-            let time_setting = map.get("push.schedule_time").cloned().unwrap_or_else(|| "20:00".into());
-            // 1=周一 … 7=周日；daily / 0 = 每天
-            let daily = matches!(day_setting.as_str(), "daily" | "0");
-            let want_weekday = match day_setting.as_str() {
-                "1" => Weekday::Mon,
-                "2" => Weekday::Tue,
-                "3" => Weekday::Wed,
-                "4" => Weekday::Thu,
-                "5" => Weekday::Fri,
-                "6" => Weekday::Sat,
-                _ => Weekday::Sun,
-            };
-            let now = Local::now();
-            if !daily && now.weekday() != want_weekday {
-                continue;
-            }
-            let (want_h, want_m) = {
-                let mut parts = time_setting.split(':');
-                let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(20);
-                let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
-                (h.min(23), m.min(59))
-            };
-            if now.hour() < want_h || (now.hour() == want_h && now.minute() < want_m) {
-                continue;
-            }
-            let ws = week_start_of(now.date_naive());
-            // 每周模式：本周执行过就跳过；每天模式：今天执行过就跳过
-            let marker_value = if daily {
-                now.date_naive().to_string()
-            } else {
-                ws.to_string()
-            };
-            let marker_key = "push.last_auto_week";
-            if map.get(marker_key).map(|s| s.as_str()) == Some(marker_value.as_str()) {
-                continue;
-            }
-            let users: Result<Vec<(Uuid,)>, _> = sqlx::query_as("SELECT id FROM users").fetch_all(&state.pool).await;
+            let users: Result<Vec<(Uuid,)>, _> =
+                sqlx::query_as("SELECT id FROM users").fetch_all(&state.pool).await;
             let users = match users {
                 Ok(u) => u,
                 Err(e) => {
@@ -606,10 +617,56 @@ pub fn spawn_scheduler(state: AppState) {
                     continue;
                 }
             };
+            let now = Local::now();
+            let ws = week_start_of(now.date_naive());
             let today = now.date_naive();
             // 日报在次日定时（默认 06:00）生成「昨天」的完整日报；周报生成本周周报
             let daily_target = today - Duration::days(1);
+
             for (uid,) in users {
+                let map = match crate::push::load_settings_map(&state.pool, uid).await {
+                    Ok(m) => m,
+                    Err(_) => continue,
+                };
+                let day_setting = map
+                    .get("push.schedule_day")
+                    .cloned()
+                    .unwrap_or_else(|| "7".into());
+                let time_setting = map
+                    .get("push.schedule_time")
+                    .cloned()
+                    .unwrap_or_else(|| "20:00".into());
+                // 1=周一 … 7=周日；daily / 0 = 每天
+                let daily = matches!(day_setting.as_str(), "daily" | "0");
+                let want_weekday = match day_setting.as_str() {
+                    "1" => Weekday::Mon,
+                    "2" => Weekday::Tue,
+                    "3" => Weekday::Wed,
+                    "4" => Weekday::Thu,
+                    "5" => Weekday::Fri,
+                    "6" => Weekday::Sat,
+                    _ => Weekday::Sun,
+                };
+                if !daily && now.weekday() != want_weekday {
+                    continue;
+                }
+                let (want_h, want_m) = {
+                    let mut parts = time_setting.split(':');
+                    let h: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(20);
+                    let m: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                    (h.min(23), m.min(59))
+                };
+                if now.hour() < want_h || (now.hour() == want_h && now.minute() < want_m) {
+                    continue;
+                }
+                let marker_value = if daily {
+                    today.to_string()
+                } else {
+                    ws.to_string()
+                };
+                if map.get("push.last_auto_week").map(|s| s.as_str()) == Some(marker_value.as_str()) {
+                    continue;
+                }
                 let res = if daily {
                     generate_daily_for_date(&state, uid, daily_target).await
                 } else {
@@ -619,23 +676,30 @@ pub fn spawn_scheduler(state: AppState) {
                     tracing::warn!("自动生成报告失败 user={uid}: {e}");
                     continue;
                 }
-                let (ptype, pdate) = if daily { ("daily", daily_target) } else { ("weekly", ws) };
-                tracing::info!("已按计划生成{period}报告 user={uid} date={pdate}", period = if daily { "每日" } else { "每周" });
+                let (ptype, pdate) = if daily {
+                    ("daily", daily_target)
+                } else {
+                    ("weekly", ws)
+                };
+                tracing::info!(
+                    "已按计划生成{period}报告 user={uid} date={pdate}",
+                    period = if daily { "每日" } else { "每周" }
+                );
                 match crate::push::auto_push_if_enabled(&state, uid, ptype, pdate).await {
                     Ok(n) if n > 0 => tracing::info!("已自动推送报告 user={uid} 到 {n} 个通道"),
                     Ok(_) => {}
                     Err(e) => tracing::warn!("自动推送报告失败: {e}"),
                 }
+                let _ = sqlx::query(
+                    "INSERT INTO user_settings (user_id, key, value, updated_at)
+                     VALUES ($1, 'push.last_auto_week', $2, now())
+                     ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+                )
+                .bind(uid)
+                .bind(&marker_value)
+                .execute(&state.pool)
+                .await;
             }
-            // 写入本周已执行标记
-            let _ = sqlx::query(
-                "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
-                 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-            )
-            .bind(marker_key)
-            .bind(&marker_value)
-            .execute(&state.pool)
-            .await;
         }
     });
 }
@@ -662,6 +726,13 @@ mod tests {
         assert!(!clean.to_lowercase().contains("onclick"));
         assert!(!clean.to_lowercase().contains("display:none"));
         assert!(!clean.to_lowercase().contains("iframe"));
+    }
+
+    #[test]
+    fn sanitize_strips_code_fence_and_preamble() {
+        let dirty = "这是根据数据生成的HTML片段。\n```html\n<div><p>正文</p></div>\n```\n以上。";
+        let clean = sanitize_report_html(dirty);
+        assert_eq!(clean, "<div><p>正文</p></div>");
     }
 
     #[test]

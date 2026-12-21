@@ -190,13 +190,21 @@ impl LlmClient {
     }
 
     /// 主题综述：汇总某个主题下的全部碎片，输出一段中文分析
-    pub async fn summarize_topic(&self, topic: &str, digest: &str) -> anyhow::Result<String> {
+    pub async fn summarize_topic(
+        &self,
+        topic: &str,
+        digest: &str,
+        focus: Option<&str>,
+    ) -> anyhow::Result<String> {
         let sys = r#"你是个人知识助理。用户有一个碎片主题，下面是该主题下的全部碎片记录。请写一份「主题综述」：
 - 用简洁中文，4-6 句或 2-4 条短要点（每条以「- 」开头，普通文本，不要 markdown 标题/加粗/代码块）
 - 说清楚：这个主题在关注什么；已经形成的结论或推进到哪一步；还没解决的问题 / 下一步可以做什么
 - 只基于给出的碎片内容归纳，不要编造没有出现的事实；引用具体信息时保留原意
 直接输出综述正文。"#;
-        let user = format!("主题：{topic}\n\n该主题下的碎片：\n{}", digest.chars().take(8000).collect::<String>());
+        let mut user = format!("主题：{topic}\n\n该主题下的碎片：\n{}", digest.chars().take(8000).collect::<String>());
+        if let Some(f) = focus.filter(|s| !s.trim().is_empty()) {
+            user.push_str(&format!("\n\n本次分析侧重点：{}", f.trim()));
+        }
         let raw = self
             .chat_completion(
                 &self.chat,
@@ -209,39 +217,53 @@ impl LlmClient {
         Ok(raw.trim().to_string())
     }
 
-    /// 生成 HTML 格式的每周沉淀报告（只返回可直接插入页面的 HTML 片段，内联样式，不含 script/style 标签）
-    pub async fn generate_report_html(&self, period_label: &str, digest: &str) -> anyhow::Result<String> {
-        let sys_tpl = r#"你是个人碎片沉淀助手的报告设计师。根据用户本期的碎片数据，生成一份精美的中文「__TITLE__」HTML 片段。
+    /// 生成报告的结构化摘要（JSON）：一句总述 + 综述段落 + 下一步动作
+    /// 前端只渲染结构化字段，不再直接渲染模型生成的 HTML。
+    pub async fn generate_report_digest(&self, period_label: &str, digest: &str) -> anyhow::Result<Value> {
+        let sys = r#"你是个人碎片沉淀助手的报告编辑。根据用户本期的碎片数据，写一份中文「__TITLE__」的结构化摘要。
 严格要求：
-1. 只输出 HTML 片段（不要 markdown 代码块、不要 <html>/<head>/<body> 外层、不要 <script>、不要 <style> 标签），所有样式用内联 style 属性。
-2. 视觉基调「沉积纸感」：页面纸白底 #F3F4F0，卡片 #FDFDFB，正文墨绿 #26332D，辅助 #96A29A，主强调松绿 #33604F；四类归属色：项目 #4C5E9C、随想 #A8752C、知识 #2F7A68、待办 #BF5B3F。
-3. 必须包含这些区块（按顺序）：
-   - 报告头部：标题「拾穗 · __TITLE__」+ 日期 / 日期范围；
-   - 概览：本周新增碎片总数（大号数字）+ 与上周对比；
-   - 沉积构成：用一条四段色条（div 宽度按占比）展示 项目/随想/知识/待办 数量与占比；
-   - 本周综述：依据碎片内容写 2-3 句中文总结（不得编造数据中没有的内容）；
-   - 反复浮现的主题：彩色标签；
-   - 到期待办：列表展示内容与时限；
-   - 你可能忘了：高亮一条较早的碎片原文；
-   - 本周新碎片：最多 8 条，每条含归属色点、主题、一句话摘要；
-   - 页脚：数据说明（由拾穗自动生成）。
-4. 设计要像一份真正的报告：合理留白，卡片圆角 12-16px，字号层级清晰，宽度必须自适应（外层容器 width:100%、不要写死像素宽度或 max-width），卡片用 width:100% + box-sizing:border-box，表格/图片不要超出容器，保证窗口放大缩小都能自动适配；不要用 emoji。
-只输出 HTML 片段。"#;
-        let sys = sys_tpl.replace("__TITLE__", period_label);
+1. 只输出 JSON（不要 markdown 代码块、不要任何解释文字），格式：
+{"lead":"一句总述（40字内，概括本期沉淀重点）","paragraphs":["综述段落1","综述段落2","综述段落3"],"actions":["下一步可执行的行动1","行动2"]}
+2. paragraphs 写 2-3 段，每段 60-120 字，像档案刊物的编者按：基于碎片归纳本期关注点、进展、变化与未决问题；不得编造数据中没有的事实。
+3. actions 最多 3 条，只写数据里能看出或明显合理的下一步动作；没有则返回空数组。
+4. 语气克制、具体，不要写“以下是报告”“作为AI”之类的套话，不要使用 emoji。
+只输出 JSON。"#;
+        let sys = sys.replace("__TITLE__", period_label);
         let raw = self
             .chat_completion(
                 &self.chat,
                 json!([
                     {"role": "system", "content": sys},
-                    {"role": "user", "content": format!("本周数据（JSON）：\n{}", digest.chars().take(8000).collect::<String>())}
+                    {"role": "user", "content": format!("本期数据（JSON）：\n{}", digest.chars().take(8000).collect::<String>())}
                 ]),
             )
             .await?;
-        let cleaned = clean_html_block(&raw);
-        if cleaned.trim().is_empty() {
-            anyhow::bail!("模型返回的 HTML 为空");
+        let cleaned = clean_json_block(&raw);
+        let v: Value = serde_json::from_str(&cleaned)?;
+        let clean_list = |key: &str, max: usize| -> Vec<String> {
+            v[key]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|x| x.trim().trim_start_matches(['-', '·', ' ']).to_string())
+                        .filter(|x| !x.is_empty())
+                        .take(max)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let lead = v["lead"].as_str().unwrap_or("").trim().to_string();
+        let paragraphs = clean_list("paragraphs", 4);
+        let actions = clean_list("actions", 3);
+        if lead.is_empty() && paragraphs.is_empty() {
+            anyhow::bail!("模型返回的报告摘要为空");
         }
-        Ok(cleaned)
+        Ok(json!({
+            "lead": lead,
+            "paragraphs": paragraphs,
+            "actions": actions,
+        }))
     }
 
     /// 结构化理解：返回四分类 + 主题 + 标签 + 时限
@@ -467,12 +489,6 @@ fn clean_json_array(s: &str) -> String {
     t.trim().to_string()
 }
 
-fn clean_html_block(s: &str) -> String {
-    let t = s.trim();
-    let t = t.strip_prefix("```html").or_else(|| t.strip_prefix("```")).unwrap_or(t);
-    let t = t.strip_suffix("```").unwrap_or(t);
-    t.trim().to_string()
-}
 
 /// 配了云模型就用 LLM 理解，失败或未配置时降级到规则版；
 /// 内部持有共享锁，设置页更新 AI 配置后无需重启即可生效。

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { invoke } from '@tauri-apps/api/core';
-import { currentMonitor, cursorPosition, getCurrentWindow, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
+import { currentMonitor, getCurrentWindow, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
 import { listen } from '@tauri-apps/api/event';
 import { api, fileUrl } from '../lib/api';
 import { Icon } from '../components/Icon';
@@ -24,6 +24,7 @@ interface DragState {
   winX: number;
   winY: number;
   moved: boolean;
+  ready: boolean;
 }
 
 /** 柔和的椭圆接触阴影（Canvas 径向渐变） */
@@ -83,9 +84,24 @@ export default function Pet() {
     };
   }, []);
 
+  // 兜底：窗口移动/切换应用时可能丢失 pointerup，统一清理拖拽状态
+  useEffect(() => {
+    const clearDrag = () => {
+      dragRef.current = null;
+      pointerDownRef.current = false;
+    };
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('blur', clearDrag);
+    return () => {
+      window.removeEventListener('pointerup', clearDrag);
+      window.removeEventListener('blur', clearDrag);
+    };
+  }, []);
+
   const mountRef = useRef<HTMLDivElement>(null);
   const controlsRef = useRef<PetControls | null>(null);
   const dragRef = useRef<DragState | null>(null);
+  const pointerDownRef = useRef(false);
   const openRef = useRef(open);
   openRef.current = open;
   const lastClickRef = useRef(0);
@@ -220,7 +236,7 @@ export default function Pet() {
     setLoadError('');
     controlsRef.current = null;
 
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, preserveDrawingBuffer: true });
     // 宠物窗口很小，做 2 倍超采样（Retina 下等效 4x）让边缘和贴图更清晰
     const dpr = window.devicePixelRatio || 1;
     renderer.setPixelRatio(Math.min(dpr * 2, 4));
@@ -465,6 +481,9 @@ export default function Pet() {
       raf = 0;
     };
     const onVisibility = () => {
+      void invoke('log_pet', { msg: `page visibility hidden=${document.hidden}` }).catch(
+        () => undefined,
+      );
       if (document.hidden) stopLoop();
       else startLoop();
     };
@@ -477,6 +496,7 @@ export default function Pet() {
     const ndc = new THREE.Vector2();
     let ignoreState: boolean | null = null;
     let polling = false;
+    let lastDiag = 0;
     const setIgnore = (ignore: boolean) => {
       if (ignoreState === ignore) return;
       ignoreState = ignore;
@@ -487,37 +507,98 @@ export default function Pet() {
       polling = true;
       try {
         // 气泡打开或正在拖动时整窗可交互
-        if (openRef.current || dragRef.current) {
+        if (openRef.current || dragRef.current || pointerDownRef.current) {
           setIgnore(false);
           return;
         }
-        const appWin = getCurrentWindow();
-        const [cursor, pos, scale, rect] = await Promise.all([
-          cursorPosition(),
-          appWin.outerPosition(),
-          appWin.scaleFactor(),
-          Promise.resolve(renderer.domElement.getBoundingClientRect()),
-        ]);
-        const localX = (cursor.x - pos.x) / scale - rect.left;
-        const localY = (cursor.y - pos.y) / scale - rect.top;
+        // 用 Rust 直接读取 macOS 原生鼠标坐标并换算到窗口本地，
+        // 避免 Tauri/tao cursorPosition 在副屏/混合缩放屏幕上按主屏倍率换算错误。
+        let cur: { x: number; y: number } | null = null;
+        try {
+          cur = await invoke<{ x: number; y: number } | null>('pet_cursor_local');
+        } catch {
+          cur = null;
+        }
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (!cur) {
+          setIgnore(true);
+          return;
+        }
+        const localX = cur.x - rect.left;
+        const localY = cur.y - rect.top;
         if (localX < 0 || localY < 0 || localX > rect.width || localY > rect.height) {
           setIgnore(true);
           return;
         }
         ndc.set((localX / rect.width) * 2 - 1, -(localY / rect.height) * 2 + 1);
         raycaster.setFromCamera(ndc, camera);
-        const hit = petRoot ? raycaster.intersectObject(petRoot, true).length > 0 : false;
+        if (petRoot) petRoot.updateWorldMatrix(true, true);
+        const rayHit = petRoot ? raycaster.intersectObject(petRoot, true).length > 0 : false;
+
+        // 优先用 WebGL 像素 alpha 判断是否点在小鸟实际绘制区域上：
+        // 蒙皮网格的射线命中会受骨骼动画影响，alpha 检测与画面完全一致。
+        let alphaHit = false;
+        let alphaVal = 0;
+        try {
+          const gl = renderer.getContext();
+          const pr = renderer.getPixelRatio();
+          const px = Math.max(0, Math.min(gl.drawingBufferWidth - 1, Math.round(localX * pr)));
+          const py = Math.max(
+            0,
+            Math.min(gl.drawingBufferHeight - 1, Math.round((rect.height - localY) * pr)),
+          );
+          const pixel = new Uint8Array(4);
+          gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+          alphaVal = pixel[3];
+          alphaHit = alphaVal > 24;
+        } catch {
+          alphaHit = false;
+        }
+        const hit = alphaHit || rayHit;
+        const nowMs = performance.now();
+        if (nowMs - lastDiag > 900) {
+          lastDiag = nowMs;
+          void invoke('log_pet', {
+            msg: `poll inside rect=${rect.width.toFixed(0)}x${rect.height.toFixed(0)} local=${localX.toFixed(0)},${localY.toFixed(0)} hit=${hit} alpha=${alphaVal} ray=${rayHit} hidden=${document.hidden} raf=${raf}`,
+          }).catch(() => undefined);
+        }
         setIgnore(!hit);
-      } catch {
-        // 浏览器预览等非 Tauri 环境忽略
+      } catch (e) {
+        // 浏览器预览等非 Tauri 环境忽略；Tauri 下写一条日志便于排查
+        void invoke('log_pet', { msg: 'pollHit error: ' + String(e) }).catch(() => undefined);
       } finally {
         polling = false;
       }
     };
     const hitTimer = window.setInterval(pollHit, 90);
 
+    // 主进程在宠物隐藏/唤出时广播可见性：重新启动渲染循环并重置穿透状态
+    let unlistenVis: (() => void) | undefined;
+    let visCancelled = false;
+    listen<boolean>('pet-visibility', (ev) => {
+      const vis = !!ev.payload;
+      void invoke('log_pet', {
+        msg: `visibility event visible=${vis} pageHidden=${document.hidden} raf=${raf}`,
+      }).catch(() => undefined);
+      if (vis) {
+        ignoreState = null;
+        scene.updateMatrixWorld(true);
+        startLoop();
+        void pollHit();
+      } else {
+        stopLoop();
+      }
+    })
+      .then((fn) => {
+        if (visCancelled) fn();
+        else unlistenVis = fn;
+      })
+      .catch(() => undefined);
+
     return () => {
       disposed = true;
+      visCancelled = true;
+      unlistenVis?.();
       stopLoop();
       window.clearInterval(hitTimer);
       if (ignoreState === false) void invoke('set_pet_click_through', { ignore: true }).catch(() => undefined);
@@ -557,20 +638,37 @@ export default function Pet() {
 
   // ---------- 拖动 / 点击 ----------
   const onPointerDown = async (e: React.PointerEvent<HTMLDivElement>) => {
+    void invoke('log_pet', { msg: `pointerdown button=${e.button} id=${e.pointerId}` }).catch(
+      () => undefined,
+    );
     if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    pointerDownRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    // 先同步建立拖拽状态，避免快速点击时 pointerup 早于异步取窗口位置导致点击丢失
+    const d: DragState = {
+      startX: e.screenX,
+      startY: e.screenY,
+      winX: 0,
+      winY: 0,
+      moved: false,
+      ready: false,
+    };
+    dragRef.current = d;
     try {
       const appWin = getCurrentWindow();
       const [pos, scale] = await Promise.all([appWin.outerPosition(), appWin.scaleFactor()]);
-      dragRef.current = {
-        startX: e.screenX,
-        startY: e.screenY,
-        winX: pos.x / scale,
-        winY: pos.y / scale,
-        moved: false,
-      };
-    } catch {
-      // 非 Tauri 环境（直接用浏览器预览）时忽略拖动
+      d.winX = pos.x / scale;
+      d.winY = pos.y / scale;
+      d.ready = true;
+      void invoke('log_pet', {
+        msg: `drag ready win=${d.winX.toFixed(0)},${d.winY.toFixed(0)} scale=${scale}`,
+      }).catch(() => undefined);
+    } catch (err) {
+      void invoke('log_pet', { msg: `drag init failed: ${String(err)}` }).catch(() => undefined);
     }
   };
 
@@ -580,8 +678,10 @@ export default function Pet() {
     const dx = e.screenX - d.startX;
     const dy = e.screenY - d.startY;
     if (!d.moved && Math.hypot(dx, dy) < 4) return;
+    if (!d.ready) return;
     if (!d.moved) {
       d.moved = true;
+      void invoke('log_pet', { msg: 'drag start' }).catch(() => undefined);
       controlsRef.current?.play('walk');
     }
     controlsRef.current?.setLean(Math.max(-1, Math.min(1, dx / 120)));
@@ -590,9 +690,18 @@ export default function Pet() {
       .catch(() => undefined);
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointerDownRef.current = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     const d = dragRef.current;
     dragRef.current = null;
+    void invoke('log_pet', {
+      msg: `pointerup hasDrag=${!!d} moved=${d?.moved ?? false} ready=${d?.ready ?? false}`,
+    }).catch(() => undefined);
     if (!d) return;
     if (d.moved) {
       controlsRef.current?.play('idle');
@@ -911,6 +1020,7 @@ export default function Pet() {
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={() => {
+          pointerDownRef.current = false;
           dragRef.current = null;
           controlsRef.current?.play('idle');
           controlsRef.current?.setLean(0);

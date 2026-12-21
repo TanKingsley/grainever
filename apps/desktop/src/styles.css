@@ -1251,8 +1251,17 @@ textarea {
 }
 
 /* ============ 宠物窗口 ============ */
+html[data-window='pet'],
+html[data-window='pet'] body,
+html[data-window='pet'] #root,
 body[data-window='pet'] {
-  background: transparent;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+html[data-window='pet'] {
+  color-scheme: normal !important;
+}
+body[data-window='pet'] {
   overflow: hidden;
   user-select: none;
 }

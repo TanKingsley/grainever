@@ -1,7 +1,9 @@
 use axum::extract::State;
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use base64::Engine as _;
 use chrono::{Duration, Utc};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -16,11 +18,81 @@ pub fn public_router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/auth/request-otp", post(request_otp))
         .route("/api/v1/auth/verify", post(verify_otp))
+        .route("/api/v1/auth/password", post(login_password))
 }
 
 /// 需要登录态的路由
 pub fn me_router() -> Router<AppState> {
-    Router::new().route("/api/v1/me", get(me))
+    Router::new()
+        .route("/api/v1/me", get(me).put(update_profile))
+        .route("/api/v1/me/password", put(change_password))
+}
+
+// ---------- 密码哈希（PBKDF2-HMAC-SHA256，格式 pbkdf2_sha256$iterations$salt$hash） ----------
+type HmacSha256 = Hmac<Sha256>;
+const PBKDF2_ITERS: u32 = 60_000;
+
+fn b64(data: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
+fn unb64(s: &str) -> Option<Vec<u8>> {
+    base64::engine::general_purpose::STANDARD.decode(s).ok()
+}
+
+fn pbkdf2_sha256(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(password.as_bytes()).expect("hmac accepts any key length");
+    mac.update(salt);
+    mac.update(&1u32.to_be_bytes());
+    let mut u: [u8; 32] = mac.finalize().into_bytes().into();
+    let mut out = u;
+    for _ in 1..iterations {
+        let mut mac = HmacSha256::new_from_slice(password.as_bytes()).expect("hmac accepts any key length");
+        mac.update(&u);
+        u = mac.finalize().into_bytes().into();
+        for (o, x) in out.iter_mut().zip(u.iter()) {
+            *o ^= *x;
+        }
+    }
+    out
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn hash_password(password: &str) -> String {
+    let salt = Uuid::new_v4();
+    let salt = &salt.as_bytes()[..16];
+    let hash = pbkdf2_sha256(password, salt, PBKDF2_ITERS);
+    format!(
+        "pbkdf2_sha256${}${}${}",
+        PBKDF2_ITERS,
+        b64(salt),
+        b64(&hash)
+    )
+}
+
+pub fn verify_password(password: &str, stored: &str) -> bool {
+    let parts: Vec<&str> = stored.split('$').collect();
+    if parts.len() != 4 || parts[0] != "pbkdf2_sha256" {
+        return false;
+    }
+    let Ok(iters) = parts[1].parse::<u32>() else { return false };
+    if iters == 0 || iters > 2_000_000 {
+        return false;
+    }
+    let Some(salt) = unb64(parts[2]) else { return false };
+    let Some(expected) = unb64(parts[3]) else { return false };
+    let actual = pbkdf2_sha256(password, &salt, iters);
+    ct_eq(&actual, &expected)
 }
 
 fn normalize_target(target: &str) -> String {
@@ -176,15 +248,32 @@ async fn verify_otp(
         row.get("id")
     };
 
+    finish_login(
+        &state,
+        user_id,
+        req.device_name,
+        req.platform,
+        req.device_id,
+    )
+    .await
+}
+
+async fn finish_login(
+    state: &AppState,
+    user_id: Uuid,
+    device_name: Option<String>,
+    platform: Option<String>,
+    device_id: Option<Uuid>,
+) -> AppResult<Json<VerifyResp>> {
     // 登记 / 更新设备
-    let platform = req.platform.unwrap_or_else(|| "macos".into());
+    let platform = platform.unwrap_or_else(|| "macos".into());
     let platform = if ["macos", "windows", "ios", "android", "web"].contains(&platform.as_str()) {
         platform
     } else {
         "macos".into()
     };
-    let device_name = req.device_name.unwrap_or_else(|| "拾穗桌面端".into());
-    let device_id: Uuid = if let Some(did) = req.device_id {
+    let device_name = device_name.unwrap_or_else(|| "拾穗桌面端".into());
+    let device_id: Uuid = if let Some(did) = device_id {
         sqlx::query(
             "UPDATE devices SET last_seen_at = now(), name = $1, platform = $2
              WHERE id = $3 AND user_id = $4 RETURNING id",
@@ -196,7 +285,7 @@ async fn verify_otp(
         .fetch_optional(&state.pool)
         .await?
         .map(|r| r.get("id"))
-        .unwrap_or_else(Uuid::nil)
+        .unwrap_or(Uuid::nil())
     } else {
         Uuid::nil()
     };
@@ -223,15 +312,65 @@ async fn verify_otp(
     }))
 }
 
-async fn me(
+#[derive(Deserialize)]
+struct PasswordLoginReq {
+    target: String,
+    password: String,
+    #[serde(default)]
+    device_name: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    device_id: Option<Uuid>,
+}
+
+async fn login_password(
     State(state): State<AppState>,
-    CurrentUser(user_id): CurrentUser,
-) -> AppResult<Json<serde_json::Value>> {
-    let user = sqlx::query("SELECT id, email, phone, display_name, created_at FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    Json(req): Json<PasswordLoginReq>,
+) -> AppResult<Json<VerifyResp>> {
+    let target = normalize_target(&req.target);
+    if target.is_empty() || req.password.is_empty() {
+        return Err(AppError::BadRequest("请输入账号和密码".into()));
+    }
+    let row = sqlx::query(
+        "SELECT id, password_hash FROM users WHERE email = $1 OR phone = $1 LIMIT 1",
+    )
+    .bind(&target)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::BadRequest("账号或密码不正确".into()))?;
+    let user_id: Uuid = row.get("id");
+    let stored: Option<String> = row.get("password_hash");
+    let Some(stored) = stored else {
+        return Err(AppError::BadRequest(
+            "该账号尚未设置密码，请先使用验证码登录并在账户中设置密码".into(),
+        ));
+    };
+    let password = req.password.clone();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+        .await
+        .unwrap_or(false);
+    if !ok {
+        return Err(AppError::BadRequest("账号或密码不正确".into()));
+    }
+    finish_login(
+        &state,
+        user_id,
+        req.device_name,
+        req.platform,
+        req.device_id,
+    )
+    .await
+}
+
+async fn build_me(state: &AppState, user_id: Uuid) -> AppResult<Json<serde_json::Value>> {
+    let user = sqlx::query(
+        "SELECT id, email, phone, display_name, avatar_url, password_hash, created_at FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
     let devices = sqlx::query(
         "SELECT id, name, platform, last_seen_at FROM devices WHERE user_id = $1 ORDER BY last_seen_at DESC",
     )
@@ -245,7 +384,9 @@ async fn me(
             "email": user.get::<Option<String>, _>("email"),
             "phone": user.get::<Option<String>, _>("phone"),
             "display_name": user.get::<Option<String>, _>("display_name"),
+            "avatar_url": user.get::<Option<String>, _>("avatar_url"),
         },
+        "has_password": user.get::<Option<String>, _>("password_hash").is_some(),
         "devices": devices.into_iter().map(|d| serde_json::json!({
             "id": d.get::<Uuid, _>("id"),
             "name": d.get::<String, _>("name"),
@@ -254,4 +395,124 @@ async fn me(
         })).collect::<Vec<_>>(),
         "auth_required": state.config.auth_required,
     })))
+}
+
+async fn me(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    build_me(&state, user_id).await
+}
+
+#[derive(Deserialize)]
+struct UpdateProfileReq {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    avatar_url: Option<String>,
+}
+
+async fn update_profile(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<UpdateProfileReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    if let Some(name) = req.display_name {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::BadRequest("昵称不能为空".into()));
+        }
+        if name.chars().count() > 32 {
+            return Err(AppError::BadRequest("昵称不能超过 32 个字符".into()));
+        }
+        sqlx::query("UPDATE users SET display_name = $1 WHERE id = $2")
+            .bind(name)
+            .bind(user_id)
+            .execute(&state.pool)
+            .await?;
+    }
+    if let Some(avatar) = req.avatar_url {
+        let avatar = avatar.trim();
+        if avatar.chars().count() > 800 {
+            return Err(AppError::BadRequest("头像地址过长".into()));
+        }
+        if !avatar.is_empty() {
+            let own_prefix = format!("/api/v1/files/{user_id}/uploads/");
+            if !avatar.starts_with(&own_prefix)
+                && !avatar.starts_with("https://")
+                && !avatar.starts_with("http://")
+            {
+                return Err(AppError::BadRequest("头像地址无效".into()));
+            }
+        }
+        sqlx::query("UPDATE users SET avatar_url = NULLIF($1, '') WHERE id = $2")
+            .bind(avatar)
+            .bind(user_id)
+            .execute(&state.pool)
+            .await?;
+    }
+    build_me(&state, user_id).await
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordReq {
+    #[serde(default)]
+    current_password: Option<String>,
+    new_password: String,
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<ChangePasswordReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let new_pw = req.new_password;
+    let len = new_pw.chars().count();
+    if len < 6 {
+        return Err(AppError::BadRequest("新密码至少 6 位".into()));
+    }
+    if len > 128 {
+        return Err(AppError::BadRequest("新密码不能超过 128 位".into()));
+    }
+    let row = sqlx::query("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let existing: Option<String> = row.get("password_hash");
+    if let Some(stored) = existing {
+        let current = req.current_password.unwrap_or_default();
+        if current.is_empty() {
+            return Err(AppError::BadRequest("请输入当前密码".into()));
+        }
+        let ok = tokio::task::spawn_blocking(move || verify_password(&current, &stored))
+            .await
+            .unwrap_or(false);
+        if !ok {
+            return Err(AppError::BadRequest("当前密码不正确".into()));
+        }
+    }
+    let hash = tokio::task::spawn_blocking(move || hash_password(&new_pw))
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(&hash)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_hash_roundtrip() {
+        let hash = hash_password("secret123");
+        assert!(hash.starts_with("pbkdf2_sha256$"));
+        assert!(verify_password("secret123", &hash));
+        assert!(!verify_password("wrong-pass", &hash));
+        assert!(!verify_password("secret123", "not-a-hash"));
+    }
 }

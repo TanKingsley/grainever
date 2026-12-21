@@ -4,6 +4,268 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
+/// 动态创建 NSPanel 子类 GrainEverPetPanel：覆盖 canBecomeKeyWindow 返回 true，
+/// 这样 nonactivating panel 被点击时也能成为 key window，输入框才能接收键盘输入。
+#[cfg(target_os = "macos")]
+fn pet_panel_class() -> Option<&'static objc2::runtime::AnyClass> {
+    use std::sync::OnceLock;
+    static CACHE: OnceLock<usize> = OnceLock::new();
+    let ptr = *CACHE.get_or_init(|| unsafe {
+        let name = c"GrainEverPetPanel";
+        if let Some(existing) = objc2::runtime::AnyClass::get(name) {
+            return existing as *const objc2::runtime::AnyClass as usize;
+        }
+        let Some(superclass) = objc2::runtime::AnyClass::get(c"NSPanel") else {
+            return 0;
+        };
+        let cls = objc2::ffi::objc_allocateClassPair(
+            superclass as *const objc2::runtime::AnyClass,
+            name.as_ptr(),
+            0,
+        );
+        if cls.is_null() {
+            return 0;
+        }
+        extern "C" fn can_become_key(
+            _this: *mut objc2::runtime::AnyObject,
+            _cmd: objc2::runtime::Sel,
+        ) -> bool {
+            true
+        }
+        extern "C" fn can_become_main(
+            _this: *mut objc2::runtime::AnyObject,
+            _cmd: objc2::runtime::Sel,
+        ) -> bool {
+            false
+        }
+        let Some(key_sel) = objc2::ffi::sel_registerName(c"canBecomeKeyWindow".as_ptr()) else {
+            return 0;
+        };
+        let Some(main_sel) = objc2::ffi::sel_registerName(c"canBecomeMainWindow".as_ptr()) else {
+            return 0;
+        };
+        let key_imp: objc2::runtime::Imp = std::mem::transmute(can_become_key as *const ());
+        let main_imp: objc2::runtime::Imp = std::mem::transmute(can_become_main as *const ());
+        objc2::ffi::class_addMethod(cls, key_sel, key_imp, c"B@:".as_ptr());
+        objc2::ffi::class_addMethod(cls, main_sel, main_imp, c"B@:".as_ptr());
+        objc2::ffi::objc_registerClassPair(cls);
+        cls as usize
+    });
+    if ptr == 0 {
+        None
+    } else {
+        unsafe { (ptr as *const objc2::runtime::AnyClass).as_ref() }
+    }
+}
+
+/// 判断 cls 是否是 target 或其子类（包括 AppKit 自动生成的 NSKVONotifying_ 子类）
+#[cfg(target_os = "macos")]
+unsafe fn class_is_kind_of(
+    mut cls: *const objc2::runtime::AnyClass,
+    target: *const objc2::runtime::AnyClass,
+) -> bool {
+    while !cls.is_null() {
+        if cls == target {
+            return true;
+        }
+        cls = objc2::ffi::class_getSuperclass(cls);
+    }
+    false
+}
+
+/// macOS：把 Tauri 创建的普通 NSWindow 转成宠物专用 NSPanel 子类（可成为 key + nonactivatingPanel），
+/// 这样它才能跨到其他应用（如 VSCode 全屏 Space）上方显示，并且输入框可编辑。
+#[cfg(target_os = "macos")]
+unsafe fn apply_pet_panel_props(ptr: usize, raise: bool, init_only: bool) -> (bool, usize, isize) {
+    let ns_win = ptr as *mut objc2::runtime::AnyObject;
+    if ns_win.is_null() {
+        return (false, 0, 0);
+    }
+    let mut is_panel = false;
+    if let Some(panel_cls) = pet_panel_class() {
+        let cur_cls = objc2::ffi::object_getClass(ns_win);
+        // 已经是 GrainEverPetPanel 或 AppKit 的 NSKVONotifying_ 子类时绝对不要再替换类，
+        // 否则会破坏 KVO / WebView 对窗口可见性的跟踪。
+        if !class_is_kind_of(cur_cls, panel_cls as *const _) {
+            let old_name = if cur_cls.is_null() {
+                "?".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(objc2::ffi::object_getClassName(ns_win))
+                    .to_string_lossy()
+                    .to_string()
+            };
+            objc2::ffi::object_setClass(ns_win, panel_cls as *const _);
+            eprintln!("[grainever] pet window class swapped: {old_name} -> GrainEverPetPanel");
+        }
+        is_panel = class_is_kind_of(objc2::ffi::object_getClass(ns_win), panel_cls as *const _);
+    }
+    if !init_only {
+        // 再次唤出时只恢复置顶/层级/显示，不再重复改 class 或 styleMask
+        let _: () = objc2::msg_send![ns_win, setHidesOnDeactivate: false];
+        let behavior: usize = 1 | 16 | 256;
+        let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
+        let _: () = objc2::msg_send![ns_win, setLevel: 25isize];
+        if raise {
+            let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
+        }
+        let b: usize = objc2::msg_send![ns_win, collectionBehavior];
+        let l: isize = objc2::msg_send![ns_win, level];
+        return (is_panel, b, l);
+    }
+    // NSWindowStyleMaskNonactivatingPanel = 1 << 7 = 128
+    let mask: usize = objc2::msg_send![ns_win, styleMask];
+    let new_mask = mask | 128;
+    let _: () = objc2::msg_send![ns_win, setStyleMask: new_mask];
+    let _: () = objc2::msg_send![ns_win, setFloatingPanel: true];
+    let _: () = objc2::msg_send![ns_win, setBecomesKeyOnlyIfNeeded: false];
+    let _: () = objc2::msg_send![ns_win, setWorksWhenModal: true];
+    let can_key: bool = objc2::msg_send![ns_win, canBecomeKeyWindow];
+    if can_key {
+        // 仅用于确认覆盖方法已生效
+    }
+    // CanJoinAllSpaces (1) | Stationary (16) | FullScreenAuxiliary (256)
+    let behavior: usize = 1 | 16 | 256;
+    let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
+    let _: () = objc2::msg_send![ns_win, setHidesOnDeactivate: false];
+    // NSStatusWindowLevel = 25：高于普通窗口与全屏应用
+    let _: () = objc2::msg_send![ns_win, setLevel: 25isize];
+    if raise {
+        let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
+    }
+    let b: usize = objc2::msg_send![ns_win, collectionBehavior];
+    let l: isize = objc2::msg_send![ns_win, level];
+    if !can_key {
+        eprintln!("[grainever] WARN pet panel canBecomeKeyWindow is still false");
+    }
+    (is_panel, b, l)
+}
+
+/// macOS：在主线程上配置宠物 NSPanel（跨桌面 / 全屏应用置顶）
+#[cfg(target_os = "macos")]
+fn configure_pet_floating(win: &tauri::WebviewWindow, raise: bool) {
+    if let Ok(ptr) = win.ns_window() {
+        if ptr.is_null() {
+            return;
+        }
+        let addr = ptr as usize;
+        let handle = win.app_handle().clone();
+        let _ = handle.run_on_main_thread(move || unsafe {
+            let (is_panel, b, l) = apply_pet_panel_props(addr, raise, false);
+            eprintln!(
+                "[grainever] pet window raise panel={is_panel} behavior={b} level={l} raise={raise}"
+            );
+        });
+    }
+}
+
+/// 在 setup（主线程）里立即把宠物窗口转成 NSPanel
+#[cfg(target_os = "macos")]
+fn init_pet_panel(win: &tauri::WebviewWindow) {
+    if let Ok(ptr) = win.ns_window() {
+        if !ptr.is_null() {
+            let (is_panel, b, l) = unsafe { apply_pet_panel_props(ptr as usize, false, true) };
+            eprintln!(
+                "[grainever] pet panel init panel={is_panel} behavior={b} level={l}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod pet_native {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct CGPoint {
+        pub x: f64,
+        pub y: f64,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    /// 全局鼠标位置（主屏左上角为原点，单位 point），与 CGDisplayBounds / CGWindow 坐标一致
+    pub fn cursor_cg_points() -> Option<CGPoint> {
+        unsafe {
+            let ev = CGEventCreate(std::ptr::null());
+            if ev.is_null() {
+                return None;
+            }
+            let p = CGEventGetLocation(ev);
+            CFRelease(ev as *const c_void);
+            Some(p)
+        }
+    }
+}
+
+/// 获取全局鼠标位置（主屏左上角原点，单位 point，与 CGDisplayBounds 一致）
+fn cursor_global_points(_app: &AppHandle) -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        let p = pet_native::cursor_cg_points()?;
+        Some((p.x, p.y))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let p = _app.cursor_position().ok()?;
+        Some((p.x, p.y))
+    }
+}
+
+/// 返回鼠标相对宠物窗口左上角的本地坐标（多屏 / 不同缩放比例下都准确）
+#[tauri::command]
+fn pet_cursor_local(app: AppHandle) -> Option<serde_json::Value> {
+    let pet = app.get_webview_window("pet")?;
+    let (cx, cy) = cursor_global_points(&app)?;
+    let pos = pet.outer_position().ok()?;
+    let scale = pet.scale_factor().ok()?.max(0.1);
+    let wx = pos.x as f64 / scale;
+    let wy = pos.y as f64 / scale;
+    Some(serde_json::json!({ "x": cx - wx, "y": cy - wy }))
+}
+
+/// 如果宠物窗口不在鼠标所在的显示器上（比如被拖到副屏/侧屏），唤出时把它移到当前显示器右下角附近
+/// 返回 true 表示宠物原本不在当前鼠标所在的显示器上（已移动过来）
+fn place_pet_on_cursor_monitor(app: &AppHandle, pet: &tauri::WebviewWindow) -> bool {
+    let Some((cx, cy)) = cursor_global_points(app) else { return false };
+    let Ok(Some(mon)) = app.monitor_from_point(cx, cy) else { return false };
+    let mpos = mon.position();
+    let msize = mon.size();
+    let scale = mon.scale_factor();
+    let pet_pos = pet.outer_position().ok();
+    let pet_size = pet.outer_size().ok();
+    eprintln!(
+        "[grainever] pet-place cursor=({:.0},{:.0}) mon=({},{}) {}x{} scale={} pet_pos={:?} pet_size={:?}",
+        cx, cy, mpos.x, mpos.y, msize.width, msize.height, scale, pet_pos, pet_size
+    );
+    // 窗口逻辑尺寸固定为 240x300；用目标显示器缩放换算成物理像素
+    let (pw, ph) = ((240.0 * scale) as i32, (300.0 * scale) as i32);
+    let (mw, mh) = (msize.width as i32, msize.height as i32);
+    let (px, py) = pet_pos.map(|p| (p.x, p.y)).unwrap_or((i32::MIN, i32::MIN));
+    let inside = px + pw > mpos.x
+        && px < mpos.x + mw
+        && py + ph > mpos.y
+        && py < mpos.y + mh;
+    if !inside {
+        let margin = (40.0 * scale) as i32;
+        let x = mpos.x + mw - pw - margin;
+        let y = mpos.y + mh - ph - margin;
+        eprintln!("[grainever] move pet to cursor monitor at physical {x},{y}");
+        let _ = pet.set_position(tauri::PhysicalPosition::new(x, y));
+        return true;
+    }
+    false
+}
+
 /// 切换桌面宠物窗口的显隐
 #[tauri::command]
 fn toggle_pet(app: AppHandle) {
@@ -12,7 +274,23 @@ fn toggle_pet(app: AppHandle) {
         return;
     };
     let visible = pet.is_visible().unwrap_or(false);
-    let res = if visible { pet.hide() } else { pet.show() };
+    // 如果宠物在别的显示器上，按快捷键时先把它召回到当前显示器，而不是直接隐藏
+    let moved = place_pet_on_cursor_monitor(&app, &pet);
+    eprintln!("[grainever] toggle_pet visible={visible} moved={moved}");
+    let res = if visible && !moved {
+        let r = pet.hide();
+        let _ = app.emit("pet-visibility", false);
+        r
+    } else {
+        let _ = pet.set_visible_on_all_workspaces(true);
+        // 唤出时先恢复可交互，随后由前端射线检测决定透明区域是否穿透
+        let _ = pet.set_ignore_cursor_events(false);
+        let shown = pet.show();
+        let _ = app.emit("pet-visibility", true);
+        #[cfg(target_os = "macos")]
+        configure_pet_floating(&pet, true);
+        shown
+    };
     if let Err(e) = res {
         eprintln!("[grainever] toggle_pet failed: {e}");
     }
@@ -22,10 +300,17 @@ fn toggle_pet(app: AppHandle) {
 #[tauri::command]
 fn set_pet_click_through(app: AppHandle, ignore: bool) {
     if let Some(pet) = app.get_webview_window("pet") {
-        if let Err(e) = pet.set_ignore_cursor_events(ignore) {
-            eprintln!("[grainever] set_ignore_cursor_events failed: {e}");
+        match pet.set_ignore_cursor_events(ignore) {
+            Ok(()) => eprintln!("[grainever] click_through ignore={ignore}"),
+            Err(e) => eprintln!("[grainever] set_ignore_cursor_events failed: {e}"),
         }
     }
+}
+
+/// 前端宠物调试日志（写入 stderr 便于排查）
+#[tauri::command]
+fn log_pet(msg: String) {
+    eprintln!("[grainever] pet-debug: {msg}");
 }
 
 fn show_main(app: &AppHandle) {
@@ -150,6 +435,102 @@ fn default_storage_dir(app: AppHandle) -> Result<String, String> {
     Ok(base.join("拾穗随记").to_string_lossy().to_string())
 }
 
+/// 保存前端生成的数据 URL（PNG data:image/png;base64,...）到用户选择的路径
+#[tauri::command]
+fn save_png_file(path: String, data: String) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let b64 = data
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(data.as_str());
+    let bytes = STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("PNG 数据解码失败：{e}"))?;
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn find_local_chrome() -> Option<String> {
+    if let Ok(p) = std::env::var("CHROME_PATH") {
+        if std::path::Path::new(&p).exists() {
+            return Some(p);
+        }
+    }
+    let candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ];
+    for p in candidates {
+        if std::path::Path::new(p).exists() {
+            return Some(p.to_string());
+        }
+    }
+    None
+}
+
+/// 用本地无头 Chrome/Chromium 把完整刊物 HTML 打印成 PDF（A4，保留纸面配色）
+#[tauri::command]
+fn export_report_pdf(path: String, html: String) -> Result<String, String> {
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_dir = std::env::temp_dir().join(format!("grainever-pdf-{stamp}"));
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let html_path = tmp_dir.join("report.html");
+    std::fs::write(&html_path, html).map_err(|e| e.to_string())?;
+
+    let out_path = std::path::PathBuf::from(&path);
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let _ = std::fs::remove_file(&out_path);
+
+    let chrome = find_local_chrome().unwrap_or_else(|| "google-chrome".to_string());
+    let profile_dir = tmp_dir.join("profile");
+    let pdf_arg = format!("--print-to-pdf={}", out_path.display());
+    let file_url = format!(
+        "file://{}",
+        html_path.to_string_lossy().replace(' ', "%20")
+    );
+    let output = Command::new(&chrome)
+        .args([
+            "--headless=new",
+            "--disable-gpu",
+            "--no-pdf-header-footer",
+            "--print-to-pdf-no-header",
+            "--run-all-compositor-stages-before-draw",
+            "--virtual-time-budget=1500",
+        ])
+        .arg(format!("--user-data-dir={}", profile_dir.display()))
+        .arg(&pdf_arg)
+        .arg(&file_url)
+        .output();
+
+    let res = match output {
+        Ok(o) if o.status.success() && out_path.exists() => Ok(path.clone()),
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let tail: String = stderr.chars().rev().take(600).collect::<String>().chars().rev().collect();
+            Err(format!("PDF 导出失败（{}）：{}", o.status, tail.trim()))
+        }
+        Err(e) => Err(format!(
+            "无法启动本地 Chrome/Chromium 导出 PDF（{}）：{}；可通过环境变量 CHROME_PATH 指定浏览器路径",
+            chrome, e
+        )),
+    };
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    res
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -173,12 +554,22 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
+                        eprintln!("[grainever] global shortcut Alt+Space pressed");
                         toggle_pet(app.clone());
                     }
                 })
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![toggle_pet, set_pet_click_through, write_note_markdown, default_storage_dir])
+        .invoke_handler(tauri::generate_handler![
+            toggle_pet,
+            set_pet_click_through,
+            write_note_markdown,
+            default_storage_dir,
+            save_png_file,
+            export_report_pdf,
+            log_pet,
+            pet_cursor_local
+        ])
         .setup(|app| {
             // macOS：保持常规激活策略（显示 Dock 图标）；Accessory 策略会导致主窗口无法正常进入全屏/最大化
 
@@ -204,11 +595,29 @@ pub fn run() {
             .transparent(true)
             .decorations(false)
             .always_on_top(true)
+            .visible_on_all_workspaces(true)
             .skip_taskbar(true)
             .resizable(false)
             .shadow(false)
             .visible(false)
             .build()?;
+            #[cfg(target_os = "macos")]
+            if let Some(pet) = app.get_webview_window("pet") {
+                init_pet_panel(&pet);
+            }
+            // 调试：启动即显示宠物并置顶
+            if let Some(pet) = app.get_webview_window("pet") {
+                place_pet_on_cursor_monitor(app.handle(), &pet);
+            }
+            if std::env::args().any(|a| a == "--show-pet") {
+                if let Some(pet) = app.get_webview_window("pet") {
+                    let _ = pet.set_visible_on_all_workspaces(true);
+                    let _ = pet.set_ignore_cursor_events(false);
+                    let _ = pet.show();
+                    #[cfg(target_os = "macos")]
+                    configure_pet_floating(&pet, true);
+                }
+            }
 
             // 托盘图标与菜单
             let add_i = MenuItem::with_id(app, "add", "记一条碎片", true, None::<&str>)?;

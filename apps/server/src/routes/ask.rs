@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -572,23 +572,70 @@ pub async fn public_report(
     Path(id): Path<Uuid>,
 ) -> AppResult<Html<String>> {
     let row = sqlx::query(
-        "SELECT week_start, week_end, summary, generated_at FROM weekly_reports WHERE id = $1",
+        "SELECT period_type, week_start, week_end, summary, generated_at FROM weekly_reports WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
     let summary: serde_json::Value = row.get("summary");
-    let body = summary["html"].as_str().unwrap_or("").trim().to_string();
+    let body = weekly::sanitize_report_html(summary["html"].as_str().unwrap_or(""));
     if body.is_empty() {
         return Err(AppError::NotFound);
     }
+    let period_type: String = row.get("period_type");
+    let is_daily = period_type == "daily";
     let week_start: NaiveDate = row.get("week_start");
     let week_end: NaiveDate = row.get("week_end");
-    let title = format!("拾穗 · 每周沉淀报告（{} ~ {}）", week_start, week_end);
+    let generated_at: chrono::DateTime<Utc> = row.get("generated_at");
+    let archive_no = if is_daily {
+        format!("NO. {}", week_start.format("%Y-%m-%d"))
+    } else {
+        format!("NO. {}-W{:02}", week_start.format("%Y"), week_start.iso_week().week())
+    };
+    let period_text = if is_daily {
+        week_start.format("%Y-%m-%d").to_string()
+    } else {
+        format!("{} — {}", week_start, week_end)
+    };
+    let report_title = if is_daily { "每日沉淀报告" } else { "每周沉淀报告" };
+    let page_title = format!("拾穗 · {}（{}）", report_title, period_text);
     let page = format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>{}</title></head><body style=\"margin:0;background:#F3F4F0;padding:24px 16px;\"><div style=\"max-width:820px;margin:0 auto;\">{}</div></body></html>",
-        title, body
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>{page_title}</title>
+<style>
+  body{{margin:0;background:#F3EFE6;padding:28px 14px;color:#1F2421;font-family:'Inter','PingFang SC',-apple-system,sans-serif}}
+  .mono-wrap{{max-width:860px;margin:0 auto;background:#FBF8F1;border:1px solid rgba(31,36,33,.14);border-radius:6px;padding:34px clamp(18px,3.2vw,46px) 26px;box-shadow:0 18px 46px -18px rgba(31,36,33,.22);position:relative;overflow:hidden;box-sizing:border-box}}
+  .mono-wrap::before{{content:'';position:absolute;inset:0;background-image:radial-gradient(rgba(31,36,33,.035) 1px,transparent 1px);background-size:18px 18px;pointer-events:none}}
+  .mono-wrap>*{{position:relative}}
+  .mono-kicker{{display:flex;justify-content:space-between;font-family:'JetBrains Mono','SF Mono',monospace;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:#8A918C}}
+  .mono-title-row{{display:flex;align-items:center;gap:16px;margin-top:10px}}
+  .mono-title{{flex:1;margin:0;font-family:'Noto Serif SC','Songti SC',Georgia,serif;font-size:clamp(24px,3.4vw,34px);font-weight:700;letter-spacing:2px}}
+  .mono-seal{{width:46px;height:46px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:2px solid #A8382B;border-radius:6px;color:#A8382B;font-family:'Songti SC',Georgia,serif;font-size:14px;font-weight:700;line-height:1.05;transform:rotate(-4deg);opacity:.88;box-shadow:inset 0 0 0 2px rgba(168,56,43,.14)}}
+  .mono-meta{{display:flex;justify-content:space-between;margin-top:10px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:11px;color:#58605B;letter-spacing:.4px}}
+  .mono-rule{{height:3px;margin-top:12px;border-top:1px solid rgba(31,36,33,.5);border-bottom:1px solid rgba(31,36,33,.22)}}
+  .mono-body{{margin-top:20px;font-size:13.5px}}
+  .mono-body>div{{max-width:100%!important;width:100%!important;margin:0!important;box-sizing:border-box}}
+  .mono-body img{{max-width:100%;height:auto}}
+  .mono-foot{{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:24px;padding-top:11px;border-top:1px solid rgba(31,36,33,.18);font-family:'JetBrains Mono','SF Mono',monospace;font-size:9.5px;letter-spacing:1.2px;color:#8A918C;text-transform:uppercase}}
+</style></head><body>
+<div class="mono-wrap">
+  <header>
+    <div class="mono-kicker"><span>拾穗 · 沉淀报告</span><span>{kind_en}</span></div>
+    <div class="mono-title-row"><h1 class="mono-title">{report_title}</h1><div class="mono-seal"><span>拾</span><span>穗</span></div></div>
+    <div class="mono-meta"><span>{period_text}</span><span>{archive_no}</span></div>
+    <div class="mono-rule"></div>
+  </header>
+  <div class="mono-body">{body}</div>
+  <footer class="mono-foot"><span>GRAINEVER ARCHIVE</span><span>{archive_no}</span><span>{generated} 生成</span></footer>
+</div>
+</body></html>"#,
+        page_title = page_title,
+        kind_en = if is_daily { "DAILY ARCHIVE" } else { "WEEKLY ARCHIVE" },
+        report_title = report_title,
+        period_text = period_text,
+        archive_no = archive_no,
+        body = body,
+        generated = generated_at.format("%Y-%m-%d %H:%M"),
     );
     Ok(Html(page))
 }

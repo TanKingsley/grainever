@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { API_BASE, api, ApiError, connectSync, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { API_BASE, api, ApiError, connectSync, fileUrl, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
@@ -15,8 +15,10 @@ import {
   writeNoteToDir,
 } from '../lib/notesStorage';
 import { Icon, type IconName } from '../components/Icon';
-import { CatChip, dayBucket, fmtDate, fmtTime, FragCard, kindMeta, Logo, StratBar } from '../components/ui';
-import Composer from '../components/Composer';
+import { CatChip, dayBucket, fmtDate, fmtTime, FragCard, FragmentRow, kindMeta, Logo, StratBar } from '../components/ui';
+import CaptureBar from '../components/CaptureBar';
+import CommandPalette, { type PaletteAction } from '../components/CommandPalette';
+import ReportPoster from '../components/ReportPoster';
 import AuthModal from '../components/AuthModal';
 import SettingsView from '../components/SettingsView';
 import FragmentDrawer from '../components/FragmentDrawer';
@@ -26,7 +28,7 @@ type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
   { k: 'timeline', icon: 'list', t: '时间线' },
-  { k: 'todo', icon: 'check', t: '待办看板' },
+  { k: 'todo', icon: 'inbox', t: '待办看板' },
   { k: 'topics', icon: 'tag', t: '主题' },
   { k: 'weekly', icon: 'chart', t: '报告' },
 ];
@@ -141,7 +143,9 @@ export default function MainLibrary() {
 
   const [topicSel, setTopicSel] = useState<string | null>(null);
 
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [showDoneTodos, setShowDoneTodos] = useState(false);
   const [freshId, setFreshId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
@@ -206,12 +210,12 @@ export default function MainLibrary() {
         setFragments(cached);
         setLoading(false);
       }
-      if (getToken()) {
-        api
-          .me()
-          .then(setMe)
-          .catch(() => undefined);
-      }
+      // 开发模式（AUTH_REQUIRED=false）下即使没有 token，/me 也会返回开发账号资料；
+      // 生产环境未登录时返回 401，这里静默忽略即可。
+      api
+        .me()
+        .then(setMe)
+        .catch(() => undefined);
       await reload();
       void flushOutbox();
     })();
@@ -352,26 +356,33 @@ export default function MainLibrary() {
     if (view === 'search') searchRef.current?.focus();
   }, [view]);
 
-  // ⌘K / Ctrl+K：回到时间线并聚焦顶部搜索框
+  const focusCapture = () => {
+    window.dispatchEvent(new Event('grainever:expand-capture'));
+    window.setTimeout(() => {
+      const el = document.querySelector<HTMLTextAreaElement>('#grainever-capture textarea');
+      el?.focus();
+    }, 60);
+  };
+
+  // ⌘K / Ctrl+K：打开命令面板（搜索 / 跳转 / 快捷操作）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setView('timeline');
-        window.setTimeout(() => topSearchRef.current?.focus(), 40);
+        setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // 托盘菜单「记一条碎片」→ 打开主窗口并展开输入框
+  // 托盘菜单「记一条碎片」→ 回到时间线并聚焦底部悬浮输入栏
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     listen('open-composer', () => {
       setView('timeline');
-      setComposerOpen(true);
+      window.setTimeout(focusCapture, 60);
     })
       .then((fn) => {
         if (cancelled) fn();
@@ -641,6 +652,24 @@ export default function MainLibrary() {
     }
   };
 
+  const confirmTodo = async (t: Fragment) => {
+    try {
+      const updated = await api.updateFragment(t.id, {
+        due_label: '待办',
+        base_updated_at: t.updated_at,
+      });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+      showToast('已确认加入今日清单');
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, t);
+        return;
+      }
+      setError(e instanceof Error ? e.message : '确认失败');
+    }
+  };
+
   const removeFrag = async (f: Fragment) => {
     if (f.id.startsWith('local-')) {
       // 尚未同步的本地记录：直接从队列里移除
@@ -724,48 +753,49 @@ export default function MainLibrary() {
   });
 
   const rail = (
-    <div className="dk-rail">
+    <div className="inspector">
       {active.length === 0 ? (
-        <div className="dk-panel dk-guide">
-          <div className="h">
-            <Icon name="spark" size={14} />
-            开始使用
+        <div className="inspector-section">
+          <div className="inspector-h">
+            <span className="zh">开始使用</span>
+            <span className="en">GET STARTED</span>
           </div>
-          <ol>
+          <ol className="inspector-guide">
             <li>点顶部「记一条」或按 Alt+Space 让宠物帮你记</li>
             <li>AI 会自动生成摘要、归属、标签与待办</li>
-            <li>记录多了之后，这里会出现主题筛选与记录热力</li>
+            <li>记录多了之后，这里会出现主题索引与记录热力</li>
           </ol>
         </div>
       ) : (
         <>
           {topics.length > 0 && (
-            <div className="dk-panel">
-              <div className="h">
-                <Icon name="tag" size={14} />
-                主题
+            <div className="inspector-section">
+              <div className="inspector-h">
+                <span className="zh">主题</span>
+                <span className="en">TOPICS</span>
                 <span className="more">点击筛选</span>
               </div>
-              <div className="dk-topics">
-                {topics.slice(0, 8).map(([t, n]) => (
-                  <span
+              <div className="topic-index">
+                {topics.slice(0, 10).map(([t, n]) => (
+                  <button
                     key={t}
-                    className={'dk-topic' + (topicFilter === t ? ' big on' : '')}
+                    className={'topic-index-row' + (topicFilter === t ? ' on' : '')}
                     onClick={() => openTopic(t)}
                   >
-                    #{t}
-                    <span className="x">{n}</span>
-                  </span>
+                    <span className="hash">#</span>
+                    <span className="name">{t}</span>
+                    <span className="count num-mono">{n}</span>
+                  </button>
                 ))}
               </div>
             </div>
           )}
 
           {active.length >= 8 && (
-            <div className="dk-panel">
-              <div className="h">
-                <Icon name="calendar" size={14} />
-                记录热力
+            <div className="inspector-section">
+              <div className="inspector-h">
+                <span className="zh">记录热力</span>
+                <span className="en">ACTIVITY</span>
                 <span className="more">近 14 天</span>
               </div>
               <div className="dk-heatgrid14">
@@ -787,19 +817,19 @@ export default function MainLibrary() {
           )}
 
           {todos.length > 0 && (
-            <div className="dk-panel">
-              <div className="h">
-                <Icon name="clock" size={14} />
-                待办
-                <span className="more" style={{ cursor: 'pointer' }} onClick={() => setView('todo')}>
+            <div className="inspector-section">
+              <div className="inspector-h">
+                <span className="zh">待办</span>
+                <span className="en">TODO</span>
+                <span className="more clickable" onClick={() => setView('todo')}>
                   看板
                   <Icon name="chev" size={11} />
                 </span>
               </div>
-              {todos.slice(0, 3).map((t) => (
-                <div className="dk-duerow" key={t.id}>
+              {todos.slice(0, 4).map((t) => (
+                <div className="insp-todo-row" key={t.id}>
                   <span
-                    className={'wk-check' + (t.done ? ' on' : '')}
+                    className={'insp-check' + (t.done ? ' on' : '')}
                     onClick={() => void toggleTodo(t)}
                   />
                   <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
@@ -812,12 +842,12 @@ export default function MainLibrary() {
           )}
 
           {active.length > 0 && active.length < 8 && (
-            <div className="dk-panel">
-              <div className="h">
-                <Icon name="spark" size={14} />
-                小提示
+            <div className="inspector-section">
+              <div className="inspector-h">
+                <span className="zh">提示</span>
+                <span className="en">HINT</span>
               </div>
-              <div className="dk-muted">
+              <div className="inspector-note">
                 记录达到 8 条后会在这里显示 14 天记录热力。到期待办会自动出现在这里，也可以去「待办看板」查看。
               </div>
             </div>
@@ -840,14 +870,51 @@ export default function MainLibrary() {
         title={me ? '管理账户' : '点击登录'}
         onClick={() => setAuthOpen(true)}
       >
-        {(me?.user.display_name || '拾').slice(0, 1)}
+        {avatarNode()}
       </div>
     </div>
   );
 
+  const paletteActions: PaletteAction[] = [
+    { id: 'capture', icon: 'pen', label: '记一条碎片', hint: '输入框', run: () => { setView('timeline'); window.setTimeout(focusCapture, 60); } },
+    { id: 'timeline', icon: 'list', label: '打开时间线', run: () => setView('timeline') },
+    { id: 'todo', icon: 'check', label: '打开待办看板', run: () => setView('todo') },
+    { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
+    { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
+    { id: 'settings', icon: 'settings', label: '打开设置', run: () => setSettingsOpen(true) },
+    { id: 'pet', icon: 'spark', label: '唤出 / 隐藏桌面宠物', hint: 'Alt+Space', run: () => togglePet() },
+  ];
+
+  const handleCaptureCreate = (f: Fragment) => {
+    localCreatedRef.current.add(f.id);
+    setFragments((fs) => upsertLocal(fs, f));
+    void cachePutFragment(f);
+    setFreshId(f.id);
+    setError('');
+    if (view !== 'timeline') setView('timeline');
+    const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
+    showToast(
+      pending
+        ? '网络不可用，已先存本地，联网后自动同步'
+        : f.status === 'processing'
+          ? '已保存，AI 正在后台理解…'
+          : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
+    );
+    window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
+  };
+
+  const showInspector = (view === 'timeline' || view === 'search') && !inspectorCollapsed;
+
+  const avatarNode = (fallback = '拾') =>
+    me?.user.avatar_url ? (
+      <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" />
+    ) : (
+      (me?.user.display_name || fallback).slice(0, 1)
+    );
+
   return (
-    <div className="dk">
-      <aside className="dk-side">
+    <div className={'app-shell' + (showInspector ? '' : ' app-shell--inspector-collapsed')}>
+      <aside className="dk-side rail-left">
         <div className="dk-brand">
           <Logo size={30} />
           <div>
@@ -893,6 +960,19 @@ export default function MainLibrary() {
         ))}
 
         <span
+          className={'dk-account-link' + (authOpen ? ' on' : '')}
+          onClick={() => setAuthOpen(true)}
+          title="账户与个人资料：头像、昵称、密码"
+        >
+          <span className="dk-account-avatar">{avatarNode()}</span>
+          <span className="dk-account-info">
+            <b>{me?.user.display_name || '登录拾穗'}</b>
+            <em>{me?.user.email || me?.user.phone || '头像 · 昵称 · 密码'}</em>
+          </span>
+          <Icon name="chev" size={11} sw={1.8} />
+        </span>
+
+        <span
           className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
           onClick={() => setSettingsOpen(true)}
         >
@@ -935,19 +1015,20 @@ export default function MainLibrary() {
         </div>
       </aside>
 
-      <main className="dk-main">
+      <main className={'dk-main workspace-main' + (view === 'timeline' ? '' : ' workspace-main--no-dock')}>
         {error && <div className="dk-error">{error}</div>}
 
         {view === 'timeline' && (
           <>
-            <div className="dk-top">
-              <div>
-                <h1>沉淀库</h1>
-                <div className="sub">
-                  <Icon name="refresh" size={12} sw={1.8} />
-                  {active.length} 条碎片 · {loading ? '加载中…' : '已同步'}
-                  <span className={'sync-dot' + (syncOk ? ' on' : '')} title={syncOk ? '实时同步已连接' : '实时同步重连中'} />
-                  {syncOk ? '实时同步' : '离线缓存'}
+            <div className="dk-top workspace-topbar">
+              <div className="topbar-title">
+                <h1>GrainEver</h1>
+                <div className="sub top-status">
+                  <span className="num-mono">{active.length}</span> 条碎片 · {loading ? '加载中…' : '已同步'}
+                  <span
+                    className={'sync-dot' + (syncOk ? ' on' : '')}
+                    title={syncOk ? '实时同步已连接' : '离线缓存'}
+                  />
                 </div>
               </div>
               <div className="dk-searchpill" onClick={() => topSearchRef.current?.focus()}>
@@ -973,63 +1054,29 @@ export default function MainLibrary() {
                 />
                 <span className="kbd-hint">⌘K</span>
               </div>
-              <button className="dk-btn" onClick={() => setComposerOpen((v) => !v)}>
-                <Icon name="pen" size={14} />
-                记一条
-              </button>
-              <button className="dk-icon-btn" title="唤出宠物（Alt+Space）" onClick={togglePet}>
-                <Icon name="spark" size={16} />
-              </button>
-              <div
-                className={'dk-avatar' + (getToken() ? ' on' : '')}
-                title={me ? `${me.user.display_name || me.user.email || '已登录'} · 点击管理账户` : '点击登录'}
-                onClick={() => setAuthOpen(true)}
-              >
-                {(me?.user.display_name || '拾').slice(0, 1)}
-              </div>
-            </div>
-
-            <div className="dk-strata">
-              <div className="lab">
-                <b>沉积构成</b>共 {active.length} 条 · 四色分层即四类归属
-              </div>
-              <StratBar counts={[counts.proj, counts.think, counts.know, counts.todo]} height={10} />
-              <div className="legend">
-                {(Object.keys(CATS) as Category[]).map((k) => (
-                  <span key={k}>
-                    <i className="dot" style={{ background: `var(--cat-${k})` }} />
-                    {CATS[k].label} <span className="c">{counts[k]}</span>
-                  </span>
-                ))}
+              <div className="topbar-actions">
+                <button className="dk-icon-btn" title="唤出宠物（Alt+Space）" onClick={togglePet}>
+                  <Icon name="spark" size={15} sw={1.6} />
+                </button>
+                <button
+                  className={'dk-icon-btn' + (inspectorCollapsed ? '' : ' on')}
+                  title={inspectorCollapsed ? '展开右侧检视栏' : '收起右侧检视栏'}
+                  onClick={() => setInspectorCollapsed((v) => !v)}
+                >
+                  <Icon name="list" size={15} sw={1.6} />
+                </button>
+                <div
+                  className={'dk-avatar' + (getToken() ? ' on' : '')}
+                  title={me ? `${me.user.display_name || me.user.email || '已登录'} · 点击管理账户` : '点击登录'}
+                  onClick={() => setAuthOpen(true)}
+                >
+                  {avatarNode()}
+                </div>
               </div>
             </div>
 
             <div className="dk-cols">
               <div className="dk-left dk-scroll">
-                {composerOpen && (
-                  <Composer
-                    onClose={() => setComposerOpen(false)}
-                    onError={(msg) => setError(msg)}
-                    onCreate={(f) => {
-                      localCreatedRef.current.add(f.id);
-                      setFragments((fs) => upsertLocal(fs, f));
-                      void cachePutFragment(f);
-                      setFreshId(f.id);
-                      setError('');
-                      setComposerOpen(false);
-                      const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
-                      showToast(
-                        pending
-                          ? '网络不可用，已先存本地，联网后自动同步'
-                          : f.status === 'processing'
-                            ? '已保存，AI 正在后台理解…'
-                            : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
-                      );
-                      window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
-                    }}
-                  />
-                )}
-
                 <div className="dk-tl-h" style={{ marginTop: 0 }}>
                   <span className="t">
                     时间线{catFilter ? ' · ' + CATS[catFilter].label : ''}
@@ -1052,6 +1099,9 @@ export default function MainLibrary() {
                       {allOlderOpen ? '折叠更早记录' : '展开全部记录'}
                     </button>
                   )}
+                </div>
+                <div className="tl-filter-row">
+                  <span className="tl-filter-label">类型</span>
                   <div className="seg">
                     {KIND_TABS.map((tab) => (
                       <span
@@ -1077,30 +1127,17 @@ export default function MainLibrary() {
                   return (
                     <div key={g.key} className={'tl-day' + (open ? ' open' : '')}>
                       <button
-                        className="tl-dayhead"
+                        className="tl-dayhead day-header"
                         onClick={() =>
                           setExpandedDays((p) => ({ ...p, [g.key]: !open }))
                         }
                       >
-                        <span className="tl-dateblock">
-                          <b>{dateStr}</b>
-                          <i>周{weekday}</i>
-                        </span>
-                        <span className="tl-daymain">
-                          <span className="tl-daytop">
-                            <span className="tl-daylab">
-                              {g.key === 'today' ? '今天' : g.key === 'yesterday' ? '昨天' : g.label.split(' · ')[0]}
-                            </span>
-                            <span className="tl-count">{g.items.length} 条</span>
-                            <span className="tl-dots">
-                              {(Object.keys(CATS) as Category[])
-                                .filter((k) => dayCatCounts[k] > 0)
-                                .map((k) => (
-                                  <i key={k} style={{ background: `var(--cat-${k})` }} />
-                                ))}
-                            </span>
-                          </span>
-                          <span className="tl-daysum">{daySummary}</span>
+                        <span className="day-date num-mono">{dateStr}</span>
+                        <span className="day-meta">
+                          {g.key === 'today' ? '今天' : g.key === 'yesterday' ? '昨天' : g.label.split(' · ')[0]}
+                          {' · '}周{weekday}
+                          {' · '}
+                          <span className="num-mono">{g.items.length}</span> 条记录
                         </span>
                         <span className={'tl-chev' + (open ? ' open' : '')}>
                           <Icon name="chev" size={14} sw={2} />
@@ -1108,33 +1145,18 @@ export default function MainLibrary() {
                       </button>
                       {open && (
                         <div className="tl-daybody">
-                          {TIMELINE_SLOTS.map((slot) => {
-                            const items = g.items.filter((f) => {
-                              const h = new Date(f.created_at).getHours();
-                              return h >= slot.from && h < slot.to;
-                            });
-                            if (!items.length) return null;
-                            return (
-                              <div key={slot.range} className="tl-slot">
-                                <div className="tl-slot-head">
-                                  <span className="tl-slot-lab">{slot.range}</span>
-                                  <span className="tl-slot-count">{items.length} 条</span>
-                                </div>
-                                <div className="dk-frags">
-                                  {items.map((f) => (
-                                    <FragCard
-                                      key={f.id}
-                                      f={f}
-                                      fresh={f.id === freshId}
-                                      onOpen={() => setDetailId(f.id)}
-                                      onSetCat={(cat) => void changeCat(f, cat)}
-                                      onDelete={() => void removeFrag(f)}
-                                    />
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })}
+                          <div className="frag-rows">
+                            {g.items.map((f) => (
+                              <FragmentRow
+                                key={f.id}
+                                f={f}
+                                fresh={f.id === freshId}
+                                onOpen={() => setDetailId(f.id)}
+                                onSetCat={(cat) => void changeCat(f, cat)}
+                                onDelete={() => void removeFrag(f)}
+                              />
+                            ))}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1164,7 +1186,7 @@ export default function MainLibrary() {
                         setKindFilter('all');
                         setTopicFilter(null);
                         setCatFilter(null);
-                        setComposerOpen(true);
+                        focusCapture();
                       }}
                     >
                       记一条
@@ -1172,14 +1194,13 @@ export default function MainLibrary() {
                   </div>
                 )}
               </div>
-              {rail}
             </div>
           </>
         )}
 
         {view === 'search' && (
           <>
-            <div className="dk-top" style={{ paddingBottom: 18 }}>
+            <div className="dk-top workspace-topbar">
               <div>
                 <h1>智能检索</h1>
                 <div className="sub">用平常说话的方式，问过去的自己</div>
@@ -1188,7 +1209,14 @@ export default function MainLibrary() {
                 <Icon name="back" size={13} />
                 返回时间线
               </button>
-              <div className="dk-avatar">拾</div>
+              <button
+                className={'dk-icon-btn' + (inspectorCollapsed ? '' : ' on')}
+                onClick={() => setInspectorCollapsed((v) => !v)}
+                title={inspectorCollapsed ? '展开右侧检视栏' : '收起右侧检视栏'}
+              >
+                <Icon name="list" size={15} sw={1.6} />
+              </button>
+              <div className="dk-avatar" onClick={() => setAuthOpen(true)} style={{ cursor: 'pointer' }}>{avatarNode()}</div>
             </div>
             <div className="dk-cols">
               <div className="dk-left dk-scroll">
@@ -1300,57 +1328,132 @@ export default function MainLibrary() {
                   </>
                 )}
               </div>
-              {rail}
             </div>
           </>
         )}
 
         {view === 'topics' && (
-          <TopicsView fragments={active} aiEnabled={!!aiStatus?.llm} onOpen={(f) => setDetailId(f.id)} />
+          <TopicsView fragments={active} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
         )}
 
         {view === 'todo' && (
           <>
-            {pageTop('待办看板', 'AI 从碎片里识别时限，勾选即完成，全端同步')}
-            <div className="dk-scroll" style={{ maxWidth: 720, flex: 1 }}>
-              {todos.map((t) => (
-                <div key={t.id} className={'dk-todorow' + (t.done ? ' done' : '')}>
-                  <span className="ck" onClick={() => void toggleTodo(t)}>
-                    {t.done && <Icon name="check" size={12} sw={2.4} />}
-                  </span>
-                  <span className="t">{t.content}</span>
-                  {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
-                  <span className={'due' + (t.done ? ' done' : '')}>
-                    {t.done ? '已完成' : t.due_label || '待确认'}
-                  </span>
-                </div>
-              ))}
-              {!todos.length && (
-                <div className="dk-empty">
-                  <span className="dk-empty-ic">
-                    <Icon name="check" size={22} color="var(--ink-3)" />
-                  </span>
-                  <span className="dk-empty-title">还没有待办</span>
-                  <span className="dk-empty-sub">记一条带时限的事（比如「明天前把方案发出去」），AI 会自动识别成待办</span>
-                  <button
-                    className="dk-empty-btn"
-                    onClick={() => {
-                      setView('timeline');
-                      setComposerOpen(true);
-                    }}
-                  >
-                    去记一条
-                  </button>
-                </div>
-              )}
+            {pageTop('待办看板', 'AI 从碎片里识别时限与动作，确认后进入今日清单')}
+            <div className="dk-scroll" style={{ flex: 1 }}>
+              <div className="todo-wrap">
+                {(() => {
+                  const doneList = todos.filter((t) => t.done);
+                  const openList = todos.filter((t) => !t.done);
+                  const todayList = openList.filter((t) => !!t.due_label);
+                  const aiPending = openList.filter((t) => !t.due_label);
+                  return (
+                    <>
+                      <div className="todo-group">
+                        <div className="todo-group-h">
+                          <span className="zh">今日</span>
+                          <span className="en">TODAY</span>
+                          <span className="n">{todayList.length}</span>
+                        </div>
+                        <div className="todo-panel">
+                          {todayList.map((t) => (
+                            <div key={t.id} className="todo-row">
+                              <span className="ck" onClick={() => void toggleTodo(t)}>
+                                <Icon name="check" size={12} sw={2.4} />
+                              </span>
+                              <span className="t">{t.content}</span>
+                              {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
+                              <span className="due">{t.due_label || '待办'}</span>
+                              <div className="row-btns">
+                                <button className="todo-mini-btn" onClick={() => setDetailId(t.id)}>
+                                  详情
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          {!todayList.length && (
+                            <div className="todo-empty-hint">
+                              今天清单是空的。可以在下面「待确认」里把 AI 发现的任务确认加入。
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="todo-group">
+                        <div className="todo-group-h">
+                          <span className="zh">待确认</span>
+                          <span className="en">AI 发现</span>
+                          <span className="n">{aiPending.length}</span>
+                        </div>
+                        <div className="todo-panel">
+                          {aiPending.map((t) => (
+                            <div key={t.id} className="todo-row">
+                              <span className="ck" style={{ borderStyle: 'dashed', cursor: 'default' }} />
+                              <span className="t">{t.content}</span>
+                              <div className="row-btns">
+                                <button
+                                  className="todo-mini-btn primary"
+                                  title="确认后加入今日清单"
+                                  onClick={() => void confirmTodo(t)}
+                                >
+                                  确认加入
+                                </button>
+                                <button
+                                  className="todo-mini-btn"
+                                  title="这条只是想法，归回随想，不再作为待办"
+                                  onClick={() => void changeCat(t, 'think')}
+                                >
+                                  仅作记录
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                          {!aiPending.length && (
+                            <div className="todo-empty-hint">AI 暂未发现需要确认的新任务。</div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="todo-group">
+                        <div
+                          className={'todo-group-h collapsible' + (showDoneTodos ? ' open' : '')}
+                          onClick={() => setShowDoneTodos((v) => !v)}
+                        >
+                          <span className="zh">已完成</span>
+                          <span className="en">COMPLETED</span>
+                          <span className="n">{doneList.length}</span>
+                          <span className="chev">
+                            <Icon name="chev" size={12} sw={2} />
+                          </span>
+                        </div>
+                        {showDoneTodos && (
+                          <div className="todo-panel">
+                            {doneList.map((t) => (
+                              <div key={t.id} className="todo-row done">
+                                <span className="ck" onClick={() => void toggleTodo(t)}>
+                                  <Icon name="check" size={12} sw={2.4} />
+                                </span>
+                                <span className="t">{t.content}</span>
+                                <span className="due done">已完成</span>
+                              </div>
+                            ))}
+                            {!doneList.length && <div className="todo-empty-hint">还没有已完成的待办。</div>}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
             </div>
           </>
         )}
 
-        {view === 'weekly' && <WeeklyView />}
+        {view === 'weekly' && <WeeklyView me={me} onOpenAuth={() => setAuthOpen(true)} />}
 
 
       </main>
+
+      {showInspector && <aside className="rail-right">{rail}</aside>}
 
       {(() => {
         const detail = detailId ? fragments.find((x) => x.id === detailId) : null;
@@ -1370,6 +1473,23 @@ export default function MainLibrary() {
       })()}
 
       {toast && <div className="dk-toast">{toast}</div>}
+
+      {view === 'timeline' && (
+        <CaptureBar onCreate={handleCaptureCreate} onError={(msg) => setError(msg)} />
+      )}
+
+      {paletteOpen && (
+        <CommandPalette
+          actions={paletteActions}
+          onSearch={(q) => {
+            setPaletteOpen(false);
+            setView('search');
+            setQuery(q);
+            void runSearch(q);
+          }}
+          onClose={() => setPaletteOpen(false)}
+        />
+      )}
 
       {settingsOpen && (
         <SettingsView
@@ -1400,7 +1520,7 @@ export default function MainLibrary() {
   );
 }
 
-function WeeklyView() {
+function WeeklyView({ me, onOpenAuth }: { me: MeResponse | null; onOpenAuth: () => void }) {
   const [reportType, setReportType] = useState<'daily' | 'weekly'>('daily');
   const [reports, setReports] = useState<WeeklyReport[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1461,8 +1581,7 @@ function WeeklyView() {
   };
 
   const selected = reports.find((r) => r.id === selectedId) ?? null;
-  const html = selected?.summary?.html ?? '';
-  const isLlm = selected?.summary?.html_source === 'llm' || selected?.summary?.summary_source === 'llm';
+  const isLlm = selected?.summary?.digest_source === 'llm';
   const isDailyReport = (selected?.period_type ?? reportType) === 'daily';
 
   const pushReport = async () => {
@@ -1531,7 +1650,7 @@ function WeeklyView() {
           <div className="sub">
             {selected
               ? `${periodText} · 生成于 ${fmtDate(selected.generated_at)} ${fmtTime(selected.generated_at)}`
-              : '自动汇总本期碎片 · 模型生成 HTML 报告'}
+              : '自动汇总本期碎片 · 生成刊物式沉淀报告'}
           </div>
         </div>
 
@@ -1557,7 +1676,7 @@ function WeeklyView() {
           <Icon name="refresh" size={13} sw={1.9} />
           {generating ? '生成中…' : reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
         </button>
-        <div className="dk-avatar">拾</div>
+        <div className="dk-avatar" onClick={onOpenAuth} style={{ cursor: 'pointer' }} title={me ? '管理账户' : '点击登录'}>{me?.user.avatar_url ? <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" /> : (me?.user.display_name || '拾').slice(0, 1)}</div>
       </div>
 
       {err && <div className="dk-error">{err}</div>}
@@ -1588,7 +1707,6 @@ function WeeklyView() {
                         className={'rt-item' + (on ? ' on' : '')}
                         onClick={() => setSelectedId(r.id)}
                       >
-                        <span className="rt-dot" />
                         <span className="rt-card">
                           {reportType === 'daily' ? (
                             <span className="rt-row">
@@ -1657,13 +1775,13 @@ function WeeklyView() {
                   {reportType === 'daily' ? '生成昨日日报' : '生成本周报告'}
                 </button>
               </div>
-            ) : html ? (
+            ) : (
               <>
-                <div className="report-doc" dangerouslySetInnerHTML={{ __html: html }} />
+                <ReportPoster report={selected} />
                 <div className="report-foot">
                   <span className={'report-src' + (isLlm ? ' ai' : '')}>
                     <i />
-                    {isLlm ? 'AI 生成报告' : '模板生成报告'}
+                    {isLlm ? 'AI 生成报告' : '规则汇总报告'}
                   </span>
                   <span className="report-share">
                     分享链接：
@@ -1674,13 +1792,6 @@ function WeeklyView() {
                   </span>
                 </div>
               </>
-            ) : (
-              <div className="dk-empty">
-                <span className="dk-empty-title">这份报告是旧格式，还没有 HTML 内容</span>
-                <button className="dk-empty-btn" onClick={() => void regenerate()}>
-                  重新生成
-                </button>
-              </div>
             )}
           </div>
         </div>

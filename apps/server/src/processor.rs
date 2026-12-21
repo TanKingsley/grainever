@@ -83,6 +83,8 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
     match kind.as_str() {
         "voice" => {
             let dur = meta_str(&meta, "dur").unwrap_or_else(|| "0:00".into());
+            let supplement = meta_str(&meta, "supplement").unwrap_or_default();
+            let supplement = supplement.trim().to_string();
             let mut transcribed = false;
             if let (Some(key), Some(storage)) = (meta_str(&meta, "audioKey"), state.storage.as_ref()) {
                 match storage.get(&key).await {
@@ -93,10 +95,23 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
                             let filename = key.rsplit('/').next().unwrap_or("voice.m4a").to_string();
                             match llm.transcribe(bytes, &filename, &mime).await {
                                 Ok(text) if !text.trim().is_empty() => {
-                                    raw_text = text.trim().to_string();
+                                    let transcribed_text = text.trim().to_string();
+                                    raw_text = if supplement.is_empty() {
+                                        transcribed_text.clone()
+                                    } else {
+                                        format!("{supplement}\n{transcribed_text}")
+                                    };
                                     content = raw_text.clone();
                                     transcribed = true;
-                                    set_meta(&mut meta, "src", json!(format!("语音 {dur}")));
+                                    set_meta(
+                                        &mut meta,
+                                        "src",
+                                        json!(if supplement.is_empty() {
+                                            format!("语音 {dur}")
+                                        } else {
+                                            format!("语音 {dur} · 附言")
+                                        }),
+                                    );
                                 }
                                 Ok(_) => {}
                                 Err(e) => tracing::warn!("[异步加工] 语音转写失败 fragment={id}: {e}"),
@@ -108,10 +123,18 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
             }
             if !transcribed {
                 if is_placeholder(&content) {
-                    content = format!("（语音已保存 {dur}，待配置 ASR 转写）");
+                    let placeholder = format!("（语音已保存 {dur}，待配置 ASR 转写）");
+                    content = if supplement.is_empty() {
+                        placeholder.clone()
+                    } else {
+                        format!("{supplement}\n{placeholder}")
+                    };
                     raw_text = content.clone();
                 }
                 set_meta(&mut meta, "src", json!("语音"));
+            }
+            if let Some(obj) = meta.as_object_mut() {
+                obj.remove("supplement");
             }
         }
         "image" => {

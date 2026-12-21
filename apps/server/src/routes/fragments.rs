@@ -176,17 +176,19 @@ async fn update_fragment(
     }
     let updated = sqlx::query_as::<_, Fragment>(
         "UPDATE fragments SET
-            cat   = COALESCE($1, cat),
-            topic = COALESCE($2, topic),
-            tags  = COALESCE($3, tags),
-            done  = COALESCE($4, done)
-         WHERE id = $5 AND user_id = $6 AND deleted_at IS NULL
+            cat       = COALESCE($1, cat),
+            topic     = COALESCE($2, topic),
+            tags      = COALESCE($3, tags),
+            done      = COALESCE($4, done),
+            due_label = COALESCE($5, due_label)
+         WHERE id = $6 AND user_id = $7 AND deleted_at IS NULL
          RETURNING *",
     )
     .bind(body.cat)
     .bind(body.topic)
     .bind(body.tags)
     .bind(body.done)
+    .bind(body.due_label)
     .bind(id)
     .bind(user_id)
     .fetch_optional(&state.pool)

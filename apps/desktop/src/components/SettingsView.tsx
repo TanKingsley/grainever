@@ -565,7 +565,7 @@ export default function SettingsView({
                     <div className="sk-line" style={{ width: '100%', height: 36 }} />
                   </div>
                 ) : (
-                  <div className="sm-split">
+                  <div className="sm-split ai">
                     <div className="sm-list">
                       {CAPS.map((cap) => {
                         const active = !!aiInfo?.active[cap.activeKey];

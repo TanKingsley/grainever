@@ -92,9 +92,16 @@ class MockAI(BaseHTTPRequestHandler):
             if prefix == "/vision/v1":
                 hits["vision"] += 1
                 reply = "图片识别测试要点"
-            elif "报告设计师" in text or "每周沉淀报告" in text:
+            elif "报告编辑" in text or "结构化摘要" in text:
                 hits["chat"] += 1
-                reply = '<div style="padding:20px;color:#26332D"><h1>测试周报报告正文</h1><p>本周报告测试内容</p></div>'
+                reply = json.dumps(
+                    {
+                        "lead": "测试周报导读",
+                        "paragraphs": ["测试周报报告正文", "本周报告测试内容"],
+                        "actions": ["测试行动"],
+                    },
+                    ensure_ascii=False,
+                )
             elif "主题综述" in text:
                 hits["chat"] += 1
                 reply = "主题综述测试结果：围绕测试主题的进展与要点。"
@@ -349,9 +356,10 @@ def main():
     _, wk = req("POST", "/api/v1/weekly/generate", {})
     summary = (wk or {}).get("summary", {})
     check(
-        "weekly report HTML via LLM",
-        summary.get("html_source") == "llm" and "测试周报报告正文" in (summary.get("html") or ""),
-        str(summary.get("html_source")),
+        "weekly report structured digest via LLM",
+        summary.get("digest_source") == "llm"
+        and "测试周报报告正文" in json.dumps(summary.get("digest") or {}, ensure_ascii=False),
+        str(summary.get("digest_source")),
     )
 
     # 5b. 推送周报（用 mock webhook）

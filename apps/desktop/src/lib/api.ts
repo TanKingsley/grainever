@@ -128,7 +128,18 @@ export interface WeeklyReport {
     html_source?: string;
     summary?: string;
     summary_source?: string;
+    issue_no?: string;
+    period?: string;
     total?: number;
+    delta?: number;
+    delta_label?: string;
+    composition?: { proj?: number; think?: number; know?: number; todo?: number };
+    by_category?: { proj?: number; think?: number; know?: number; todo?: number };
+    themes?: Array<{ topic?: string; name?: string; count?: number; cat?: string } | string>;
+    todos?: Array<{ content?: string; done?: boolean; due_label?: string | null }>;
+    forgot?: { content?: string; created_at?: string } | null;
+    digest?: { lead?: string; paragraphs?: string[]; actions?: string[] } | null;
+    digest_source?: string;
     [key: string]: unknown;
   };
   generated_at: string;
@@ -169,7 +180,14 @@ export interface PushResult {
 }
 
 export interface MeResponse {
-  user: { id: string; email: string | null; phone: string | null; display_name: string | null };
+  user: {
+    id: string;
+    email: string | null;
+    phone: string | null;
+    display_name: string | null;
+    avatar_url?: string | null;
+  };
+  has_password?: boolean;
   devices: { id: string; name: string; platform: string; last_seen_at: string }[];
   auth_required: boolean;
 }
@@ -298,10 +316,10 @@ export const api = {
   listTopicSummaries() {
     return request<TopicSummary[]>('/api/v1/topics/summaries');
   },
-  summarizeTopic(topic: string) {
+  summarizeTopic(topic: string, focus?: string) {
     return request<TopicSummary & { fragments: number }>('/api/v1/topics/summarize', {
       method: 'POST',
-      body: JSON.stringify({ topic }),
+      body: JSON.stringify({ topic, focus }),
     });
   },
   listReports(type: 'daily' | 'weekly') {
@@ -343,6 +361,30 @@ export const api = {
   },
   me() {
     return request<MeResponse>('/api/v1/me');
+  },
+  loginPassword(input: {
+    target: string;
+    password: string;
+    device_name?: string;
+    platform?: string;
+    device_id?: string;
+  }) {
+    return request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateProfile(input: { display_name?: string; avatar_url?: string }) {
+    return request<MeResponse>('/api/v1/me', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  changePassword(input: { current_password?: string; new_password: string }) {
+    return request<{ ok: boolean }>('/api/v1/me/password', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
   },
 
   /** 上传文件到对象存储（MinIO），返回对象 key 与访问路径 */

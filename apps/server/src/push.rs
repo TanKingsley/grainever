@@ -16,10 +16,16 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const CHANNELS: [&str; 4] = ["feishu", "dingtalk", "wecom", "email"];
 
-pub async fn load_settings_map(pool: &sqlx::PgPool) -> anyhow::Result<HashMap<String, String>> {
-    let rows = sqlx::query("SELECT key, value FROM settings WHERE key LIKE 'push.%'")
-        .fetch_all(pool)
-        .await?;
+pub async fn load_settings_map(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+) -> anyhow::Result<HashMap<String, String>> {
+    let rows = sqlx::query(
+        "SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'push.%'",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
     let mut map = HashMap::new();
     for r in rows {
         let k: String = r.get("key");
@@ -240,7 +246,7 @@ pub async fn push_report(
         html: summary["html"].as_str().unwrap_or("").to_string(),
         url,
     };
-    let map = load_settings_map(&state.pool).await?;
+    let map = load_settings_map(&state.pool, user_id).await?;
     let targets: Vec<String> = match channels {
         Some(c) if !c.is_empty() => c,
         _ => {
@@ -282,7 +288,7 @@ pub async fn auto_push_if_enabled(
     period_type: &str,
     period_start: chrono::NaiveDate,
 ) -> anyhow::Result<usize> {
-    let map = load_settings_map(&state.pool).await?;
+    let map = load_settings_map(&state.pool, user_id).await?;
     if map.get("push.auto").map(|s| s.as_str()) != Some("true") {
         return Ok(0);
     }

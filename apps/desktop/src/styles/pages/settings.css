@@ -1,0 +1,91 @@
+/* =========================================================
+   设置弹窗：毛玻璃 · AI 顶部状态卡 · 延迟反馈
+   ========================================================= */
+.settings-backdrop {
+  background: rgba(31, 36, 33, 0.22);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.settings-modal {
+  background: var(--bg-surface, rgba(255, 253, 249, 0.9));
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--hairline-strong, var(--line));
+  box-shadow: 0 28px 70px -20px rgba(31, 36, 33, 0.3), 0 1px 0 rgba(255, 255, 255, 0.6) inset;
+}
+.sm-head {
+  border-bottom-color: var(--hairline, var(--line));
+}
+.sm-tabs {
+  background: rgba(238, 233, 222, 0.55);
+  border-right-color: var(--hairline, var(--line));
+}
+
+/* AI 页签：4 张横向模型状态卡 + 下方表单 */
+.sm-split.ai {
+  flex-direction: column;
+  gap: 14px;
+}
+.sm-split.ai .sm-list {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.sm-split.ai .sm-list-item {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px 12px 11px;
+  background: var(--bg-surface-solid, var(--card));
+  border: 1px solid var(--hairline, var(--line));
+  border-radius: 13px;
+  box-shadow: var(--shadow-1);
+  transition: border-color var(--t-fast, 0.15s) ease, box-shadow var(--t-fast, 0.15s) ease,
+    transform var(--t-fast, 0.15s) ease;
+}
+.sm-split.ai .sm-list-item:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-2);
+}
+.sm-split.ai .sm-list-item.on {
+  border-color: var(--pine);
+  box-shadow: 0 0 0 3px rgba(47, 107, 95, 0.12);
+}
+.sm-split.ai .sm-list-item .txt {
+  width: 100%;
+}
+.sm-split.ai .sm-list-item .txt b {
+  font-size: 12.5px;
+}
+.sm-split.ai .sm-list-item .txt i {
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sm-split.ai .sm-dot {
+  position: absolute;
+  right: 12px;
+  top: 13px;
+}
+.sm-split.ai .sm-dot.on {
+  animation: pulse-dot 2.4s ease-in-out infinite;
+}
+.sm-split.ai .sm-detail {
+  width: 100%;
+}
+.sm-split.ai .sm-detail .st-field input {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+/* 测试连接延迟等宽数字 */
+.st-test-ok {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1100px) {
+  .sm-split.ai .sm-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

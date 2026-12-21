@@ -1,0 +1,89 @@
+/* =========================================================
+   v0.2 设计令牌 · 温润纸底 × 精密现代科技感
+   ========================================================= */
+:root {
+  --bg-canvas: #f3efe6;
+  --bg-rail: rgba(236, 231, 220, 0.78);
+  --bg-surface: rgba(255, 253, 249, 0.9);
+  --bg-surface-solid: #fffdf9;
+  --bg-ai-tint: linear-gradient(135deg, rgba(47, 107, 95, 0.07), rgba(181, 118, 58, 0.05));
+
+  --ink-primary: #1f2421;
+  --ink-secondary: #565e59;
+  --ink-muted: #88908a;
+  --hairline: rgba(31, 36, 33, 0.08);
+  --hairline-strong: rgba(31, 36, 33, 0.16);
+
+  --cat-project: #3b5b73;
+  --cat-thought: #b5763a;
+  --cat-knowledge: #2f6b5f;
+  --cat-todo: #9e473a;
+  --seal-vermilion: #a8382b;
+  --seal: #a8382b;
+
+  --font-serif: 'Noto Serif SC', 'Songti SC', 'STSong', Georgia, serif;
+  --font-sans: 'Inter', 'PingFang SC', 'Hiragino Sans GB', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, monospace;
+
+  --glass-blur: blur(20px) saturate(135%);
+  --radius-panel: 16px;
+  --radius-card: 12px;
+  --radius-pill: 999px;
+  --shadow-float: 0 18px 42px -16px rgba(31, 36, 33, 0.16), 0 1px 0 var(--hairline);
+  --shadow-rail: inset -1px 0 0 var(--hairline);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --t-fast: 150ms;
+  --t-mid: 240ms;
+
+  /* 兼容旧变量名（老样式自动跟随） */
+  --paper: var(--bg-canvas);
+  --card: var(--bg-surface-solid);
+  --ink: var(--ink-primary);
+  --ink-2: var(--ink-secondary);
+  --ink-3: var(--ink-muted);
+  --line: var(--hairline);
+  --pine: var(--cat-knowledge);
+  --pine-soft: #e4ede8;
+  --cat-proj: var(--cat-project);
+  --cat-proj-soft: #e6ecf1;
+  --cat-think: var(--cat-thought);
+  --cat-think-soft: #f4e9dc;
+  --cat-know: var(--cat-knowledge);
+  --cat-know-soft: #e2efec;
+  --cat-todo-soft: #f5e6e2;
+  --proj: var(--cat-proj);
+  --proj-soft: var(--cat-proj-soft);
+  --think: var(--cat-think);
+  --think-soft: var(--cat-think-soft);
+  --know: var(--cat-know);
+  --know-soft: var(--cat-know-soft);
+  --todo: var(--cat-todo);
+  --todo-soft: var(--cat-todo-soft);
+  --serif: var(--font-serif);
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
+  --check-border: #c8c1b4;
+  --on-accent: #fffdf9;
+  --shadow-1: 0 1px 2px rgba(31, 36, 33, 0.05), 0 2px 8px rgba(31, 36, 33, 0.04);
+  --shadow-2: 0 10px 28px -12px rgba(31, 36, 33, 0.14);
+  --shadow-lift: 0 24px 60px -24px rgba(31, 36, 33, 0.24);
+}
+
+* {
+  box-sizing: border-box;
+}
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+.num-mono,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

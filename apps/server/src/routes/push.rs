@@ -79,8 +79,13 @@ fn settings_json(state: &AppState, map: &std::collections::HashMap<String, Strin
     })
 }
 
-async fn get_push_settings(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
-    let map = load_settings_map(&state.pool).await.map_err(AppError::Internal)?;
+async fn get_push_settings(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let map = load_settings_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
     Ok(Json(settings_json(&state, &map)))
 }
 
@@ -147,11 +152,12 @@ struct SavePushSettings {
     email: EmailIn,
 }
 
-async fn put_setting(state: &AppState, key: &str, value: &str) -> AppResult<()> {
+async fn put_setting(state: &AppState, user_id: Uuid, key: &str, value: &str) -> AppResult<()> {
     sqlx::query(
-        "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+        "INSERT INTO user_settings (user_id, key, value, updated_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
     )
+    .bind(user_id)
     .bind(key)
     .bind(value)
     .execute(&state.pool)
@@ -161,9 +167,12 @@ async fn put_setting(state: &AppState, key: &str, value: &str) -> AppResult<()> 
 
 async fn save_push_settings(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(body): Json<SavePushSettings>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut map = load_settings_map(&state.pool).await.map_err(AppError::Internal)?;
+    let mut map = load_settings_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
     let mut updates: Vec<(String, String)> = vec![];
     if let Some(auto) = body.auto {
         updates.push(("push.auto".into(), if auto { "true".into() } else { "false".into() }));
@@ -216,7 +225,7 @@ async fn save_push_settings(
     opt(&mut updates, "push.email_to", &body.email.to);
 
     for (k, v) in updates {
-        put_setting(&state, &k, &v).await?;
+        put_setting(&state, user_id, &k, &v).await?;
         map.insert(k, v);
     }
     Ok(Json(settings_json(&state, &map)))
@@ -229,12 +238,15 @@ struct TestPushReq {
 
 async fn test_push(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(req): Json<TestPushReq>,
 ) -> AppResult<Json<serde_json::Value>> {
     if !CHANNELS.contains(&req.channel.as_str()) {
         return Err(AppError::BadRequest("未知推送通道".into()));
     }
-    let map = load_settings_map(&state.pool).await.map_err(AppError::Internal)?;
+    let map = load_settings_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
     let payload = test_payload(&state);
     match send_push(&state, &req.channel, &map, &payload).await {
         Ok(detail) => Ok(Json(serde_json::json!({ "ok": true, "detail": detail }))),

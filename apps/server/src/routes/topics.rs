@@ -41,6 +41,8 @@ async fn list_summaries(
 #[derive(Deserialize)]
 struct SummarizeReq {
     topic: String,
+    #[serde(default)]
+    focus: Option<String>,
 }
 
 /// 为某个主题生成（或刷新）AI 主题综述并缓存
@@ -91,7 +93,7 @@ async fn summarize_topic(
         .join("\n");
 
     let summary = llm
-        .summarize_topic(&topic, &digest)
+        .summarize_topic(&topic, &digest, req.focus.as_deref())
         .await
         .map_err(AppError::Internal)?;
     if summary.trim().is_empty() {

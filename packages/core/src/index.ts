@@ -49,6 +49,7 @@ export interface UpdateFragmentInput {
   topic?: string;
   tags?: string[];
   done?: boolean;
+  due_label?: string | null;
   /** 乐观锁：本次修改基于的 updated_at */
   base_updated_at?: string | null;
 }

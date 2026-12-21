@@ -380,6 +380,98 @@ export function FragCard({
   );
 }
 
+/** 时间线行式碎片（去框留线、悬停渐进披露操作，参考刊物式三列布局） */
+export function FragmentRow({
+  f,
+  fresh,
+  onOpen,
+  onSetCat,
+  onDelete,
+}: {
+  f: Fragment;
+  fresh?: boolean;
+  onOpen?: () => void;
+  onSetCat?: (cat: Category) => void;
+  onDelete?: () => void;
+}) {
+  const [confirmDel, setConfirmDel] = useState(false);
+  const cat = f.cat ?? 'think';
+  const c = CATS[cat];
+  const meta = (f.meta ?? {}) as Record<string, unknown>;
+  const img = typeof meta.img === 'string' ? meta.img : '';
+  const audio = typeof meta.audio === 'string' ? meta.audio : '';
+  const dur = typeof meta.dur === 'string' ? meta.dur : '';
+  const link = meta.link && typeof meta.link === 'object' ? (meta.link as MiniLink) : null;
+  const pending = !!(meta.pending || meta.pendingUpdate);
+  const text = f.summary || f.content || '（无内容）';
+
+  return (
+    <article className={'fragment-row' + (fresh ? ' fresh' : '')} onClick={onOpen}>
+      <div className="fragment-time num-mono">
+        <span className="cat-dot" style={{ background: `var(--cat-${cat})` }} />
+        <span>{fmtTime(f.created_at)}</span>
+      </div>
+
+      <div className="fragment-main">
+        {f.status === 'processing' && !pending && (
+          <span className="processing-chip">
+            <span className="spin" />
+            AI 理解中…
+          </span>
+        )}
+        {pending && <span className="pending-badge">待同步</span>}
+        {f.kind === 'link' && (
+          <div className="row-link">
+            <Icon name="link" size={11} sw={1.8} />
+            {link?.domain || '链接'}
+          </div>
+        )}
+        <div className="fragment-content">
+          {f.kind === 'image' && img && <img className="row-thumb" src={fileUrl(img)} alt="图片碎片" />}
+          {f.kind === 'voice' && audio && (
+            <div className="row-voice" onClick={(e) => e.stopPropagation()}>
+              <MiniAudio src={fileUrl(audio)} />
+              {dur && <span className="voice-dur">{dur}</span>}
+            </div>
+          )}
+          <p className="fragment-body">{text}</p>
+        </div>
+        {f.tags.length > 0 && (
+          <div className="fragment-tags">
+            {f.tags.slice(0, 4).map((t) => (
+              <span key={t}>#{t}</span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {(onSetCat || onDelete) && (
+        <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+          {onSetCat && <CatPicker value={f.cat} onChange={onSetCat} />}
+          {onDelete && (
+            <button
+              className={'row-act-del' + (confirmDel ? ' confirm' : '')}
+              title={confirmDel ? '再次点击确认删除' : '删除这条碎片'}
+              onClick={() => {
+                if (!confirmDel) {
+                  setConfirmDel(true);
+                  window.setTimeout(() => setConfirmDel(false), 3000);
+                } else {
+                  setConfirmDel(false);
+                  onDelete();
+                }
+              }}
+              onMouseLeave={() => setConfirmDel(false)}
+            >
+              {confirmDel ? '确认删除？' : '删除'}
+            </button>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
 /** 关键词高亮（支持多个词） */
 export function highlightText(text: string, query: string): ReactNode {
   const terms = query

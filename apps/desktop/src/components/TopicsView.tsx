@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
-import { api } from '../lib/api';
+import { api, fileUrl } from '../lib/api';
 import { Icon } from './Icon';
-import { fmtDate, StratBar } from './ui';
+import { fmtDate, fmtTime, StratBar } from './ui';
 
 /**
  * 主题页：按主题聚合碎片并做汇总分析
@@ -11,10 +11,16 @@ import { fmtDate, StratBar } from './ui';
 export default function TopicsView({
   fragments,
   aiEnabled,
+  avatarUrl,
+  displayName,
+  onOpenAuth,
   onOpen,
 }: {
   fragments: Fragment[];
   aiEnabled: boolean;
+  avatarUrl?: string | null;
+  displayName?: string | null;
+  onOpenAuth?: () => void;
   onOpen: (f: Fragment) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
@@ -68,7 +74,7 @@ export default function TopicsView({
   const cur = stats.find((s) => s.topic === selected) ?? null;
   const sm = cur ? summaries[cur.topic] : undefined;
 
-  const generateSummary = async () => {
+  const generateSummary = async (focus?: string) => {
     if (!cur || summarizing) return;
     if (!aiEnabled) {
       setErr('尚未配置对话模型，请先到「设置 → AI 模型」配置后保存');
@@ -77,7 +83,7 @@ export default function TopicsView({
     setSummarizing(true);
     setErr('');
     try {
-      const res = await api.summarizeTopic(cur.topic);
+      const res = await api.summarizeTopic(cur.topic, focus);
       setSummaries((m) => ({
         ...m,
         [res.topic]: { summary: res.summary, updated_at: res.updated_at },
@@ -100,25 +106,44 @@ export default function TopicsView({
 
   const oldest = cur ? cur.items[cur.items.length - 1] : null;
 
+  const timelineGroups = useMemo(() => {
+    if (!cur) return [];
+    const map = new Map<string, { date: string; items: Fragment[] }>();
+    for (const f of cur.items) {
+      const d = fmtDate(f.created_at);
+      const g = map.get(d) ?? { date: d, items: [] };
+      g.items.push(f);
+      map.set(d, g);
+    }
+    return [...map.values()];
+  }, [cur]);
+
   return (
     <>
-      <div className="dk-top" style={{ paddingBottom: 14 }}>
-        <div>
-          <h1>主题</h1>
-          <div className="sub">按主题聚合碎片 · 汇总构成、进展与要点</div>
+      <div className="dk-top topics-top">
+        <div className="topics-head-main">
+          <div className="topics-kicker">TOPICS · 主题索引</div>
+          <div className="topics-title-row">
+            <h1>主题</h1>
+            <div className="topics-sub">按主题聚合碎片，汇总构成、进展与要点</div>
+            <span className="topics-count">
+              共 <b className="num-mono">{stats.length}</b> 个主题
+            </span>
+          </div>
         </div>
-        <div className="topics-count" style={{ marginLeft: 'auto' }}>
-          <Icon name="tag" size={13} sw={1.8} />
-          共 {stats.length} 个主题
+        <div className="topics-head-right">
+          <div className="dk-avatar" onClick={onOpenAuth} style={{ cursor: 'pointer' }} title="账户与个人资料">{avatarUrl ? <img className="dk-avatar-img" src={fileUrl(avatarUrl)} alt="头像" /> : (displayName || '拾').slice(0, 1)}</div>
         </div>
-        <div className="dk-avatar">拾</div>
       </div>
 
       {err && <div className="dk-error">{err}</div>}
 
       <div className="topics-body">
         <aside className="topics-side">
-          <div className="tps-head">全部主题</div>
+          <div className="tps-head">
+            <span>全部主题</span>
+            <span className="tps-head-n num-mono">{stats.length}</span>
+          </div>
           <div className="tps-list">
             {stats.length === 0 && (
               <div className="dk-empty" style={{ padding: '28px 8px' }}>
@@ -131,30 +156,15 @@ export default function TopicsView({
             )}
             {stats.map((s) => {
               const on = s.topic === selected;
-              const cached = summaries[s.topic];
               return (
                 <button
                   key={s.topic}
                   className={'tps-item' + (on ? ' on' : '')}
                   onClick={() => setSelected(s.topic)}
                 >
-                  <div className="tps-top">
-                    <b>#{s.topic}</b>
-                    <span className="tps-n">{s.items.length}</span>
-                  </div>
-                  <div className="tps-meta">
-                    <span className="tps-dots">
-                      {(Object.keys(CATS) as Category[])
-                        .filter((k) => s.counts[k] > 0)
-                        .map((k) => (
-                          <i key={k} style={{ background: `var(--cat-${k})` }} />
-                        ))}
-                    </span>
-                    <span className="tps-date">{fmtDate(s.lastAt)}</span>
-                  </div>
-                  <div className="tps-snip">
-                    {cached ? cached.summary.split('\n')[0] : s.items[0].summary || s.items[0].content}
-                  </div>
+                  <span className="tps-hash">#</span>
+                  <b className="tps-name">{s.topic}</b>
+                  <span className="tps-n num-mono">{s.items.length}</span>
                 </button>
               );
             })}
@@ -165,10 +175,23 @@ export default function TopicsView({
           {cur ? (
             <>
               <div className="tp-detail-head">
-                <div className="title">#{cur.topic}</div>
+                <div className="tp-detail-kicker">主题档案 · DOSSIER</div>
+                <h2 className="title">
+                  <span className="hash">#</span>
+                  {cur.topic}
+                </h2>
                 <div className="meta">
-                  {cur.items.length} 条碎片 · {fmtDate(cur.firstAt)} 至 {fmtDate(cur.lastAt)} · 近 7 天新增{' '}
-                  {cur.recent7} 条
+                  <span>
+                    <b className="num-mono">{cur.items.length}</b> 条碎片
+                  </span>
+                  <span className="sep" />
+                  <span>
+                    {fmtDate(cur.firstAt)} — {fmtDate(cur.lastAt)}
+                  </span>
+                  <span className="sep" />
+                  <span>
+                    近 7 天新增 <b className="num-mono">{cur.recent7}</b> 条
+                  </span>
                 </div>
               </div>
 
@@ -228,7 +251,7 @@ export default function TopicsView({
                     title={!aiEnabled ? '需要先在设置里配置对话模型' : ''}
                     onClick={() => void generateSummary()}
                   >
-                    {summarizing ? '生成中…' : sm ? '重新生成' : '生成 AI 综述'}
+                    {summarizing ? '生成中…' : sm ? '重新综述' : '生成综述'}
                   </button>
                 </div>
                 {sm ? (
@@ -237,12 +260,24 @@ export default function TopicsView({
                   <>
                     <div className="tp-summary-text heuristic">{heuristic}</div>
                     <div className="tp-hint">
-                      {aiEnabled
-                        ? '以上为规则汇总。点击右上角「生成 AI 综述」，让模型基于该主题的全部碎片归纳进展与要点。'
-                        : '尚未配置对话模型，当前显示规则汇总；到「设置 → AI 模型」配置后可生成 AI 综述。'}
+                      {aiEnabled ? '尚未生成 AI 综述，当前为规则汇总。' : '未配置对话模型，当前为规则汇总。'}
                     </div>
                   </>
                 )}
+                <div className="tp-quick-row">
+                  <span className="tp-quick-hint">快捷提问</span>
+                  {['梳理进展脉络', '对比方案优劣', '提炼下一步行动'].map((p) => (
+                    <button
+                      key={p}
+                      className="tp-quick"
+                      disabled={summarizing || !aiEnabled}
+                      title={!aiEnabled ? '需要先配置对话模型' : `让 AI 侧重「${p}」重新综述`}
+                      onClick={() => void generateSummary(p)}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {cur.pendingTodos.length > 0 && (
@@ -270,21 +305,31 @@ export default function TopicsView({
                   <span className="more">点击查看碎片详情</span>
                 </div>
                 <div className="tp-timeline">
-                  {cur.items.map((f) => {
-                    const cat = f.cat ?? 'think';
-                    return (
-                      <button key={f.id} className="tp-tl-row" onClick={() => onOpen(f)}>
-                        <span className="tp-tl-dot" style={{ background: `var(--cat-${cat})` }} />
-                        <span className="tp-tl-date">{fmtDate(f.created_at)}</span>
-                        <span className="tp-tl-body">
-                          <span className="tp-tl-cat" style={{ color: `var(--cat-${cat})` }}>
-                            {CATS[cat].label}
-                          </span>
-                          <span className="tp-tl-text">{f.summary || f.content}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
+                  {timelineGroups.map((g) => (
+                    <div className="tp-tl-group" key={g.date}>
+                      <div className="tp-tl-date">
+                        <span className="num-mono">{g.date}</span>
+                        <em>{g.items.length} 条</em>
+                      </div>
+                      <div className="tp-tl-items">
+                        {g.items.map((f) => {
+                          const cat = f.cat ?? 'think';
+                          return (
+                            <button
+                              key={f.id}
+                              className="tp-tl-row"
+                              title={CATS[cat].label}
+                              onClick={() => onOpen(f)}
+                            >
+                              <span className="tp-tl-dot" style={{ background: `var(--cat-${cat})` }} />
+                              <span className="tp-tl-text">{f.summary || f.content}</span>
+                              <span className="tp-tl-time num-mono">{fmtTime(f.created_at)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
 

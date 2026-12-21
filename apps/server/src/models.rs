@@ -77,6 +77,7 @@ pub struct UpdateFragment {
     pub topic: Option<String>,
     pub tags: Option<Vec<String>>,
     pub done: Option<bool>,
+    pub due_label: Option<String>,
     /// 乐观锁：客户端修改时基于的 updated_at；服务端版本更新过则返回 409 冲突
     pub base_updated_at: Option<DateTime<Utc>>,
 }
