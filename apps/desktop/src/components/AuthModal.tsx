@@ -236,7 +236,7 @@ export default function AuthModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="auth-modal" onClick={(e) => e.stopPropagation()}>
         <div className="auth-head">
-          <Icon name="spark" size={16} color="#33604F" />
+          <Icon name="spark" size={16} color="var(--pine)" />
           <span className="t">{me ? '账户设置' : '登录拾穗'}</span>
           <span className="x" onClick={onClose}>
             Esc

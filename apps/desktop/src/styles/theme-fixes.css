@@ -1,0 +1,295 @@
+/* =========================================================
+   主题完整适配层（最后加载）：
+   - 所有主题统一覆盖 v0.2 新 token + 旧别名
+   - 修复历史样式里的浅色硬编码，保证暗色模式完整
+   ========================================================= */
+
+/* 骨架与面板 */
+.left-rail,
+.app-shell .rail-left,
+.dk-side {
+  background: var(--bg-rail) !important;
+  box-shadow: inset -1px 0 0 var(--hairline) !important;
+}
+.app-shell .rail-right {
+  background: var(--bg-rail-right, rgba(255, 253, 249, 0.42)) !important;
+  border-left: 1px solid var(--hairline) !important;
+}
+.app-shell {
+  background:
+    radial-gradient(circle at 78% 12%, color-mix(in srgb, var(--pine) 8%, transparent), transparent 42%),
+    var(--bg-canvas) !important;
+}
+.workspace-topbar {
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--bg-canvas) 96%, transparent) 72%,
+    transparent
+  ) !important;
+}
+.cmd-backdrop {
+  background: color-mix(in srgb, #000 22%, transparent);
+}
+.cmd-panel {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline-strong, var(--hairline)) !important;
+  box-shadow: var(--shadow-lift) !important;
+}
+.cmd-input-row input {
+  color: var(--ink-primary) !important;
+}
+
+/* 底部输入栏（毛玻璃 / 边缘高光跟随主题） */
+.capture-dock .dk-composer {
+  background: linear-gradient(180deg, var(--bg-dock), var(--bg-dock-2)) !important;
+  border-color: var(--hairline-strong, var(--hairline)) !important;
+  box-shadow: var(--shadow-float), 0 2px 0 var(--glass-inset) inset, 0 0 0 1px var(--glass-ring) !important;
+}
+.capture-dock .dk-composer .dk-btn {
+  background: var(--ink-primary) !important;
+  color: var(--on-accent) !important;
+  box-shadow: none !important;
+}
+.capture-dock .dk-composer .dk-btn:hover:not(:disabled) {
+  background: var(--cat-knowledge) !important;
+  color: var(--on-accent) !important;
+}
+.capture-dock .dk-composer .tool:hover:not(:disabled),
+.cap-shell .dk-link-row .tool:hover:not(:disabled) {
+  background: var(--pine-soft) !important;
+  color: var(--pine) !important;
+}
+.capture-dock .dk-composer .tool.on,
+.cap-shell .dk-link-row .tool.on {
+  background: var(--pine-soft) !important;
+  color: var(--pine) !important;
+}
+.capture-dock .dk-composer > textarea::placeholder,
+.st-field input::placeholder,
+.st-mem-add input::placeholder,
+.pet-bubble textarea::placeholder,
+.wx-field input::placeholder {
+  color: var(--ink-muted) !important;
+}
+
+/* 时间线 / 主题 / 搜索的悬停与分段控件 */
+.fragment-row:hover,
+.day-header:hover,
+.topic-index-row:hover,
+.tp-tl-row:hover,
+.review-item-main:hover {
+  background: var(--bg-hover) !important;
+}
+.tl-filter-row .seg {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline) !important;
+}
+.tl-filter-row .seg span:hover:not(.on) {
+  background: var(--bg-hover) !important;
+}
+.tl-filter-row .seg span.on {
+  background: var(--bg-surface-solid) !important;
+  color: var(--ink-primary) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--hairline) !important;
+}
+.fragment-row .row-actions {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--hairline) !important;
+  box-shadow: 0 4px 12px -6px rgba(0, 0, 0, 0.22) !important;
+}
+.cat-picker-menu {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--hairline) !important;
+}
+.cat-picker-item:hover,
+.cat-picker-item.on {
+  background: var(--pine-soft) !important;
+  color: var(--pine) !important;
+}
+
+/* 重温与思考卡片 */
+.review-card {
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--pine) 8%, var(--bg-surface-solid)),
+    var(--bg-surface-solid) 65%
+  ) !important;
+  border-color: var(--hairline) !important;
+}
+.review-item {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline) !important;
+}
+.review-questions,
+.drawer-review-questions {
+  background: color-mix(in srgb, var(--pine) 8%, var(--bg-surface)) !important;
+}
+.drawer-review {
+  background: color-mix(in srgb, var(--pine) 6%, var(--bg-surface-solid)) !important;
+  border-color: var(--hairline) !important;
+}
+.drawer-privacy {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline) !important;
+}
+.drawer-privacy .ic {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--hairline) !important;
+}
+.drawer-privacy.on {
+  background: var(--pine-soft) !important;
+  border-color: color-mix(in srgb, var(--pine) 32%, var(--hairline)) !important;
+}
+.drawer-privacy button {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--hairline-strong, var(--hairline)) !important;
+  color: var(--ink-secondary) !important;
+}
+
+/* 设置弹窗 */
+.settings-backdrop {
+  background: color-mix(in srgb, #000 28%, transparent) !important;
+}
+.settings-modal {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline-strong, var(--hairline)) !important;
+  box-shadow: var(--shadow-lift), 0 1px 0 var(--glass-inset) inset !important;
+}
+.sm-tabs {
+  background: color-mix(in srgb, var(--bg-rail) 82%, transparent) !important;
+  border-right-color: var(--hairline) !important;
+}
+.sm-tab {
+  color: var(--ink-secondary);
+}
+.sm-tab.on {
+  background: var(--bg-surface-solid) !important;
+  color: var(--ink-primary) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 1px var(--hairline) !important;
+}
+.sm-split.ai .sm-list-item,
+.plan-card,
+.plan-push-scope,
+.wx-card,
+.wx-note,
+.sm-list-item,
+.sm-detail,
+.st-card {
+  background: var(--bg-surface) !important;
+  border-color: var(--hairline) !important;
+}
+.plan-card.on,
+.plan-bind-chip.on,
+.wx-card.on {
+  background: color-mix(in srgb, var(--pine) 7%, var(--bg-surface)) !important;
+  border-color: color-mix(in srgb, var(--pine) 34%, var(--hairline)) !important;
+}
+.plan-push-scope .sm-schedule-row,
+.sm-schedule-row {
+  background: var(--bg-canvas) !important;
+  border-color: var(--hairline) !important;
+}
+.sm-schedule-row select,
+.sm-schedule-row input[type='time'] {
+  background-color: var(--bg-surface-solid) !important;
+  color: var(--ink-primary) !important;
+  border-color: var(--hairline) !important;
+}
+.plan-bind-chip {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--hairline) !important;
+  color: var(--ink-secondary);
+}
+.wx-field code {
+  background: var(--bg-canvas) !important;
+  border-color: var(--hairline) !important;
+  color: var(--ink-primary) !important;
+}
+.wx-field input,
+.st-field input,
+.st-mem-add input,
+.pet-link-row input {
+  background: var(--bg-canvas) !important;
+  color: var(--ink-primary) !important;
+  border-color: var(--hairline) !important;
+}
+.st-field input:focus,
+.st-mem-add input:focus,
+.wx-field input:focus,
+.pet-link-row input:focus {
+  background: var(--bg-surface-solid) !important;
+  border-color: var(--pine) !important;
+  box-shadow: var(--focus-ring, 0 0 0 3px rgba(47, 107, 95, 0.14)) !important;
+}
+.st-push-two input,
+.sm-schedule-row select option {
+  background-color: var(--bg-surface-solid);
+  color: var(--ink-primary);
+}
+
+/* 历史组件统一跟随主题 */
+.drawer,
+.pet-bubble,
+.pet-say,
+.auth-modal,
+.modal-backdrop .auth-modal,
+.drawer-btn,
+.frag-cat-select,
+.dk-searchpill,
+.search-pill {
+  background-color: var(--bg-surface-solid) !important;
+  color: var(--ink-primary);
+  border-color: var(--hairline) !important;
+}
+.drawer-foot,
+.dk-answer,
+.sm-storage-note,
+.st-embed-foot {
+  background-color: var(--bg-canvas) !important;
+  border-color: var(--hairline) !important;
+}
+.drawer-cat select,
+select,
+option {
+  background-color: var(--bg-surface-solid) !important;
+  color: var(--ink-primary) !important;
+}
+.dk-scroll,
+.dk-left,
+.rail-right,
+.workspace-main {
+  scrollbar-color: color-mix(in srgb, var(--ink-muted) 45%, transparent) transparent;
+}
+.dk-scroll::-webkit-scrollbar-thumb,
+.dk-left::-webkit-scrollbar-thumb,
+.workspace-main::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-muted) 40%, transparent) !important;
+}
+.dk-empty-ic,
+.tag,
+.kind-pill,
+.st-keychip,
+.dk-frag .foot .tag {
+  background: var(--chip-bg) !important;
+  color: var(--ink-secondary) !important;
+  border-color: var(--hairline) !important;
+}
+.private-chip {
+  background: var(--chip-bg) !important;
+  border-color: var(--hairline-strong, var(--hairline)) !important;
+  color: var(--ink-secondary) !important;
+}
+
+/* 暗色模式额外细节 */
+[data-theme='dark'] .sidebar,
+[data-theme='dark'] .app-shell,
+[data-theme='night'] .sidebar,
+[data-theme='night'] .app-shell {
+  color-scheme: dark;
+}
+[data-theme='dark'] .dk-toast,
+[data-theme='night'] .dk-toast {
+  background: var(--bg-surface-solid);
+  color: var(--ink-primary);
+  border-color: var(--hairline-strong);
+}

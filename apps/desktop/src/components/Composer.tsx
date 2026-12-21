@@ -403,7 +403,7 @@ export default function Composer({
 
       {linkMode ? (
         <div className="dk-link-row">
-          <Icon name="link" size={16} color="#33604F" />
+          <Icon name="link" size={16} color="var(--pine)" />
           <input
             ref={linkRef}
             placeholder="粘贴网页链接，回车抓取标题与摘要…"
@@ -442,7 +442,7 @@ export default function Composer({
       ) : recSec !== null ? (
         <div className="dk-rec">
           <span className="rec-dot" />
-          <Icon name="mic" size={15} color="#BF5B3F" />
+          <Icon name="mic" size={15} color="var(--cat-todo)" />
           <span className="mono rec-time">{fmtSec(recSec)}</span>
           <span className="hint">正在录音… 点右侧结束并保存</span>
           <button className="dk-btn" onClick={stopRec}>
