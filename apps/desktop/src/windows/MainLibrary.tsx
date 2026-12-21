@@ -154,8 +154,6 @@ export default function MainLibrary() {
   const [defaultStorageDir, setDefaultStorageDir] = useState('');
   const [autoExport, setAutoExportState] = useState<boolean>(() => getAutoExport());
   const exportedIdsRef = useRef<Set<string>>(new Set());
-  const [toast, setToast] = useState('');
-  const toastTimerRef = useRef<number | undefined>(undefined);
   const [hitKind, setHitKind] = useState<FragmentKind | 'all'>('all');
   const [hitRange, setHitRange] = useState<'all' | '7' | '30'>('all');
   const [topQuery, setTopQuery] = useState('');
@@ -314,13 +312,6 @@ export default function MainLibrary() {
         if (msg.action === 'delete' || f.deleted_at) return fs.filter((x) => x.id !== f.id);
         return upsertLocal(fs, f);
       });
-      // 后台加工完成：轻提示
-      if (existed && prev?.status === 'processing' && f.status === 'done' && !f.deleted_at) {
-        const label = `${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}`;
-        showToast(`AI 理解完成：${label}`);
-      } else if (existed && prev?.status === 'processing' && f.status === 'failed') {
-        showToast('AI 理解失败，已保留原文');
-      }
       // 其他端新记的碎片 → 宠物冒泡提醒（本窗口自己创建的不重复提醒）
       if (msg.action === 'upsert' && !f.deleted_at && !existed) {
         const selfCreated = localCreatedRef.current.has(f.id);
@@ -477,7 +468,6 @@ export default function MainLibrary() {
         /* 副本创建失败时至少保留服务端版本 */
       }
     }
-    showToast('检测到同步冲突，两条记录都已保留，请手动合并');
     petSay('attack', '检测到同步冲突，两条记录都给你留着了');
   };
 
@@ -497,7 +487,6 @@ export default function MainLibrary() {
         setFragments((fs) => upsertLocal(fs, optimistic));
         void cachePutFragment(optimistic);
         await enqueueOutbox('update', { id: t.id, patch: { done: nextDone }, base_updated_at: t.updated_at, local: optimistic });
-        showToast('网络不可用，已先改本地，联网后自动同步');
         return;
       }
       if (e instanceof ApiError && e.status === 409) {
@@ -549,12 +538,6 @@ export default function MainLibrary() {
     void invoke('toggle_pet').catch((e) => setError('唤出宠物失败：' + String(e)));
   };
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(''), 2400);
-  };
-
   const flushingRef = useRef(false);
 
   /** 清空离线写队列：按顺序补推 create / update / delete（失败的网络错误留待下次重试） */
@@ -581,7 +564,6 @@ export default function MainLibrary() {
             void cachePutFragment(f);
             synced++;
             if (conflict) {
-              showToast('检测到同步冲突，两条记录都已保留，请手动合并');
               petSay('attack', '检测到同步冲突，两条记录都给你留着了');
             }
           } else if (op.op === 'update') {
@@ -626,7 +608,6 @@ export default function MainLibrary() {
     } finally {
       flushingRef.current = false;
     }
-    if (synced > 0) showToast(`已同步 ${synced} 条离线操作`);
   };
 
   const changeCat = async (f: Fragment, cat: Category) => {
@@ -635,13 +616,11 @@ export default function MainLibrary() {
       const updated = await api.updateFragment(f.id, { cat, base_updated_at: f.updated_at });
       setFragments((fs) => upsertLocal(fs, updated));
       void cachePutFragment(updated);
-      showToast(cat === 'todo' ? '已转为待办' : `已改为「${CATS[cat].label}」`);
     } catch (e) {
       if (isNetworkError(e)) {
         setFragments((fs) => upsertLocal(fs, optimistic));
         void cachePutFragment(optimistic);
         await enqueueOutbox('update', { id: f.id, patch: { cat }, base_updated_at: f.updated_at, local: optimistic });
-        showToast('网络不可用，已先改本地，联网后自动同步');
         return;
       }
       if (e instanceof ApiError && e.status === 409) {
@@ -660,7 +639,6 @@ export default function MainLibrary() {
       });
       setFragments((fs) => upsertLocal(fs, updated));
       void cachePutFragment(updated);
-      showToast('已确认加入今日清单');
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         await handleUpdateConflict(e, t);
@@ -685,19 +663,16 @@ export default function MainLibrary() {
         }
       }
       setFragments((fs) => fs.filter((x) => x.id !== f.id));
-      showToast('已删除本地待同步记录');
       return;
     }
     try {
       const deleted = await api.deleteFragment(f.id);
       void cachePutFragment(deleted);
       setFragments((fs) => fs.filter((x) => x.id !== f.id));
-      showToast('已删除');
     } catch (e) {
       if (isNetworkError(e)) {
         setFragments((fs) => fs.filter((x) => x.id !== f.id));
         await enqueueOutbox('delete', { id: f.id });
-        showToast('网络不可用，已先本地删除，联网后同步');
         return;
       }
       setError(e instanceof Error ? e.message : '删除失败');
@@ -725,7 +700,6 @@ export default function MainLibrary() {
         void cachePutFragment(f);
         const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
         const label = `${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}`;
-        showToast(pending ? '网络不可用，选中文字已先存本地' : '已收下选中文字，AI 正在后台理解…');
         if (!pending) petSay('attack', '已收下选中的文字，正在后台归位');
       } catch (e) {
         setError(e instanceof Error ? e.message : '发送选中文字失败');
@@ -892,14 +866,6 @@ export default function MainLibrary() {
     setFreshId(f.id);
     setError('');
     if (view !== 'timeline') setView('timeline');
-    const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
-    showToast(
-      pending
-        ? '网络不可用，已先存本地，联网后自动同步'
-        : f.status === 'processing'
-          ? '已保存，AI 正在后台理解…'
-          : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
-    );
     window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
   };
 
@@ -958,19 +924,6 @@ export default function MainLibrary() {
             <span className="n">{counts[k]}</span>
           </span>
         ))}
-
-        <span
-          className={'dk-account-link' + (authOpen ? ' on' : '')}
-          onClick={() => setAuthOpen(true)}
-          title="账户与个人资料：头像、昵称、密码"
-        >
-          <span className="dk-account-avatar">{avatarNode()}</span>
-          <span className="dk-account-info">
-            <b>{me?.user.display_name || '登录拾穗'}</b>
-            <em>{me?.user.email || me?.user.phone || '头像 · 昵称 · 密码'}</em>
-          </span>
-          <Icon name="chev" size={11} sw={1.8} />
-        </span>
 
         <span
           className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
@@ -1471,8 +1424,6 @@ export default function MainLibrary() {
           />
         );
       })()}
-
-      {toast && <div className="dk-toast">{toast}</div>}
 
       {view === 'timeline' && (
         <CaptureBar onCreate={handleCaptureCreate} onError={(msg) => setError(msg)} />
