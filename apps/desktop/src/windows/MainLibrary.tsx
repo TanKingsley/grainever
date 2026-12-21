@@ -304,11 +304,19 @@ export default function MainLibrary() {
     const applyMsg = (msg: SyncMessage) => {
       const f = msg.fragment;
       void cachePutFragment(f);
-      const existed = fragmentsRef.current.some((x) => x.id === f.id);
+      const prev = fragmentsRef.current.find((x) => x.id === f.id);
+      const existed = !!prev;
       setFragments((fs) => {
         if (msg.action === 'delete' || f.deleted_at) return fs.filter((x) => x.id !== f.id);
         return upsertLocal(fs, f);
       });
+      // 后台加工完成：轻提示
+      if (existed && prev?.status === 'processing' && f.status === 'done' && !f.deleted_at) {
+        const label = `${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}`;
+        showToast(`AI 理解完成：${label}`);
+      } else if (existed && prev?.status === 'processing' && f.status === 'failed') {
+        showToast('AI 理解失败，已保留原文');
+      }
       // 其他端新记的碎片 → 宠物冒泡提醒（本窗口自己创建的不重复提醒）
       if (msg.action === 'upsert' && !f.deleted_at && !existed) {
         const selfCreated = localCreatedRef.current.has(f.id);
@@ -688,8 +696,8 @@ export default function MainLibrary() {
         void cachePutFragment(f);
         const pending = !!(f.meta as Record<string, unknown> | null)?.pending;
         const label = `${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}`;
-        showToast(pending ? '网络不可用，选中文字已先存本地' : `已收下选中文字，归入「${label}」`);
-        if (!pending) petSay('attack', `已收下选中的文字，归入「${label}」`);
+        showToast(pending ? '网络不可用，选中文字已先存本地' : '已收下选中文字，AI 正在后台理解…');
+        if (!pending) petSay('attack', '已收下选中的文字，正在后台归位');
       } catch (e) {
         setError(e instanceof Error ? e.message : '发送选中文字失败');
       }
@@ -1013,7 +1021,9 @@ export default function MainLibrary() {
                       showToast(
                         pending
                           ? '网络不可用，已先存本地，联网后自动同步'
-                          : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
+                          : f.status === 'processing'
+                            ? '已保存，AI 正在后台理解…'
+                            : `已存入「${f.cat ? CATS[f.cat].label : '未分类'}${f.topic ? ' · #' + f.topic : ''}」`,
                       );
                       window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
                     }}

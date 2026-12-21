@@ -719,64 +719,52 @@ export default function Pet() {
     if (busy || uploading || recSec !== null) return;
     if (!content && !attachment) return;
     setBusy(true);
+    setStatus('已保存，AI 正在后台理解…');
     try {
       let f;
       if (attachment?.kind === 'image') {
-        setStatus('AI 正在理解图片…');
-        let ocrText = '';
-        try {
-          const ocr = await api.ocrImage(attachment.key);
-          ocrText = ocr.text?.trim() || '';
-        } catch {
-          ocrText = '';
-        }
-        const body =
-          [content, ocrText].filter(Boolean).join('\n') ||
-          `（图片已保存：${attachment.name}，待配置视觉模型理解）`;
         f = await api.createFragment({
           client_id: crypto.randomUUID(),
           kind: 'image',
-          content: body,
-          raw_text: body,
+          content: content || `（正在理解图片：${attachment.name}）`,
+          raw_text: content || attachment.name,
           source: '宠物',
           meta: {
             img: attachment.url,
             ocrKey: attachment.key,
-            src: content ? '图片 · 附图说明' : ocrText ? '图片 OCR' : '图片',
+            name: attachment.name,
+            src: '图片',
+            ...(content ? { supplement: content } : {}),
           },
         });
       } else if (attachment?.kind === 'voice') {
-        const body = content || `（语音已保存 ${attachment.dur}，待配置 ASR 转写）`;
         f = await api.createFragment({
           client_id: crypto.randomUUID(),
           kind: 'voice',
-          content: body,
-          raw_text: body,
+          content: content || '（正在转写语音…）',
+          raw_text: content,
           source: '宠物',
           meta: { audio: attachment.url, audioKey: attachment.key, dur: attachment.dur, src: '语音' },
         });
       } else if (attachment?.kind === 'link' || /https?:\/\/\S+/i.test(content)) {
-        const url = attachment?.kind === 'link' ? attachment.url : (content.match(/https?:\/\/\S+/i)?.[0] ?? '');
+        const url =
+          attachment?.kind === 'link' ? attachment.url : (content.match(/https?:\/\/\S+/i)?.[0] ?? '');
         const supplement =
           attachment?.kind === 'link' ? content : content.replace(url, '').trim();
-        setStatus('正在解析链接并总结…');
-        const info = await api.fetchLink(url);
-        const base = info.summary
-          ? info.summary.startsWith(info.title)
-            ? info.summary
-            : `${info.title}：${info.summary}`
-          : info.title;
-        const body = supplement ? `${base}\n补充：${supplement}` : base;
+        const domain = url.split('://')[1]?.split('/')[0] ?? '';
         f = await api.createFragment({
           client_id: crypto.randomUUID(),
           kind: 'link',
-          content: body,
-          raw_text: info.excerpt || body,
+          content: supplement || url,
+          raw_text: url,
           source: '宠物',
-          meta: { link: info, src: info.ai_summarized ? '网页摘要' : '网页剪藏' },
+          meta: {
+            link: { url, domain, title: domain || url },
+            src: '网页链接',
+            ...(supplement ? { supplement } : {}),
+          },
         });
       } else {
-        setStatus('AI 理解中…');
         f = await api.createFragment({
           client_id: crypto.randomUUID(),
           kind: 'text',
@@ -787,7 +775,7 @@ export default function Pet() {
       setText('');
       setAttachment(null);
       setLinkDraft(null);
-      setStatus(f.cat ? `已存入 #${f.topic ?? '未分类'}` : '已存入沉淀库');
+      setStatus(f.cat ? `已存入 #${f.topic ?? '未分类'}` : '已存入，AI 正在后台理解…');
       window.setTimeout(() => {
         setOpen(false);
         setStatus('');

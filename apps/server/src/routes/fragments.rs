@@ -19,7 +19,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// 把碎片变更推给 WebSocket 订阅者（其他在线设备实时更新）
-fn broadcast_fragment(state: &AppState, user_id: Uuid, action: &str, fragment: &Fragment) {
+pub(crate) fn broadcast_fragment(state: &AppState, user_id: Uuid, action: &str, fragment: &Fragment) {
     let payload = serde_json::json!({
         "type": "fragment",
         "action": action,
@@ -106,30 +106,23 @@ async fn create_fragment(
         }
     }
 
-    // 用原文做 AI 理解（配置了 LLM 走模型，否则规则版兜底）
     let raw_text = if body.raw_text.trim().is_empty() {
         body.content.clone()
     } else {
         body.raw_text.clone()
     };
-    let c = state.ai.understand(&raw_text, &body.kind).await;
 
+    // 先瞬时落库（status=processing），AI 理解放到后台异步执行，不阻塞用户
     let fragment = sqlx::query_as::<_, Fragment>(
         "INSERT INTO fragments
-            (user_id, kind, status, raw_text, content, summary, entities, cat, topic, tags, due_label, source, meta, client_id)
-         VALUES ($1, $2, 'done', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            (user_id, kind, status, raw_text, content, source, meta, client_id)
+         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7)
          RETURNING *",
     )
     .bind(user_id)
     .bind(&body.kind)
     .bind(&raw_text)
     .bind(&body.content)
-    .bind(&c.summary)
-    .bind(&c.entities)
-    .bind(c.cat)
-    .bind(&c.topic)
-    .bind(&c.tags)
-    .bind(&c.due_label)
     .bind(&body.source)
     .bind(&meta)
     .bind(&effective_client_id)
@@ -137,26 +130,20 @@ async fn create_fragment(
     .await?;
 
     tracing::info!(
-        "[碎片] 新建 user={} kind={} source={} 归属={} 主题={} 摘要=「{}」",
+        "[碎片] 已保存(待加工) user={} kind={} source={} id={}",
         user_id,
         fragment.kind,
         fragment.source,
-        fragment.cat.map(|c| c.label()).unwrap_or("未分类"),
-        fragment.topic.as_deref().unwrap_or("-"),
-        fragment.summary.as_deref().unwrap_or("").chars().take(30).collect::<String>()
+        fragment.id
     );
     broadcast_fragment(&state, user_id, "upsert", &fragment);
 
-    // 异步计算语义向量（未配置 embedding 模型时直接跳过）
-    if state.llm().map(|l| l.has_embed()).unwrap_or(false) {
-        let st = state.clone();
-        let frag = fragment.clone();
-        tokio::spawn(async move {
-            if let Err(e) = crate::routes::ask::ensure_embedding(&st, &frag).await {
-                tracing::warn!("碎片向量化失败: {e}");
-            }
-        });
-    }
+    // 后台异步加工：转写/OCR/链接总结 + AI 理解 + 向量化，完成后广播更新
+    let st = state.clone();
+    let frag_id = fragment.id;
+    tokio::spawn(async move {
+        crate::processor::process_fragment(st, frag_id, user_id).await;
+    });
 
     Ok(Json(fragment))
 }

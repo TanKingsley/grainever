@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod error;
 mod models;
+mod processor;
 mod push;
 mod routes;
 mod state;
@@ -74,6 +75,31 @@ async fn main() -> anyhow::Result<()> {
         storage,
         tx,
     };
+
+    // 启动恢复：把上次进程中断时仍处于 processing 的碎片重新排入加工队列
+    {
+        let rec_state = state.clone();
+        tokio::spawn(async move {
+            match sqlx::query_as::<_, models::Fragment>(
+                "SELECT * FROM fragments WHERE status = 'processing' AND deleted_at IS NULL",
+            )
+            .fetch_all(&rec_state.pool)
+            .await
+            {
+                Ok(rows) if !rows.is_empty() => {
+                    tracing::info!("[异步加工] 恢复 {} 条未完成加工的记录", rows.len());
+                    for f in rows {
+                        let st = rec_state.clone();
+                        tokio::spawn(async move {
+                            processor::process_fragment(st, f.id, f.user_id).await;
+                        });
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("[异步加工] 恢复任务查询失败: {e}"),
+            }
+        });
+    }
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
 

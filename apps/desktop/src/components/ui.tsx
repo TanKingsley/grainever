@@ -290,7 +290,14 @@ export function FragCard({
       onClick={onOpen}
     >
       <div className="top">
-        <CatChip cat={cat} topic={f.topic} />
+        {f.status === 'processing' && !pending ? (
+          <span className="processing-chip">
+            <span className="spin" />
+            AI 理解中…
+          </span>
+        ) : (
+          <CatChip cat={cat} topic={f.topic} />
+        )}
         {pending && <span className="pending-badge">待同步</span>}
         <span className={'kind-pill kind-' + f.kind}>
           <Icon name={km.icon} size={10} sw={2} />

@@ -10,6 +10,7 @@ import json
 import sys
 import threading
 import time
+import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -149,6 +150,10 @@ class MockAI(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+# 忽略系统代理（本机系统代理会把 127.0.0.1 请求转发出去导致 502）
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def req(method, path, body=None, headers=None, form=None):
     h = dict(headers or {})
     data = None
@@ -160,10 +165,24 @@ def req(method, path, body=None, headers=None, form=None):
         h["Content-Type"] = "application/json"
     r = urllib.request.Request(APP + path, data=data, headers=h, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=20) as resp:
+        with OPENER.open(r, timeout=20) as resp:
             return resp.status, json.loads(resp.read().decode() or "null")
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read().decode() or "null")
+
+
+def wait_done(fid, timeout=10):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        _, fl = req("GET", "/api/v1/fragments")
+        for f in fl or []:
+            if f.get("id") == fid:
+                if f.get("status") == "done":
+                    return f
+                if f.get("status") == "failed":
+                    return f
+        time.sleep(0.15)
+    return None
 
 
 def check(name, cond, detail=""):
@@ -199,12 +218,15 @@ def main():
           settings["providers"]["chat"]["api_key_masked"] == "chat••••-key" or "••••" in settings["providers"]["chat"]["api_key_masked"],
           str(settings["providers"]["chat"]))
 
-    # 2. 对话模型：新建碎片走 LLM 归类
-    _, frag = req(
+    # 2. 对话模型：新建碎片先瞬时返回 processing，后台异步走 LLM 归类
+    _, created = req(
         "POST",
         "/api/v1/fragments",
         {"client_id": "e2e-mock-text-1", "kind": "text", "content": "测试一条碎片", "source": "e2e"},
     )
+    check("create returns immediately as processing", created.get("status") == "processing", str(created))
+    frag = wait_done(created["id"])
+    check("background processing done", frag is not None and frag.get("status") == "done", str(frag))
     check("LLM classify used", frag.get("cat") == "proj" and frag.get("topic") == "测试主题", str(frag))
     check("LLM summary & entities stored", frag.get("summary") == "测试摘要" and "测试实体" in (frag.get("entities") or []), str(frag))
 
@@ -250,8 +272,31 @@ def main():
     _, tlist = req("GET", "/api/v1/topics/summaries")
     check("topic summary cached", any(x.get("topic") == "测试主题" for x in tlist), str(tlist))
 
+    # 2d-2. 链接异步加工：创建后立即返回，后台完成抓取 + 总结
+    _, link_created = req(
+        "POST",
+        "/api/v1/fragments",
+        {
+            "client_id": "e2e-mock-link-1",
+            "kind": "link",
+            "content": MOCK + "/article",
+            "raw_text": MOCK + "/article",
+            "source": "e2e",
+            "meta": {"link": {"url": MOCK + "/article"}},
+        },
+    )
+    check("link create returns processing", link_created.get("status") == "processing", str(link_created))
+    link_done = wait_done(link_created["id"])
+    check(
+        "link processed in background",
+        link_done is not None
+        and link_done.get("status") == "done"
+        and "测试结论" in (link_done.get("content") or ""),
+        str(link_done),
+    )
+
     # 3. Embedding + 检索问答
-    time.sleep(0.6)
+    time.sleep(1.0)
     _, ask = req("POST", "/api/v1/ask", {"q": "测试"})
     check("semantic search enabled", ask.get("semantic") is True, str(ask.get("semantic")))
     check("ask answered by LLM", ask.get("answer_source") == "llm" and "测试回答" in ask.get("answer", ""), str(ask.get("answer")))

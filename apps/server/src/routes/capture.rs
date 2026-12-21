@@ -119,22 +119,22 @@ struct FetchLinkReq {
     url: String,
 }
 
-#[derive(Serialize)]
-struct LinkInfo {
-    url: String,
-    title: String,
-    domain: String,
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LinkInfo {
+    pub url: String,
+    pub title: String,
+    pub domain: String,
     /// AI 总结后的网页要点；未配置对话模型或总结失败时为 meta 描述 / 正文摘录
-    summary: String,
+    pub summary: String,
     /// 正文摘录（前 ~300 字）
-    excerpt: String,
+    pub excerpt: String,
     /// 是否由 AI 总结
-    ai_summarized: bool,
+    pub ai_summarized: bool,
     /// 是否走了无头浏览器渲染（JS 页面兜底）
-    rendered: bool,
+    pub rendered: bool,
     /// 正文纯文本长度
     #[serde(skip_serializing_if = "Option::is_none")]
-    body_chars: Option<usize>,
+    pub body_chars: Option<usize>,
 }
 
 fn find_chrome() -> Option<String> {
@@ -197,7 +197,13 @@ async fn fetch_link(
     State(state): State<AppState>,
     Json(req): Json<FetchLinkReq>,
 ) -> AppResult<Json<LinkInfo>> {
-    let url = req.url.trim().to_string();
+    let info = fetch_and_summarize(&state, &req.url).await?;
+    Ok(Json(info))
+}
+
+/// 抓取网页正文并交给对话模型总结（同步接口与异步加工任务共用）
+pub async fn fetch_and_summarize(state: &AppState, raw_url: &str) -> AppResult<LinkInfo> {
+    let url = raw_url.trim().to_string();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(AppError::BadRequest("链接需要以 http:// 或 https:// 开头".into()));
     }
@@ -312,7 +318,7 @@ async fn fetch_link(
         ai_summarized,
         summary.chars().count()
     );
-    Ok(Json(LinkInfo {
+    Ok(LinkInfo {
         url,
         title,
         domain,
@@ -321,7 +327,7 @@ async fn fetch_link(
         ai_summarized,
         rendered,
         body_chars: Some(body_chars),
-    }))
+    })
 }
 
 fn remove_block_ci(html: &str, open: &str, close: &str) -> String {

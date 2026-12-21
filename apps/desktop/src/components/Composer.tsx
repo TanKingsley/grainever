@@ -83,37 +83,27 @@ export default function Composer({
     }
   };
 
-  // ---- 链接：抓取正文 → AI 总结要点 → 入库 ----
+  // ---- 链接：先瞬时入库，抓取正文 + AI 总结交给后台异步处理 ----
   const submitLink = async (urlOverride?: string) => {
     const url = (urlOverride ?? linkUrl).trim();
     if (!url || locked) return;
     setBusy(true);
-    setProcessing('正在抓取网页并总结内容…');
     try {
-      const info = await api.fetchLink(url);
-      const content = info.summary
-        ? info.summary.startsWith(info.title)
-          ? info.summary
-          : `${info.title}：${info.summary}`
-        : info.title;
+      const domain = url.split('://')[1]?.split('/')[0] ?? '';
       const f = await createWithOffline({
         client_id: crypto.randomUUID(),
         kind: 'link',
-        content,
-        raw_text: info.excerpt || content,
+        content: url,
+        raw_text: url,
         source: '电脑',
-        meta: {
-          link: info,
-          src: info.ai_summarized ? '网页摘要' : '网页剪藏',
-        },
+        meta: { link: { url, domain, title: domain || url }, src: '网页链接' },
       });
       setLinkUrl('');
       setLinkMode(false);
       onCreate(f);
     } catch (e) {
-      onError(e instanceof Error ? e.message : '抓取链接失败');
+      onError(e instanceof Error ? e.message : '保存链接失败');
     } finally {
-      setProcessing('');
       setBusy(false);
     }
   };
@@ -127,21 +117,14 @@ export default function Composer({
     setProcessing('正在上传图片…');
     try {
       const up = await api.uploadFile(file, file.name);
-      setProcessing('AI 正在理解图片…');
-      const ocr = await api.ocrImage(up.key);
-      const content = ocr.text?.trim() || `（图片已保存：${file.name}，待配置视觉模型理解）`;
+      // 图片上传后立即入库，视觉理解交给后台异步完成
       const f = await createWithOffline({
         client_id: crypto.randomUUID(),
         kind: 'image',
-        content,
-        raw_text: ocr.text?.trim() || content,
+        content: `（正在理解图片：${file.name}）`,
+        raw_text: file.name,
         source: '电脑',
-        meta: {
-          img: up.url,
-          src: ocr.text ? '图片 OCR' : '图片',
-          ocrKey: up.key,
-          ...(ocr.text ? {} : { pendingVision: true }),
-        },
+        meta: { img: up.url, ocrKey: up.key, name: file.name, src: '图片' },
       });
       onCreate(f);
     } catch (e) {
@@ -207,23 +190,14 @@ export default function Composer({
       const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
       const blob = new Blob(chunks, { type });
       const up = await api.uploadFile(blob, `voice.${ext}`);
-      setProcessing('AI 正在转写语音…');
-      const tr = await api.transcribeAudio(up.key);
-      const raw = tr.text?.trim() || '';
-      const content = raw || `（语音已保存 ${dur}，待配置 ASR 转写）`;
+      // 语音上传后立即入库，转写与理解交给后台异步完成
       const f = await createWithOffline({
         client_id: crypto.randomUUID(),
         kind: 'voice',
-        content,
-        raw_text: raw || content,
+        content: '（正在转写语音…）',
+        raw_text: '',
         source: '电脑',
-        meta: {
-          src: raw ? `语音 ${dur}` : '语音',
-          dur,
-          audio: up.url,
-          audioKey: up.key,
-          ...(raw ? {} : { pendingAsr: true }),
-        },
+        meta: { src: '语音', dur, audio: up.url, audioKey: up.key },
       });
       onCreate(f);
     } catch (e) {

@@ -180,9 +180,7 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![toggle_pet, set_pet_click_through, write_note_markdown, default_storage_dir])
         .setup(|app| {
-            // macOS：不显示 Dock 图标，做成常驻菜单栏小工具
-            #[cfg(target_os = "macos")]
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            // macOS：保持常规激活策略（显示 Dock 图标）；Accessory 策略会导致主窗口无法正常进入全屏/最大化
 
             #[cfg(target_os = "macos")]
             macos_service::register(app.handle());
