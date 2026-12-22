@@ -1,0 +1,6 @@
+# 环境变量 DOMAIN 由 docker-compose.prod.yml 注入
+{$DOMAIN} {
+	encode zstd gzip
+	# 公开报告分享页 /r/{id} 与微信回调 /api/v1/webhooks/wechat/* 都走同一入口
+	reverse_proxy server:8080
+}

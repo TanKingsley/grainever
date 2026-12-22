@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 export type IconName =
   | 'mic' | 'image' | 'link' | 'plus' | 'send' | 'search' | 'spark' | 'check' | 'clock'
   | 'back' | 'chev' | 'pen' | 'folder' | 'bulb' | 'book' | 'list' | 'chart' | 'calendar'
-  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info';
+  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info' | 'keyboard';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   mic: <g><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"></path><path d="M12 18v3"></path></g>,
@@ -35,6 +35,7 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
   palette: <g><path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.7 0-.5-.2-.9-.5-1.2-.3-.3-.4-.7-.4-1.1 0-.9.7-1.7 1.7-1.7H17a4 4 0 0 0 4-4c0-4.6-4-8.3-9-8.3z"></path><circle cx="7.7" cy="11.5" r="1"></circle><circle cx="10.2" cy="7.6" r="1"></circle><circle cx="14.6" cy="7.6" r="1"></circle></g>,
   lock: <g><rect x="5" y="10.5" width="14" height="9.5" rx="2"></rect><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"></path></g>,
   info: <g><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11v5"></path><path d="M12 7.8v.2"></path></g>,
+  keyboard: <g><rect x="2.5" y="6" width="19" height="12" rx="2"></rect><path d="M6 10h.01M9.5 10h.01M13 10h.01M16.5 10h.01M7 14h10"></path></g>,
   settings: <g><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.56 1.03H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z"></path></g>,
 };
 

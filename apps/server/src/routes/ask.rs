@@ -108,7 +108,7 @@ async fn semantic_search(
     query: &str,
     limit: i64,
 ) -> AppResult<Option<Vec<Fragment>>> {
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
         return Ok(None);
     };
@@ -215,7 +215,7 @@ async fn ask(
 
     let mut answer_source = "template".to_string();
     let mut answer = String::new();
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
         let snippets: Vec<String> = hits
             .iter()
@@ -283,8 +283,11 @@ async fn ask(
     }))
 }
 
-async fn ai_status(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let llm = state.llm();
+async fn ai_status(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> Json<serde_json::Value> {
+    let llm = state.llm_for(user_id).await;
     let llm = llm.as_deref();
     Json(serde_json::json!({
         "llm": llm.map(|l| l.has_chat()).unwrap_or(false),
@@ -300,7 +303,7 @@ pub async fn ensure_embedding(state: &AppState, fragment: &Fragment) -> anyhow::
     if fragment.is_private {
         return Ok(());
     }
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(fragment.user_id).await;
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
         return Ok(());
     };
@@ -334,9 +337,10 @@ async fn backfill_embeddings(
     CurrentUser(user_id): CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
     let llm = state
-        .llm()
+        .llm_for(user_id)
+        .await
         .filter(|l| l.has_embed())
-        .ok_or_else(|| AppError::BadRequest("未配置 embedding 模型（AI_API_BASE / AI_API_KEY / AI_EMBED_MODEL）".into()))?;
+        .ok_or_else(|| AppError::BadRequest("未配置 embedding 模型，请先在设置中配置".into()))?;
 
     let rows = sqlx::query_as::<_, Fragment>(
         "SELECT f.* FROM fragments f

@@ -8,7 +8,8 @@ use serde::Deserialize;
 use sqlx::{PgPool, Row};
 
 use crate::ai::llm::LlmClient;
-use crate::config::{normalize_base, Config, ProviderCfg};
+use crate::auth::CurrentUser;
+use crate::config::{apply_provider_map, normalize_base, Config, ProviderCfg};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -25,13 +26,21 @@ fn k(cap: &str, field: &str) -> String {
     format!("{cap}.{field}")
 }
 
-async fn load_map(pool: &PgPool) -> anyhow::Result<HashMap<String, String>> {
-    let rows = sqlx::query("SELECT key, value FROM settings").fetch_all(pool).await?;
+/// 读取某个用户保存在 user_settings 里的 AI 配置（去掉 ai. 前缀）
+async fn load_user_ai_map(pool: &PgPool, user_id: uuid::Uuid) -> anyhow::Result<HashMap<String, String>> {
+    let rows = sqlx::query(
+        "SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'ai.%'",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
     let mut map = HashMap::new();
     for r in rows {
         let key: String = r.get("key");
         let value: String = r.get("value");
-        map.insert(key, value);
+        if let Some(stripped) = key.strip_prefix("ai.") {
+            map.insert(stripped.to_string(), value);
+        }
     }
     Ok(map)
 }
@@ -56,35 +65,22 @@ fn provider_ref<'a>(cfg: &'a Config, cap: &str) -> &'a ProviderCfg {
 
 /// 把数据库里保存的设置叠加到环境变量配置上（空字符串也覆盖，表示用户主动清空了该项）
 pub fn apply_map(cfg: &mut Config, map: &HashMap<String, String>) {
-    for cap in CAPS {
-        let base = map.get(&k(cap, "base")).cloned();
-        let key = map.get(&k(cap, "key")).cloned();
-        let model = map.get(&k(cap, "model")).cloned();
-        let p = provider_mut(cfg, cap);
-        if let Some(v) = base {
-            p.base = normalize_base(&v);
-        }
-        if let Some(v) = key {
-            p.key = v;
-        }
-        if let Some(v) = model {
-            p.model = v;
-        }
-    }
+    apply_provider_map(cfg, map);
 }
 
-/// 启动时调用：把之前通过设置页保存的 AI 配置载入内存配置
-pub async fn apply_saved_settings(pool: &PgPool, cfg: &mut Config) -> anyhow::Result<()> {
-    let map = load_map(pool).await?;
-    if !map.is_empty() {
-        tracing::info!("已从数据库加载 {} 项 AI 设置", map.len());
-        apply_map(cfg, &map);
+/// 计算某个用户生效的 AI 配置：
+/// - 本地/单用户模式（AUTH_REQUIRED=false）以环境变量配置为默认，再叠加用户配置
+/// - 公网多用户模式（AUTH_REQUIRED=true）只使用该用户自己的配置，不共享服务端环境变量 Key
+fn effective_cfg(state: &AppState, map: &HashMap<String, String>) -> Config {
+    let mut cfg = state.config.clone();
+    if state.config.auth_required {
+        cfg.ai_chat = ProviderCfg::default();
+        cfg.ai_embed = ProviderCfg::default();
+        cfg.ai_asr = ProviderCfg::default();
+        cfg.ai_vision = ProviderCfg::default();
     }
-    Ok(())
-}
-
-fn effective(map: &HashMap<String, String>, key: &str, fallback: &str) -> String {
-    map.get(key).cloned().unwrap_or_else(|| fallback.to_string())
+    apply_map(&mut cfg, map);
+    cfg
 }
 
 fn mask_key(key: &str) -> String {
@@ -100,26 +96,23 @@ fn mask_key(key: &str) -> String {
     }
 }
 
-fn settings_json(state: &AppState, map: &HashMap<String, String>) -> serde_json::Value {
+fn settings_json(cfg: &Config) -> serde_json::Value {
     let mut providers = serde_json::Map::new();
     for cap in CAPS {
-        let p = provider_ref(&state.config, cap);
-        let base = effective(map, &k(cap, "base"), &p.base);
-        let key = effective(map, &k(cap, "key"), &p.key);
-        let model = effective(map, &k(cap, "model"), &p.model);
+        let p = provider_ref(cfg, cap);
         providers.insert(
             cap.to_string(),
             serde_json::json!({
-                "base": base,
-                "api_key_masked": mask_key(&key),
-                "api_key_set": !key.is_empty(),
-                "model": model,
+                "base": p.base,
+                "api_key_masked": mask_key(&p.key),
+                "api_key_set": !p.key.is_empty(),
+                "model": p.model,
             }),
         );
     }
 
-    let llm = state.llm();
-    let llm = llm.as_deref();
+    let llm = LlmClient::from_config(cfg);
+    let llm = llm.as_ref();
     serde_json::json!({
         "providers": providers,
         "active": {
@@ -131,9 +124,15 @@ fn settings_json(state: &AppState, map: &HashMap<String, String>) -> serde_json:
     })
 }
 
-async fn get_ai_settings(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
-    let map = load_map(&state.pool).await.map_err(AppError::Internal)?;
-    Ok(Json(settings_json(&state, &map)))
+async fn get_ai_settings(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let map = load_user_ai_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
+    let cfg = effective_cfg(&state, &map);
+    Ok(Json(settings_json(&cfg)))
 }
 
 #[derive(Deserialize, Default)]
@@ -159,12 +158,19 @@ struct SaveAiSettings {
     vision: ProviderInput,
 }
 
-async fn upsert_setting(pool: &PgPool, key: &str, value: &str) -> AppResult<()> {
+async fn upsert_setting(
+    pool: &PgPool,
+    user_id: uuid::Uuid,
+    key: &str,
+    value: &str,
+) -> AppResult<()> {
+    let storage_key = format!("ai.{key}");
     sqlx::query(
-        "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+        "INSERT INTO user_settings (user_id, key, value, updated_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
     )
-    .bind(key)
+    .bind(user_id)
+    .bind(&storage_key)
     .bind(value)
     .execute(pool)
     .await?;
@@ -173,9 +179,12 @@ async fn upsert_setting(pool: &PgPool, key: &str, value: &str) -> AppResult<()> 
 
 async fn save_ai_settings(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(body): Json<SaveAiSettings>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut map = load_map(&state.pool).await.map_err(AppError::Internal)?;
+    let mut map = load_user_ai_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
 
     let inputs: [(&str, &ProviderInput); 4] = [
         ("chat", &body.chat),
@@ -186,29 +195,32 @@ async fn save_ai_settings(
     for (cap, input) in inputs {
         if let Some(base) = &input.base {
             let v = normalize_base(base);
-            upsert_setting(&state.pool, &k(cap, "base"), &v).await?;
+            upsert_setting(&state.pool, user_id, &k(cap, "base"), &v).await?;
             map.insert(k(cap, "base"), v);
         }
         if let Some(model) = &input.model {
             let v = model.trim().to_string();
-            upsert_setting(&state.pool, &k(cap, "model"), &v).await?;
+            upsert_setting(&state.pool, user_id, &k(cap, "model"), &v).await?;
             map.insert(k(cap, "model"), v);
         }
         if let Some(secret) = input.api_key.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            upsert_setting(&state.pool, &k(cap, "key"), secret).await?;
+            upsert_setting(&state.pool, user_id, &k(cap, "key"), secret).await?;
             map.insert(k(cap, "key"), secret.to_string());
         }
     }
 
-    // 热更新：重建 LlmClient 并替换到运行中的状态
-    let mut new_cfg = state.config.clone();
-    apply_map(&mut new_cfg, &map);
-    let client = LlmClient::from_config(&new_cfg).map(Arc::new);
+    // 热更新当前用户的 AI 客户端（同一账号其他设备下次请求即读取新配置）
+    let cfg = effective_cfg(&state, &map);
+    let client = LlmClient::from_config(&cfg).map(Arc::new);
     let configured = client.is_some();
-    state.set_llm(client);
+    state.set_llm_for(user_id, client);
 
-    tracing::info!("AI 设置已更新（{}）", if configured { "已启用" } else { "未配置任何能力，已停用" });
-    Ok(Json(settings_json(&state, &map)))
+    tracing::info!(
+        "用户 AI 配置已更新 user={}（{}）",
+        user_id,
+        if configured { "已启用" } else { "未配置任何能力，已停用" }
+    );
+    Ok(Json(settings_json(&cfg)))
 }
 
 #[cfg(test)]
@@ -379,11 +391,13 @@ async fn test_capability(client: &LlmClient, cap: &str) -> serde_json::Value {
 /// 测试连接：用表单里当前填写的值（不保存）实际调用一次对应服务商的接口
 async fn test_ai_settings(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(body): Json<TestAiSettings>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let map = load_map(&state.pool).await.map_err(AppError::Internal)?;
-    let mut cfg = state.config.clone();
-    apply_map(&mut cfg, &map);
+    let map = load_user_ai_map(&state.pool, user_id)
+        .await
+        .map_err(AppError::Internal)?;
+    let mut cfg = effective_cfg(&state, &map);
     apply_inputs(
         &mut cfg,
         &[

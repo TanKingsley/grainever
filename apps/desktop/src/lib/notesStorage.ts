@@ -3,6 +3,7 @@ import { CATS, type Fragment } from '@grainever/core';
 
 const DIR_KEY = 'grainever-storage-dir';
 const AUTO_KEY = 'grainever-auto-export';
+const EXPORT_PRIVATE_KEY = 'grainever-export-private';
 const EXPORTED_KEY = 'grainever-exported-ids';
 
 export function getStorageDir(): string {
@@ -33,6 +34,23 @@ export function getAutoExport(): boolean {
 export function setAutoExport(on: boolean) {
   try {
     localStorage.setItem(AUTO_KEY, on ? 'true' : 'false');
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 导出 Markdown 时是否同时包含私密碎片（默认关闭） */
+export function getExportPrivate(): boolean {
+  try {
+    return localStorage.getItem(EXPORT_PRIVATE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setExportPrivate(on: boolean) {
+  try {
+    localStorage.setItem(EXPORT_PRIVATE_KEY, on ? 'true' : 'false');
   } catch {
     /* 忽略 */
   }

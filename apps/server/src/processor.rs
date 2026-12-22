@@ -3,6 +3,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::ai::classify::classify;
 use crate::models::{Category, Fragment};
 use crate::routes::ask::ensure_embedding;
 use crate::routes::capture::fetch_and_summarize;
@@ -17,10 +18,12 @@ pub async fn process_fragment(state: AppState, id: Uuid, user_id: Uuid) {
 
 /// 异步加工并返回完成后的碎片（供微信公众号主动推送等需要拿到结果的调用方使用）
 pub async fn process_fragment_and_get(state: AppState, id: Uuid, user_id: Uuid) -> Option<Fragment> {
-    match process_inner(&state, id).await {
+    match process_inner(&state, id, user_id).await {
         Ok(Some(done)) => {
             broadcast_fragment(&state, user_id, "upsert", &done);
-            if !done.is_private && state.llm().map(|l| l.has_embed()).unwrap_or(false) {
+            if !done.is_private
+                && state.llm_for(user_id).await.map(|l| l.has_embed()).unwrap_or(false)
+            {
                 let st = state.clone();
                 let frag = done.clone();
                 tokio::spawn(async move {
@@ -56,7 +59,7 @@ pub async fn process_fragment_and_get(state: AppState, id: Uuid, user_id: Uuid) 
     }
 }
 
-async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Fragment>> {
+async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Result<Option<Fragment>> {
     let Some(frag) = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments WHERE id = $1 AND deleted_at IS NULL",
     )
@@ -175,7 +178,7 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
             if let (Some(key), Some(storage)) = (meta_str(&meta, "audioKey"), state.storage.as_ref()) {
                 match storage.get(&key).await {
                     Ok((bytes, ct)) => {
-                        let llm_arc = state.llm();
+                        let llm_arc = state.llm_for(user_id).await;
                         if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_asr()) {
                             let mime = ct.split(';').next().unwrap_or(&ct).to_string();
                             let filename = key.rsplit('/').next().unwrap_or("voice.m4a").to_string();
@@ -231,7 +234,7 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
             if let (Some(key), Some(storage)) = (meta_str(&meta, "ocrKey"), state.storage.as_ref()) {
                 match storage.get(&key).await {
                     Ok((bytes, ct)) => {
-                        let llm_arc = state.llm();
+                        let llm_arc = state.llm_for(user_id).await;
                         if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_vision()) {
                             let mime = ct.split(';').next().unwrap_or(&ct).to_string();
                             match llm.describe_image(&bytes, &mime).await {
@@ -285,7 +288,7 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
             let supplement = meta_str(&meta, "supplement").unwrap_or_default();
             let supplement = supplement.trim().to_string();
             if !url.is_empty() {
-                match fetch_and_summarize(state, &url).await {
+                match fetch_and_summarize(state, user_id, &url).await {
                     Ok(info) => {
                         let base = if info.summary.is_empty() {
                             info.title.clone()
@@ -337,7 +340,22 @@ async fn process_inner(state: &AppState, id: Uuid) -> anyhow::Result<Option<Frag
     } else {
         raw_text.clone()
     };
-    let c = state.ai.understand(&text_for_ai, &kind).await;
+    let c = if let Some(llm) = state
+        .llm_for(user_id)
+        .await
+        .as_deref()
+        .filter(|l| l.has_chat())
+    {
+        match llm.understand(&text_for_ai, &kind).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("LLM 理解失败，降级为规则版: {e}");
+                classify(&text_for_ai, &kind)
+            }
+        }
+    } else {
+        classify(&text_for_ai, &kind)
+    };
     let final_cat = override_cat.or(Some(c.cat));
     let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
 

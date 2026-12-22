@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::env;
 
 use uuid::Uuid;
@@ -46,6 +47,21 @@ pub struct Config {
     pub auth_required: bool,
     /// 开发模式：请求验证码时直接把验证码返回给客户端（上线接短信/邮件前使用）
     pub auth_dev_mode: bool,
+    /// 公网部署时允许的浏览器来源（逗号分隔）；为空表示开发期放开所有来源
+    pub cors_origins: Vec<String>,
+    // 平台级 SMTP（登录/注册邮箱验证码使用）
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_user: String,
+    pub smtp_pass: String,
+    pub smtp_from: String,
+}
+
+impl Config {
+    /// 是否已配置平台级邮件发送
+    pub fn email_otp_ready(&self) -> bool {
+        !self.smtp_host.is_empty() && !self.smtp_from.is_empty()
+    }
 }
 
 /// 规范化 API Base：允许用户直接粘贴完整的接口地址（如 https://api.deepseek.com/chat/completions），
@@ -67,6 +83,27 @@ pub fn normalize_base(input: &str) -> String {
         }
     }
     b
+}
+
+/// 把用户保存的 AI 配置（键为 chat.base / chat.key / ...）叠加到 Config 上
+pub fn apply_provider_map(cfg: &mut Config, map: &HashMap<String, String>) {
+    for cap in ["chat", "embed", "asr", "vision"] {
+        let p = match cap {
+            "chat" => &mut cfg.ai_chat,
+            "embed" => &mut cfg.ai_embed,
+            "asr" => &mut cfg.ai_asr,
+            _ => &mut cfg.ai_vision,
+        };
+        if let Some(v) = map.get(&format!("{cap}.base")) {
+            p.base = normalize_base(v);
+        }
+        if let Some(v) = map.get(&format!("{cap}.key")) {
+            p.key = v.clone();
+        }
+        if let Some(v) = map.get(&format!("{cap}.model")) {
+            p.model = v.clone();
+        }
+    }
 }
 
 fn provider(
@@ -118,6 +155,27 @@ impl Config {
             jwt_secret: env::var("JWT_SECRET").unwrap_or_else(|_| "grainever-dev-secret-change-me".into()),
             auth_required: env::var("AUTH_REQUIRED").map(|v| v == "true" || v == "1").unwrap_or(false),
             auth_dev_mode: env::var("AUTH_DEV_MODE").map(|v| v != "false" && v != "0").unwrap_or(true),
+            cors_origins: env::var("CORS_ORIGINS")
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().trim_end_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            smtp_host: env::var("SMTP_HOST").unwrap_or_default().trim().to_string(),
+            smtp_port: env::var("SMTP_PORT")
+                .ok()
+                .and_then(|s| s.trim().parse::<u16>().ok())
+                .unwrap_or(465),
+            smtp_user: env::var("SMTP_USER").unwrap_or_default().trim().to_string(),
+            smtp_pass: env::var("SMTP_PASS").unwrap_or_default(),
+            smtp_from: {
+                let from = env::var("SMTP_FROM").unwrap_or_default().trim().to_string();
+                if from.is_empty() {
+                    env::var("SMTP_USER").unwrap_or_default().trim().to_string()
+                } else {
+                    from
+                }
+            },
         })
     }
 }
@@ -163,5 +221,11 @@ pub(crate) fn test_config() -> Config {
         jwt_secret: "test-secret".into(),
         auth_required: false,
         auth_dev_mode: true,
+        cors_origins: Vec::new(),
+        smtp_host: String::new(),
+        smtp_port: 465,
+        smtp_user: String::new(),
+        smtp_pass: String::new(),
+        smtp_from: String::new(),
     }
 }

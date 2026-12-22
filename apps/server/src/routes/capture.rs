@@ -81,8 +81,14 @@ async fn upload_file(
 
 async fn get_file(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Path(key): Path<String>,
 ) -> AppResult<Response> {
+    // 文件 key 格式为 {user_id}/uploads/...，只允许访问自己上传的文件
+    let prefix = format!("{user_id}/");
+    if !key.starts_with(&prefix) || key.contains("..") {
+        return Err(AppError::Forbidden("无权访问该文件".into()));
+    }
     let storage = state
         .storage
         .as_ref()
@@ -195,14 +201,19 @@ fn looks_like_html(s: &str) -> bool {
 
 async fn fetch_link(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(req): Json<FetchLinkReq>,
 ) -> AppResult<Json<LinkInfo>> {
-    let info = fetch_and_summarize(&state, &req.url).await?;
+    let info = fetch_and_summarize(&state, user_id, &req.url).await?;
     Ok(Json(info))
 }
 
 /// 抓取网页正文并交给对话模型总结（同步接口与异步加工任务共用）
-pub async fn fetch_and_summarize(state: &AppState, raw_url: &str) -> AppResult<LinkInfo> {
+pub async fn fetch_and_summarize(
+    state: &AppState,
+    user_id: uuid::Uuid,
+    raw_url: &str,
+) -> AppResult<LinkInfo> {
     let url = raw_url.trim().to_string();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(AppError::BadRequest("链接需要以 http:// 或 https:// 开头".into()));
@@ -291,7 +302,7 @@ pub async fn fetch_and_summarize(state: &AppState, raw_url: &str) -> AppResult<L
     let mut ai_summarized = false;
     let has_text = body_chars >= 40 || meta_desc.chars().count() >= 20;
     if has_text {
-        let llm_arc = state.llm();
+        let llm_arc = state.llm_for(user_id).await;
         if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
             let source_text = if body_chars >= 200 {
                 body_text.clone()
@@ -453,13 +464,14 @@ struct TextResp {
 /// 图片 / 白板理解：提取文字与要点
 async fn ocr_image(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(req): Json<KeyReq>,
 ) -> AppResult<Json<TextResp>> {
     let storage = state
         .storage
         .as_ref()
         .ok_or_else(|| AppError::BadRequest("对象存储未连接".into()))?;
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     let llm = match llm_arc.as_deref().filter(|l| l.has_vision()) {
         Some(l) => l,
         None => {
@@ -489,13 +501,14 @@ async fn ocr_image(
 /// 语音转写
 async fn transcribe_audio(
     State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
     Json(req): Json<KeyReq>,
 ) -> AppResult<Json<TextResp>> {
     let storage = state
         .storage
         .as_ref()
         .ok_or_else(|| AppError::BadRequest("对象存储未连接".into()))?;
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     let llm = match llm_arc.as_deref().filter(|l| l.has_asr()) {
         Some(l) => l,
         None => {

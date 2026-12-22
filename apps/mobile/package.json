@@ -2,7 +2,7 @@
   "name": "@grainever/mobile",
   "version": "0.1.0",
   "private": true,
-  "main": "node_modules/expo/AppEntry.js",
+  "main": "index.js",
   "scripts": {
     "start": "expo start",
     "android": "expo start --android",
@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@babel/runtime": "7.29.20",
     "@grainever/core": "workspace:*",
     "@react-native-async-storage/async-storage": "1.23.1",
     "expo": "~51.0.0",

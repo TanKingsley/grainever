@@ -19,6 +19,8 @@ pub fn public_router() -> Router<AppState> {
         .route("/api/v1/auth/request-otp", post(request_otp))
         .route("/api/v1/auth/verify", post(verify_otp))
         .route("/api/v1/auth/password", post(login_password))
+        .route("/api/v1/auth/register", post(register_password))
+        .route("/api/v1/auth/status", get(auth_status))
 }
 
 /// 需要登录态的路由
@@ -110,6 +112,14 @@ fn hash_code(target: &str, code: &str) -> String {
     out.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+async fn auth_status(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "auth_required": state.config.auth_required,
+        "email_otp_enabled": state.config.email_otp_ready(),
+        "sms_otp_enabled": false,
+    }))
+}
+
 #[derive(Deserialize)]
 struct RequestOtp {
     target: String,
@@ -128,11 +138,32 @@ async fn request_otp(
     Json(req): Json<RequestOtp>,
 ) -> AppResult<Json<RequestOtpResp>> {
     let target = normalize_target(&req.target);
-    let looks_email = target.contains('@') && target.len() >= 5;
-    let digits: String = target.chars().filter(|c| c.is_ascii_digit()).collect();
-    let looks_phone = digits.len() >= 7 && digits.len() == target.trim_start_matches('+').len();
-    if !looks_email && !looks_phone {
-        return Err(AppError::BadRequest("请输入有效的邮箱或手机号".into()));
+    let looks_email = validate_account_target(&target)?;
+
+    // 频率限制：同一目标 60 秒内只允许发送一次
+    let recent: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM otp_codes WHERE target = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&target)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(t) = recent {
+        if Utc::now() - t < Duration::seconds(60) {
+            return Err(AppError::BadRequest("发送过于频繁，请 60 秒后再试".into()));
+        }
+    }
+
+    if !state.config.auth_dev_mode {
+        if !looks_email {
+            return Err(AppError::BadRequest(
+                "暂未接入短信验证码，请使用邮箱验证码或密码登录".into(),
+            ));
+        }
+        if !state.config.email_otp_ready() {
+            return Err(AppError::BadRequest(
+                "服务端尚未配置邮件发送（SMTP），请使用密码登录/注册".into(),
+            ));
+        }
     }
 
     let u = Uuid::new_v4();
@@ -146,26 +177,44 @@ async fn request_otp(
         .execute(&state.pool)
         .await?;
 
-    sqlx::query("INSERT INTO otp_codes (target, code_hash, expires_at) VALUES ($1, $2, $3)")
-        .bind(&target)
-        .bind(&code_hash)
-        .bind(expires_at)
-        .execute(&state.pool)
-        .await?;
+    let otp_id: Uuid = sqlx::query(
+        "INSERT INTO otp_codes (target, code_hash, expires_at) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(&target)
+    .bind(&code_hash)
+    .bind(expires_at)
+    .fetch_one(&state.pool)
+    .await?
+    .get("id");
 
     if state.config.auth_dev_mode {
         tracing::info!("[开发模式] 给 {target} 的验证码：{code}");
-        Ok(Json(RequestOtpResp {
+        return Ok(Json(RequestOtpResp {
             ok: true,
             dev_code: Some(code),
-        }))
-    } else {
-        // TODO: 接入短信 / 邮件服务商
-        tracing::warn!("未接入短信/邮件服务商，验证码仅在关闭 AUTH_DEV_MODE 前需先对接发送渠道");
+        }));
+    }
+
+    if looks_email {
+        if let Err(e) = crate::notify::send_otp_code(&state.config, &target, &code).await {
+            let _ = sqlx::query("DELETE FROM otp_codes WHERE id = $1")
+                .bind(otp_id)
+                .execute(&state.pool)
+                .await;
+            tracing::warn!("[验证码] 发送邮件失败 to={}: {}", target, e);
+            return Err(AppError::BadRequest(
+                "验证码邮件发送失败，请稍后重试或使用密码登录".into(),
+            ));
+        }
+        tracing::info!("[验证码] 已发送邮箱验证码 to={}", target);
         Ok(Json(RequestOtpResp {
             ok: true,
             dev_code: None,
         }))
+    } else {
+        Err(AppError::BadRequest(
+            "暂未接入短信验证码，请使用邮箱验证码或密码登录".into(),
+        ))
     }
 }
 
@@ -269,7 +318,7 @@ async fn finish_login(
 ) -> AppResult<Json<VerifyResp>> {
     // 登记 / 更新设备
     let platform = platform.unwrap_or_else(|| "macos".into());
-    let platform = if ["macos", "windows", "ios", "android", "web"].contains(&platform.as_str()) {
+    let platform = if ["macos", "windows", "linux", "ios", "android", "web"].contains(&platform.as_str()) {
         platform
     } else {
         "macos".into()
@@ -355,6 +404,104 @@ async fn login_password(
     if !ok {
         return Err(AppError::BadRequest("账号或密码不正确".into()));
     }
+    finish_login(
+        &state,
+        user_id,
+        req.device_name,
+        req.platform,
+        req.device_id,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+struct PasswordRegisterReq {
+    target: String,
+    password: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    device_name: Option<String>,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    device_id: Option<Uuid>,
+}
+
+fn validate_account_target(target: &str) -> AppResult<bool> {
+    // 返回 true 表示邮箱，false 表示手机号
+    let looks_email = target.contains('@') && target.len() >= 5 && !target.starts_with('@') && !target.ends_with('@');
+    let digits: String = target.chars().filter(|c| c.is_ascii_digit()).collect();
+    let looks_phone = digits.len() >= 7 && digits.len() == target.trim_start_matches('+').len();
+    if !looks_email && !looks_phone {
+        return Err(AppError::BadRequest("请输入有效的邮箱或手机号".into()));
+    }
+    Ok(looks_email)
+}
+
+async fn register_password(
+    State(state): State<AppState>,
+    Json(req): Json<PasswordRegisterReq>,
+) -> AppResult<Json<VerifyResp>> {
+    let target = normalize_target(&req.target);
+    let is_email = validate_account_target(&target)?;
+    let pw = req.password;
+    let len = pw.chars().count();
+    if len < 6 {
+        return Err(AppError::BadRequest("密码至少 6 位".into()));
+    }
+    if len > 128 {
+        return Err(AppError::BadRequest("密码不能超过 128 位".into()));
+    }
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(32).collect::<String>())
+        .unwrap_or_else(|| {
+            if is_email {
+                target.split('@').next().unwrap_or("拾穗用户").to_string()
+            } else {
+                "拾穗用户".to_string()
+            }
+        });
+    let existing = sqlx::query("SELECT id FROM users WHERE email = $1 OR phone = $1 LIMIT 1")
+        .bind(&target)
+        .fetch_optional(&state.pool)
+        .await?;
+    if existing.is_some() {
+        return Err(AppError::BadRequest("该账号已注册，请直接登录".into()));
+    }
+    let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+    let inserted = if is_email {
+        sqlx::query(
+            "INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3)
+             ON CONFLICT (email) DO NOTHING RETURNING id",
+        )
+        .bind(&target)
+        .bind(&display_name)
+        .bind(&hash)
+        .fetch_optional(&state.pool)
+        .await?
+    } else {
+        sqlx::query(
+            "INSERT INTO users (phone, display_name, password_hash) VALUES ($1, $2, $3)
+             ON CONFLICT (phone) DO NOTHING RETURNING id",
+        )
+        .bind(&target)
+        .bind(&display_name)
+        .bind(&hash)
+        .fetch_optional(&state.pool)
+        .await?
+    };
+    let Some(row) = inserted else {
+        return Err(AppError::BadRequest("该账号已注册，请直接登录".into()));
+    };
+    let user_id: Uuid = row.get("id");
+    tracing::info!("[账户] 新用户注册成功 user={}", user_id);
     finish_login(
         &state,
         user_id,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   FlatList,
   Image,
   Modal,
@@ -18,7 +19,17 @@ import { Audio } from 'expo-av';
 import * as ImagePicker from 'expo-image-picker';
 import type { Category, Fragment } from '@grainever/core';
 import { CATS } from '@grainever/core';
-import { api, fileUrl, loadToken, setToken } from './src/api';
+import {
+  api,
+  fileUrl,
+  getApiBase,
+  initApiBase,
+  loadToken,
+  onUnauthorized,
+  setApiBase,
+  setToken,
+  testServer,
+} from './src/api';
 import { catColor, catLabel, fmtTime, T } from './src/theme';
 
 type Tab = 'capture' | 'timeline' | 'search' | 'weekly';
@@ -30,18 +41,25 @@ const TABS: { k: Tab; label: string }[] = [
   { k: 'weekly', label: '周报' },
 ];
 
+type AuthStatus = { auth_required: boolean; email_otp_enabled: boolean; sms_otp_enabled: boolean };
+
 export default function App() {
   const [fragments, setFragments] = useState<Fragment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [tab, setTab] = useState<Tab>('capture');
   const [loggedIn, setLoggedIn] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
+  const [gate, setGate] = useState<'checking' | 'login' | 'app'>('checking');
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [gateErr, setGateErr] = useState('');
 
   const refresh = useCallback(async () => {
     try {
       const list = await api.listFragments();
-      setFragments(list);
+      // 私密碎片只属于隐私空间，不在移动端普通页面展示
+      setFragments(list.filter((f) => !f.is_private));
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : '连接服务端失败，请确认后端已启动且地址正确');
@@ -50,17 +68,105 @@ export default function App() {
     }
   }, []);
 
-  useEffect(() => {
-    void (async () => {
+  const checkGate = useCallback(async () => {
+    setGate('checking');
+    try {
+      const st = await api.authStatus();
+      setAuthStatus(st);
       const t = await loadToken();
       setLoggedIn(!!t);
+      if (st.auth_required && !t) {
+        setGateErr('');
+        setLoading(false);
+        setGate('login');
+        return;
+      }
+      setGateErr('');
+      setGate('app');
       await refresh();
-    })();
+    } catch (e) {
+      setGateErr(e instanceof Error ? e.message : '无法连接服务器，请检查服务器地址');
+      setLoading(false);
+      setGate('login');
+    }
   }, [refresh]);
 
+  useEffect(() => {
+    void (async () => {
+      await initApiBase();
+      await checkGate();
+    })();
+  }, [checkGate]);
+
+  useEffect(() => {
+    const off = onUnauthorized(() => {
+      void setToken(null);
+      setLoggedIn(false);
+      setGateErr('登录状态已失效，请重新登录');
+      setGate('login');
+    });
+    return off;
+  }, []);
+
+  // 回到前台或保持打开时定时刷新，接收其他设备写入的碎片
+  useEffect(() => {
+    if (gate !== 'app' || !loggedIn) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refresh();
+    });
+    const timer = setInterval(() => {
+      void refresh();
+    }, 30000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [gate, loggedIn, refresh]);
+
   const onCreated = (f: Fragment) => {
+    if (f.is_private) {
+      setNotice('该内容已归入隐私空间，移动端暂不展示');
+      return;
+    }
+    setNotice('');
     setFragments((fs) => [f, ...fs]);
   };
+
+  if (gate === 'checking') {
+    return (
+      <SafeAreaView style={s.root}>
+        <StatusBar barStyle="dark-content" backgroundColor={T.paper} />
+        <View style={s.center}>
+          <ActivityIndicator color={T.pine} />
+          <Text style={s.gateHint}>正在连接服务器…</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (gate === 'login') {
+    return (
+      <LoginScreen
+        status={authStatus}
+        initialError={gateErr}
+        onLoggedIn={async () => {
+          setGateErr('');
+          setError('');
+          setLoggedIn(true);
+          setGate('app');
+          await refresh();
+        }}
+        onServerChanged={async () => {
+          await checkGate();
+        }}
+        onSkipLocal={() => {
+          setGateErr('');
+          setGate('app');
+          void refresh();
+        }}
+      />
+    );
+  }
 
   return (
     <SafeAreaView style={s.root}>
@@ -76,11 +182,12 @@ export default function App() {
           </View>
         </View>
         <TouchableOpacity style={s.loginBtn} onPress={() => setShowLogin(true)}>
-          <Text style={s.loginBtnText}>{loggedIn ? '已登录' : '登录'}</Text>
+          <Text style={s.loginBtnText}>{loggedIn ? '已登录' : '本地模式'}</Text>
         </TouchableOpacity>
       </View>
 
       {error ? <Text style={s.error}>{error}</Text> : null}
+      {notice ? <Text style={s.notice}>{notice}</Text> : null}
 
       <View style={s.body}>
         {tab === 'capture' && (
@@ -113,8 +220,12 @@ export default function App() {
         onLogout={async () => {
           await setToken(null);
           setLoggedIn(false);
+          setFragments([]);
+          setError('');
+          setNotice('');
           setShowLogin(false);
-          await refresh();
+          setGateErr('');
+          setGate('login');
         }}
       />
     </SafeAreaView>
@@ -373,7 +484,7 @@ function SearchScreen() {
     try {
       const res = await api.ask(text);
       setAnswer(res.answer);
-      setHits(res.hits);
+      setHits(res.hits.filter((h) => !h.is_private));
       setAsked(true);
     } catch (e) {
       setAnswer(e instanceof Error ? e.message : '检索失败');
@@ -498,6 +609,337 @@ function WeeklyScreen({ fragments }: { fragments: Fragment[] }) {
   );
 }
 
+/* ---------------- 全屏登录页 ---------------- */
+function LoginScreen({
+  status,
+  initialError,
+  onLoggedIn,
+  onServerChanged,
+  onSkipLocal,
+}: {
+  status: AuthStatus | null;
+  initialError?: string;
+  onLoggedIn: () => void | Promise<void>;
+  onServerChanged: () => void | Promise<void>;
+  onSkipLocal?: () => void;
+}) {
+  const [mode, setMode] = useState<'password' | 'register' | 'email'>('password');
+  const [target, setTarget] = useState('');
+  const [password, setPassword] = useState('');
+  const [regConfirm, setRegConfirm] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+  const [err, setErr] = useState(initialError ?? '');
+  const [notice, setNotice] = useState('');
+  const [showServer, setShowServer] = useState(false);
+  const [serverDraft, setServerDraft] = useState(getApiBase());
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverMsg, setServerMsg] = useState('');
+  const [serverErr, setServerErr] = useState('');
+
+  useEffect(() => {
+    if (initialError) setErr(initialError);
+  }, [initialError]);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setInterval(() => setCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(t);
+  }, [cooldown]);
+
+  const finish = async (r: { token: string }) => {
+    await setToken(r.token);
+    await onLoggedIn();
+  };
+
+  const sendCode = async () => {
+    if (!target.trim() || sending || cooldown > 0) return;
+    if (status && !status.email_otp_enabled) {
+      setErr('当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册');
+      return;
+    }
+    setSending(true);
+    setErr('');
+    setNotice('');
+    try {
+      const r = await api.requestOtp(target.trim());
+      if (r.dev_code) {
+        setCode(r.dev_code);
+        setNotice('开发模式：验证码已自动填入');
+      } else {
+        setNotice('验证码已发送至邮箱，10 分钟内有效');
+      }
+      setCooldown(60);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '验证码发送失败');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const submit = async () => {
+    if (busy) return;
+    if (!target.trim()) {
+      setErr(mode === 'email' ? '请输入邮箱地址' : '请输入邮箱或手机号');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    setNotice('');
+    try {
+      if (mode === 'email') {
+        if (!code.trim()) {
+          setErr('请输入邮箱验证码');
+          return;
+        }
+        const r = await api.verifyOtp(target.trim(), code.trim());
+        await finish(r);
+      } else if (mode === 'register') {
+        if (password.length < 6) {
+          setErr('密码至少 6 位');
+          return;
+        }
+        if (password !== regConfirm) {
+          setErr('两次输入的密码不一致');
+          return;
+        }
+        const r = await api.registerPassword({ target: target.trim(), password });
+        await finish(r);
+      } else {
+        if (!password) {
+          setErr('请输入密码');
+          return;
+        }
+        const r = await api.loginPassword(target.trim(), password);
+        await finish(r);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveServer = async () => {
+    if (serverBusy) return;
+    setServerBusy(true);
+    setServerErr('');
+    setServerMsg('');
+    try {
+      const v = await testServer(serverDraft);
+      await setApiBase(v);
+      setServerDraft(getApiBase());
+      setShowServer(false);
+      setServerMsg(`已连接到 ${getApiBase()}`);
+      setErr('');
+      setNotice('');
+      await onServerChanged();
+    } catch (e) {
+      setServerErr(e instanceof Error ? e.message : '无法连接该服务器');
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  const emailDisabled = !status?.email_otp_enabled;
+
+  return (
+    <SafeAreaView style={s.loginRoot}>
+      <StatusBar barStyle="dark-content" backgroundColor={T.paper} />
+      <ScrollView
+        contentContainerStyle={s.loginScroll}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={s.loginBrand}>
+          <View style={s.loginBrandRow}>
+            <View style={s.loginLogo}>
+              <Text style={s.loginLogoText}>拾</Text>
+            </View>
+            <View>
+              <Text style={s.loginBrandName}>拾穗</Text>
+              <Text style={s.loginBrandSub}>GRAINEVER · 碎片沉淀助手</Text>
+            </View>
+          </View>
+          <Text style={s.loginTagline}>{'把随手丢下的碎片，\n沉淀成随时可取的记忆。'}</Text>
+          <Text style={s.loginBrandDesc}>
+            登录后，桌面端、手机端与微信消息源共享同一个云端碎片库；所有内容按账号隔离。
+          </Text>
+        </View>
+
+        <View style={s.loginCard}>
+          <Text style={s.loginCardTitle}>
+            {mode === 'register' ? '创建你的账号' : mode === 'email' ? '用邮箱验证码登录' : '登录拾穗'}
+          </Text>
+          <View style={s.modalTabs}>
+            {(
+              [
+                ['password', '密码登录'],
+                ['register', '注册账号'],
+                ['email', '邮箱验证码'],
+              ] as const
+            ).map(([k, label]) => (
+              <TouchableOpacity
+                key={k}
+                style={[s.modalTab, mode === k && s.modalTabOn]}
+                onPress={() => {
+                  setMode(k);
+                  setErr('');
+                  setNotice('');
+                }}
+              >
+                <Text style={[s.modalTabText, mode === k && s.modalTabTextOn]}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <TextInput
+            style={s.modalInput}
+            placeholder={mode === 'email' ? '邮箱地址' : '邮箱或手机号'}
+            placeholderTextColor={T.ink3}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType={mode === 'email' ? 'email-address' : 'default'}
+            value={target}
+            onChangeText={setTarget}
+            editable={!busy}
+          />
+
+          {mode === 'email' ? (
+            <>
+              <View style={s.modalRow}>
+                <TextInput
+                  style={[s.modalInput, { flex: 1, marginBottom: 0 }]}
+                  placeholder="6 位验证码"
+                  placeholderTextColor={T.ink3}
+                  keyboardType="number-pad"
+                  value={code}
+                  onChangeText={setCode}
+                  editable={!busy}
+                />
+                <TouchableOpacity
+                  style={[s.ghostBtn, (sending || cooldown > 0 || emailDisabled || !target.trim()) && { opacity: 0.45 }]}
+                  disabled={sending || cooldown > 0 || emailDisabled || !target.trim() || busy}
+                  onPress={() => void sendCode()}
+                >
+                  <Text style={s.ghostBtnText}>
+                    {sending ? '发送中…' : cooldown > 0 ? `${cooldown}s` : '获取验证码'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              {emailDisabled ? (
+                <Text style={s.hint}>当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册。</Text>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <TextInput
+                style={s.modalInput}
+                placeholder={mode === 'register' ? '设置密码（至少 6 位）' : '输入密码'}
+                placeholderTextColor={T.ink3}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={password}
+                onChangeText={setPassword}
+                editable={!busy}
+              />
+              {mode === 'register' ? (
+                <TextInput
+                  style={s.modalInput}
+                  placeholder="再次输入密码"
+                  placeholderTextColor={T.ink3}
+                  secureTextEntry
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={regConfirm}
+                  onChangeText={setRegConfirm}
+                  editable={!busy}
+                />
+              ) : null}
+            </>
+          )}
+
+          {err ? <Text style={s.hintErr}>{err}</Text> : null}
+          {notice ? <Text style={s.hintOk}>{notice}</Text> : null}
+
+          <TouchableOpacity
+            style={[s.primaryBtn, busy && { opacity: 0.55 }]}
+            disabled={busy}
+            onPress={() => void submit()}
+          >
+            <Text style={s.primaryBtnText}>
+              {busy
+                ? mode === 'register'
+                  ? '注册中…'
+                  : '请稍候…'
+                : mode === 'register'
+                  ? '注册并进入'
+                  : '登录'}
+            </Text>
+          </TouchableOpacity>
+
+          <View style={s.serverCard}>
+            <View style={s.serverHead}>
+              <Text style={s.serverLabel}>服务器</Text>
+              <Text style={s.serverUrl} numberOfLines={1}>
+                {getApiBase()}
+              </Text>
+              <TouchableOpacity
+                style={s.smallBtn}
+                onPress={() => {
+                  setShowServer((v) => !v);
+                  setServerDraft(getApiBase());
+                  setServerErr('');
+                }}
+              >
+                <Text style={s.smallBtnText}>{showServer ? '收起' : '修改'}</Text>
+              </TouchableOpacity>
+            </View>
+            {showServer ? (
+              <>
+                <TextInput
+                  style={s.modalInput}
+                  placeholder="https://api.example.com"
+                  placeholderTextColor={T.ink3}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={serverDraft}
+                  onChangeText={setServerDraft}
+                  editable={!serverBusy}
+                />
+                <View style={s.modalRow}>
+                  <TouchableOpacity
+                    style={[s.primaryBtn, (serverBusy || !serverDraft.trim()) && { opacity: 0.55 }]}
+                    disabled={serverBusy || !serverDraft.trim()}
+                    onPress={() => void saveServer()}
+                  >
+                    <Text style={s.primaryBtnText}>{serverBusy ? '检测中…' : '保存并测试'}</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : null}
+            {serverMsg ? <Text style={s.hintOk}>{serverMsg}</Text> : null}
+            {serverErr ? <Text style={s.hintErr}>{serverErr}</Text> : null}
+          </View>
+
+          {status && !status.auth_required && onSkipLocal ? (
+            <TouchableOpacity style={s.loginSkipBtn} onPress={onSkipLocal}>
+              <Text style={s.loginSkipText}>不登录，继续以本地单用户模式使用</Text>
+            </TouchableOpacity>
+          ) : null}
+
+          <Text style={s.loginFoot}>
+            本地单用户服务（AUTH_REQUIRED=false）无需登录；公网服务请注册或登录账号。
+          </Text>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
 /* ---------------- 登录 ---------------- */
 function LoginModal({
   visible,
@@ -510,32 +952,48 @@ function LoginModal({
   onLoggedIn: () => void | Promise<void>;
   onLogout: () => void | Promise<void>;
 }) {
+  const [mode, setMode] = useState<'password' | 'register' | 'otp'>('password');
   const [target, setTarget] = useState('');
+  const [password, setPassword] = useState('');
+  const [regConfirm, setRegConfirm] = useState('');
   const [code, setCode] = useState('');
   const [hint, setHint] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
   const [hasToken, setHasToken] = useState(false);
+  const [serverDraft, setServerDraft] = useState(getApiBase());
+  const [showServer, setShowServer] = useState(false);
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverMsg, setServerMsg] = useState('');
+  const [serverErr, setServerErr] = useState('');
 
   useEffect(() => {
     if (visible) {
       void loadToken().then((t) => setHasToken(!!t));
       setErr('');
       setHint('');
+      setServerDraft(getApiBase());
+      setServerErr('');
     }
   }, [visible]);
+
+  const finish = async (r: { token: string }) => {
+    await setToken(r.token);
+    await onLoggedIn();
+  };
 
   const sendCode = async () => {
     if (!target.trim() || busy) return;
     setBusy(true);
     setErr('');
+    setHint('');
     try {
       const r = await api.requestOtp(target.trim());
       if (r.dev_code) {
         setCode(r.dev_code);
         setHint('开发模式：验证码已自动填入');
       } else {
-        setHint('验证码已发送');
+        setHint('验证码已发送（当前服务端尚未接入短信/邮件发送时可能收不到，可改用密码登录/注册）');
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : '发送失败');
@@ -544,73 +1002,231 @@ function LoginModal({
     }
   };
 
-  const verify = async () => {
-    if (!target.trim() || !code.trim() || busy) return;
+  const submit = async () => {
+    if (busy) return;
+    if (!target.trim()) {
+      setErr('请输入邮箱或手机号');
+      return;
+    }
     setBusy(true);
     setErr('');
+    setHint('');
     try {
-      const r = await api.verifyOtp(target.trim(), code.trim());
-      await setToken(r.token);
-      await onLoggedIn();
+      if (mode === 'otp') {
+        if (!code.trim()) {
+          setErr('请输入验证码');
+          return;
+        }
+        const r = await api.verifyOtp(target.trim(), code.trim());
+        await finish(r);
+      } else if (mode === 'register') {
+        if (password.length < 6) {
+          setErr('密码至少 6 位');
+          return;
+        }
+        if (password !== regConfirm) {
+          setErr('两次输入的密码不一致');
+          return;
+        }
+        const r = await api.registerPassword({ target: target.trim(), password });
+        await finish(r);
+      } else {
+        if (!password) {
+          setErr('请输入密码');
+          return;
+        }
+        const r = await api.loginPassword(target.trim(), password);
+        await finish(r);
+      }
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '登录失败');
+      setErr(e instanceof Error ? e.message : '操作失败');
     } finally {
       setBusy(false);
     }
   };
 
+  const saveServer = async () => {
+    if (serverBusy) return;
+    setServerBusy(true);
+    setServerErr('');
+    setServerMsg('');
+    try {
+      const v = await testServer(serverDraft);
+      await setApiBase(v);
+      setServerDraft(v);
+      setShowServer(false);
+      setServerMsg(`已连接到 ${v}`);
+      if (hasToken) {
+        await setToken(null);
+        setHasToken(false);
+        await onLogout();
+      }
+    } catch (e) {
+      setServerErr(e instanceof Error ? e.message : '无法连接该服务器');
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  const serverBlock = (
+    <View style={s.serverCard}>
+      <View style={s.serverHead}>
+        <Text style={s.serverLabel}>服务器</Text>
+        <Text style={s.serverUrl} numberOfLines={1}>
+          {getApiBase()}
+        </Text>
+        <TouchableOpacity
+          style={s.smallBtn}
+          onPress={() => {
+            setShowServer((v) => !v);
+            setServerDraft(getApiBase());
+            setServerErr('');
+          }}
+        >
+          <Text style={s.smallBtnText}>{showServer ? '收起' : '修改'}</Text>
+        </TouchableOpacity>
+      </View>
+      {showServer ? (
+        <>
+          <TextInput
+            style={s.modalInput}
+            placeholder="https://api.example.com"
+            placeholderTextColor={T.ink3}
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={serverDraft}
+            onChangeText={setServerDraft}
+          />
+          {hasToken ? <Text style={s.hint}>切换服务器会退出当前登录</Text> : null}
+          <View style={s.modalRow}>
+            <TouchableOpacity style={s.primaryBtn} disabled={serverBusy} onPress={() => void saveServer()}>
+              <Text style={s.primaryBtnText}>{serverBusy ? '检测中…' : '保存并测试'}</Text>
+            </TouchableOpacity>
+          </View>
+        </>
+      ) : null}
+      {serverMsg ? <Text style={s.hintOk}>{serverMsg}</Text> : null}
+      {serverErr ? <Text style={s.hintErr}>{serverErr}</Text> : null}
+    </View>
+  );
+
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <View style={s.modalBackdrop}>
         <View style={s.modalCard}>
-          <Text style={s.modalTitle}>登录拾穗</Text>
-          {hasToken ? (
-            <>
-              <Text style={s.emptyText}>已登录，退出后会回到未登录状态。</Text>
-              <View style={s.modalRow}>
-                <TouchableOpacity style={s.ghostBtn} onPress={onClose}>
-                  <Text style={s.ghostBtnText}>取消</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={s.primaryBtn} onPress={() => void onLogout()}>
-                  <Text style={s.primaryBtnText}>退出登录</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          ) : (
-            <>
-              <TextInput
-                style={s.modalInput}
-                placeholder="邮箱或手机号"
-                placeholderTextColor={T.ink3}
-                autoCapitalize="none"
-                value={target}
-                onChangeText={setTarget}
-              />
-              <View style={s.modalRow}>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={s.modalContent}
+            showsVerticalScrollIndicator={false}
+          >
+            <Text style={s.modalTitle}>{hasToken ? '账户设置' : '登录拾穗'}</Text>
+            {hasToken ? (
+              <>
+                <Text style={s.emptyText}>已登录当前服务器。</Text>
+                {serverBlock}
+                <View style={s.modalRow}>
+                  <TouchableOpacity style={s.ghostBtn} onPress={onClose}>
+                    <Text style={s.ghostBtnText}>取消</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.primaryBtn} onPress={() => void onLogout()}>
+                    <Text style={s.primaryBtnText}>退出登录</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <>
+                <View style={s.modalTabs}>
+                  {(
+                    [
+                      ['password', '密码登录'],
+                      ['register', '注册账号'],
+                      ['otp', '验证码'],
+                    ] as const
+                  ).map(([k, label]) => (
+                    <TouchableOpacity
+                      key={k}
+                      style={[s.modalTab, mode === k && s.modalTabOn]}
+                      onPress={() => {
+                        setMode(k);
+                        setErr('');
+                        setHint('');
+                      }}
+                    >
+                      <Text style={[s.modalTabText, mode === k && s.modalTabTextOn]}>{label}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
                 <TextInput
-                  style={[s.modalInput, { flex: 1, marginBottom: 0 }]}
-                  placeholder="验证码"
+                  style={s.modalInput}
+                  placeholder="邮箱或手机号"
                   placeholderTextColor={T.ink3}
-                  keyboardType="number-pad"
-                  value={code}
-                  onChangeText={setCode}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={target}
+                  onChangeText={setTarget}
                 />
-                <TouchableOpacity style={s.ghostBtn} disabled={busy} onPress={() => void sendCode()}>
-                  <Text style={s.ghostBtnText}>获取验证码</Text>
-                </TouchableOpacity>
-              </View>
-              {hint ? <Text style={s.hintOk}>{hint}</Text> : null}
-              {err ? <Text style={s.hintErr}>{err}</Text> : null}
-              <View style={s.modalRow}>
-                <TouchableOpacity style={s.ghostBtn} onPress={onClose}>
-                  <Text style={s.ghostBtnText}>取消</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={s.primaryBtn} disabled={busy} onPress={() => void verify()}>
-                  <Text style={s.primaryBtnText}>{busy ? '登录中…' : '登录'}</Text>
-                </TouchableOpacity>
-              </View>
-            </>
-          )}
+                {mode === 'otp' ? (
+                  <View style={s.modalRow}>
+                    <TextInput
+                      style={[s.modalInput, { flex: 1, marginBottom: 0 }]}
+                      placeholder="6 位验证码"
+                      placeholderTextColor={T.ink3}
+                      keyboardType="number-pad"
+                      value={code}
+                      onChangeText={setCode}
+                    />
+                    <TouchableOpacity style={s.ghostBtn} disabled={busy} onPress={() => void sendCode()}>
+                      <Text style={s.ghostBtnText}>获取验证码</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <>
+                    <TextInput
+                      style={s.modalInput}
+                      placeholder={mode === 'register' ? '设置密码（至少 6 位）' : '输入密码'}
+                      placeholderTextColor={T.ink3}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      value={password}
+                      onChangeText={setPassword}
+                    />
+                    {mode === 'register' ? (
+                      <TextInput
+                        style={s.modalInput}
+                        placeholder="再次输入密码"
+                        placeholderTextColor={T.ink3}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={regConfirm}
+                        onChangeText={setRegConfirm}
+                      />
+                    ) : null}
+                  </>
+                )}
+                {hint ? <Text style={s.hintOk}>{hint}</Text> : null}
+                {err ? <Text style={s.hintErr}>{err}</Text> : null}
+                {serverBlock}
+                <View style={s.modalRow}>
+                  <TouchableOpacity style={s.ghostBtn} onPress={onClose}>
+                    <Text style={s.ghostBtnText}>取消</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.primaryBtn} disabled={busy} onPress={() => void submit()}>
+                    <Text style={s.primaryBtnText}>
+                      {busy
+                        ? mode === 'register'
+                          ? '注册中…'
+                          : '处理中…'
+                        : mode === 'register'
+                          ? '注册并登录'
+                          : '登录'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -649,6 +1265,15 @@ const s = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#F7E8E2',
     color: '#BF5B3F',
+    fontSize: 12,
+  },
+  notice: {
+    marginHorizontal: 14,
+    marginBottom: 6,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: T.pineSoft,
+    color: T.pine,
     fontSize: 12,
   },
   body: { flex: 1 },
@@ -808,8 +1433,41 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
   },
-  modalCard: { width: '100%', backgroundColor: T.card, borderRadius: 16, padding: 16, gap: 10 },
+  modalCard: { width: '100%', maxHeight: '88%', backgroundColor: T.card, borderRadius: 16, padding: 16 },
+  modalContent: { gap: 10 },
   modalTitle: { fontSize: 16, fontWeight: '700', color: T.ink },
+  modalTabs: {
+    flexDirection: 'row',
+    backgroundColor: T.paper,
+    borderRadius: 10,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  modalTab: { flex: 1, alignItems: 'center', paddingVertical: 7, borderRadius: 7 },
+  modalTabOn: { backgroundColor: T.card },
+  modalTabText: { fontSize: 12, color: T.ink2 },
+  modalTabTextOn: { color: T.ink, fontWeight: '700' },
+  serverCard: {
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 10,
+    padding: 9,
+    gap: 7,
+    backgroundColor: T.paper,
+  },
+  serverHead: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  serverLabel: { fontSize: 11.5, color: T.ink2, fontWeight: '600' },
+  serverUrl: { flex: 1, fontSize: 10.5, color: T.ink2 },
+  smallBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.card,
+  },
+  smallBtnText: { fontSize: 10.5, color: T.ink2 },
   modalInput: {
     borderWidth: 1,
     borderColor: T.line,
@@ -838,6 +1496,38 @@ const s = StyleSheet.create({
     backgroundColor: T.pine,
   },
   primaryBtnText: { fontSize: 12.5, color: '#fff', fontWeight: '600' },
+  hint: { fontSize: 11, color: T.ink3 },
+  gateHint: { marginTop: 10, fontSize: 12.5, color: T.ink3 },
+  loginRoot: { flex: 1, backgroundColor: T.paper },
+  loginScroll: { paddingHorizontal: 20, paddingTop: 28, paddingBottom: 36, gap: 22 },
+  loginBrand: { gap: 10 },
+  loginBrandRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  loginLogo: {
+    width: 42,
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: T.pine,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loginLogoText: { color: '#fff', fontWeight: '700', fontSize: 20 },
+  loginBrandName: { fontSize: 24, fontWeight: '700', color: T.ink, letterSpacing: 1 },
+  loginBrandSub: { fontSize: 9.5, color: T.ink3, letterSpacing: 1.4, marginTop: 2 },
+  loginTagline: { fontSize: 21, lineHeight: 30, fontWeight: '700', color: T.ink, marginTop: 6 },
+  loginBrandDesc: { fontSize: 12.5, lineHeight: 20, color: T.ink2 },
+  loginCard: {
+    backgroundColor: T.card,
+    borderWidth: 1,
+    borderColor: T.line,
+    borderRadius: 16,
+    padding: 16,
+    gap: 10,
+  },
+  loginCardTitle: { fontSize: 16, fontWeight: '700', color: T.ink },
+  loginFoot: { fontSize: 11, lineHeight: 17, color: T.ink3, marginTop: 2 },
+  loginSkipBtn: { alignItems: 'center', paddingVertical: 4 },
+  loginSkipText: { fontSize: 12, color: T.ink2, textDecorationLine: 'underline' },
+
   hintOk: { fontSize: 11.5, color: T.pine },
   hintErr: { fontSize: 11.5, color: '#BF5B3F' },
 });

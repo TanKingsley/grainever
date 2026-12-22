@@ -431,7 +431,7 @@ async fn generate_report_inner(
 
     let mut report_digest = serde_json::Value::Null;
     let mut digest_source = "rule".to_string();
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
         if !rows.is_empty() {
             let digest = json!({

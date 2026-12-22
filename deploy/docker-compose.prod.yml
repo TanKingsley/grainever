@@ -1,0 +1,102 @@
+name: grainever-prod
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: grainever
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deploy/.env.prod 中设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: grainever
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U grainever -d grainever"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-grainever}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-grainever-secret}
+    volumes:
+      - miniodata:/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/server.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://grainever:${POSTGRES_PASSWORD}@db:5432/grainever
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: ${S3_BUCKET:-grainever}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-grainever}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-grainever-secret}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?请在 deploy/.env.prod 中设置 PUBLIC_BASE_URL}
+      JWT_SECRET: ${JWT_SECRET:?请在 deploy/.env.prod 中设置 JWT_SECRET}
+      AUTH_REQUIRED: "true"
+      AUTH_DEV_MODE: ${AUTH_DEV_MODE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-465}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      WECHAT_API_BASE: ${WECHAT_API_BASE:-https://api.weixin.qq.com}
+      RUST_LOG: ${RUST_LOG:-grainever_server=info,tower_http=warn}
+    # 不直接暴露 8080 到公网，仅由 Caddy 反向代理
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?请在 deploy/.env.prod 中设置 DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+
+volumes:
+  pgdata:
+    name: grainever_prod_pgdata
+  miniodata:
+    name: grainever_prod_miniodata
+  caddy_data:
+  caddy_config:

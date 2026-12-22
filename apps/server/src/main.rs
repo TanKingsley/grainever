@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod error;
 mod models;
+mod notify;
 mod processor;
 mod push;
 mod routes;
@@ -14,7 +15,6 @@ use std::sync::Arc;
 
 use sqlx::postgres::PgPoolOptions;
 
-use crate::ai::llm::{LlmClient, LlmUnderstanding};
 use crate::config::Config;
 use crate::state::AppState;
 use crate::storage::Storage;
@@ -40,17 +40,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     tracing::info!("数据库迁移完成");
 
-    // 设置页保存过的 AI 配置优先于环境变量
-    if let Err(e) = routes::settings::apply_saved_settings(&pool, &mut config).await {
-        tracing::warn!("读取已保存设置失败: {e}");
-    }
-
-    let llm = LlmClient::from_config(&config).map(Arc::new);
-    if llm.is_some() {
-        tracing::info!("已配置云 AI 模型，启用 LLM 理解 / 图片理解 / 语音转写");
-    } else {
-        tracing::info!("未配置 AI_API_BASE / AI_API_KEY，AI 理解使用规则版兜底（可在桌面端「设置」页配置）");
-    }
+    // AI 模型配置按用户保存在 user_settings（ai.*），每个用户登录后在设置页配置并跨端共享
 
     let storage = match Storage::new(&config).await {
         Ok(s) => Some(Arc::new(s)),
@@ -60,18 +50,29 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
-    let llm_state = Arc::new(std::sync::RwLock::new(llm));
-    let ai: Arc<dyn ai::Understanding> = Arc::new(LlmUnderstanding {
-        client: llm_state.clone(),
-    });
-
+    if !config.auth_required {
+        tracing::warn!(
+            "[安全提示] AUTH_REQUIRED=false：未登录请求会落到开发账号；公网部署请设置 AUTH_REQUIRED=true"
+        );
+    }
+    if config.auth_dev_mode && config.auth_required {
+        tracing::warn!("[安全提示] AUTH_DEV_MODE=true 会在接口响应中返回验证码，公网部署请设为 false");
+    }
+    if config.cors_origins.is_empty() && config.auth_required {
+        tracing::warn!("[安全提示] 未配置 CORS_ORIGINS，当前允许任意来源跨域访问");
+    }
+    if config.jwt_secret == "grainever-dev-secret-change-me" {
+        tracing::warn!("[安全提示] 正在使用默认 JWT_SECRET，公网部署请更换为随机长字符串");
+    }
+    if config.auth_required && !config.email_otp_ready() {
+        tracing::warn!("[提示] 未配置 SMTP_HOST / SMTP_FROM，邮箱验证码不可用（仍可使用密码登录/注册）");
+    }
     let addr = config.bind_addr.parse::<std::net::SocketAddr>()?;
     let (tx, _) = tokio::sync::broadcast::channel(256);
     let state = AppState {
         pool,
         config,
-        ai,
-        llm: llm_state,
+        llm_cache: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
         storage,
         tx,
     };

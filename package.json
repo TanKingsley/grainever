@@ -10,6 +10,10 @@
     "build:desktop": "pnpm --filter @grainever/desktop tauri build",
     "typecheck": "pnpm -r typecheck",
     "db:up": "docker compose up -d db",
-    "db:down": "docker compose down"
+    "db:down": "docker compose down",
+    "deploy:local": "./scripts/local.sh up",
+    "local:down": "./scripts/local.sh down",
+    "local:status": "./scripts/local.sh status",
+    "local:logs": "./scripts/local.sh logs"
   }
 }

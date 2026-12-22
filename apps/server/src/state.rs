@@ -1,11 +1,11 @@
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use crate::ai::llm::LlmClient;
-use crate::ai::Understanding;
-use crate::config::Config;
+use crate::config::{apply_provider_map, Config, ProviderCfg};
 use crate::storage::Storage;
 
 /// 同步事件：推给 WebSocket 订阅者
@@ -19,9 +19,8 @@ pub struct SyncEvent {
 pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
-    pub ai: Arc<dyn Understanding>,
-    /// 运行时 AI 客户端（可在设置页里热更新，无需重启）
-    pub llm: Arc<RwLock<Option<Arc<LlmClient>>>>,
+    /// 每个用户自己的 AI 客户端缓存（设置页热更新后替换对应条目）
+    pub llm_cache: Arc<RwLock<HashMap<Uuid, Option<Arc<LlmClient>>>>>,
     /// MinIO / S3 兼容存储；启动时连不上则为 None
     pub storage: Option<Arc<Storage>>,
     /// 碎片变更广播（WebSocket 实时同步）
@@ -29,11 +28,53 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn llm(&self) -> Option<Arc<LlmClient>> {
-        self.llm.read().unwrap().clone()
+    /// 读取某个用户的 AI 客户端；未配置该能力时返回 None
+    pub async fn llm_for(&self, user_id: Uuid) -> Option<Arc<LlmClient>> {
+        if let Ok(cache) = self.llm_cache.read() {
+            if let Some(cached) = cache.get(&user_id) {
+                return cached.clone();
+            }
+        }
+        let rows = match sqlx::query(
+            "SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'ai.%'",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("读取用户 AI 配置失败 user={user_id}: {e}");
+                return None;
+            }
+        };
+        let mut map = HashMap::new();
+        for row in rows {
+            let key: String = row.get("key");
+            let value: String = row.get("value");
+            if let Some(stripped) = key.strip_prefix("ai.") {
+                map.insert(stripped.to_string(), value);
+            }
+        }
+        let mut cfg = self.config.clone();
+        // 公网多用户模式：AI 模型完全由每个用户自己配置，不继承服务端环境变量里的共享 Key
+        if self.config.auth_required {
+            cfg.ai_chat = ProviderCfg::default();
+            cfg.ai_embed = ProviderCfg::default();
+            cfg.ai_asr = ProviderCfg::default();
+            cfg.ai_vision = ProviderCfg::default();
+        }
+        apply_provider_map(&mut cfg, &map);
+        let client = LlmClient::from_config(&cfg).map(Arc::new);
+        if let Ok(mut cache) = self.llm_cache.write() {
+            cache.insert(user_id, client.clone());
+        }
+        client
     }
 
-    pub fn set_llm(&self, client: Option<Arc<LlmClient>>) {
-        *self.llm.write().unwrap() = client;
+    pub fn set_llm_for(&self, user_id: Uuid, client: Option<Arc<LlmClient>>) {
+        if let Ok(mut cache) = self.llm_cache.write() {
+            cache.insert(user_id, client);
+        }
     }
 }

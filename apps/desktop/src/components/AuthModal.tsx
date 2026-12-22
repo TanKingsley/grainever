@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, fileUrl, setDeviceId, setToken, type MeResponse } from '../lib/api';
+import { api, detectPlatform, fileUrl, getApiBase, setApiBase, setDeviceId, setToken, type MeResponse } from '../lib/api';
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 
@@ -17,10 +17,16 @@ export default function AuthModal({
   onClose: () => void;
   onChanged: (me: MeResponse | null) => void;
 }) {
-  const [loginMode, setLoginMode] = useState<'otp' | 'password'>('otp');
+  const [loginMode, setLoginMode] = useState<'otp' | 'password' | 'register'>('otp');
   const [target, setTarget] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
+  const [regConfirm, setRegConfirm] = useState('');
+  const [showServer, setShowServer] = useState(false);
+  const [serverDraft, setServerDraft] = useState(getApiBase());
+  const [serverBusy, setServerBusy] = useState(false);
+  const [serverMsg, setServerMsg] = useState('');
+  const [serverErr, setServerErr] = useState('');
   const [devCode, setDevCode] = useState('');
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -90,7 +96,7 @@ export default function AuthModal({
         target: t,
         code: c,
         device_name: '拾穗桌面端',
-        platform: 'macos',
+        platform: detectPlatform(),
       });
       await finishLogin(r);
     } catch (e) {
@@ -110,7 +116,7 @@ export default function AuthModal({
         target: t,
         password,
         device_name: '拾穗桌面端',
-        platform: 'macos',
+        platform: detectPlatform(),
       });
       await finishLogin(r);
     } catch (e) {
@@ -120,10 +126,115 @@ export default function AuthModal({
     }
   };
 
+  const registerWithPassword = async () => {
+    const t = target.trim();
+    if (!t || !password || verifying) return;
+    if (password.length < 6) {
+      setError('密码至少 6 位');
+      return;
+    }
+    if (password !== regConfirm) {
+      setError('两次输入的密码不一致');
+      return;
+    }
+    setVerifying(true);
+    setError('');
+    try {
+      const r = await api.registerPassword({
+        target: t,
+        password,
+        device_name: '拾穗桌面端',
+        platform: detectPlatform(),
+      });
+      await finishLogin(r);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '注册失败');
+    } finally {
+      setVerifying(false);
+    }
+  };
+
+  const saveServer = async () => {
+    if (serverBusy) return;
+    setServerBusy(true);
+    setServerErr('');
+    setServerMsg('');
+    try {
+      const v = serverDraft.trim().replace(/\/+$/, '');
+      if (!/^https?:\/\//i.test(v)) {
+        throw new Error('服务器地址需要以 http:// 或 https:// 开头');
+      }
+      const res = await fetch(v + '/health');
+      if (!res.ok) throw new Error(`服务器健康检查失败（${res.status}）`);
+      setApiBase(v);
+      setServerDraft(getApiBase());
+      setShowServer(false);
+      if (me) {
+        setToken(null);
+        setDeviceId(null);
+        await cacheClear();
+        window.dispatchEvent(new CustomEvent('grainever-logout'));
+        onChanged(null);
+        setServerMsg('服务器已切换，请重新登录');
+      } else {
+        setServerMsg(`已连接到 ${getApiBase()}`);
+      }
+      setError('');
+      setNotice('');
+    } catch (e) {
+      setServerErr(e instanceof Error ? e.message : '无法连接该服务器');
+    } finally {
+      setServerBusy(false);
+    }
+  };
+
+  const serverSection = (
+    <div className="auth-server">
+      <div className="auth-server-head">
+        <span className="auth-label">服务器</span>
+        <code className="auth-server-url">{getApiBase()}</code>
+        <button
+          type="button"
+          className="auth-mini-btn ghost"
+          onClick={() => {
+            setShowServer((v) => !v);
+            setServerDraft(getApiBase());
+            setServerErr('');
+          }}
+        >
+          {showServer ? '收起' : '修改'}
+        </button>
+      </div>
+      {showServer && (
+        <>
+          <div className="auth-field">
+            <input
+              placeholder="https://api.example.com"
+              value={serverDraft}
+              onChange={(e) => setServerDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void saveServer();
+                if (e.key === 'Escape') onClose();
+              }}
+            />
+            <button className="dk-btn" disabled={serverBusy || !serverDraft.trim()} onClick={() => void saveServer()}>
+              {serverBusy ? '检测中…' : '保存并测试'}
+            </button>
+          </div>
+          {me && <div className="auth-inline-hint">切换服务器会退出当前账号，需要用新服务器上的账号重新登录。</div>}
+        </>
+      )}
+      {serverMsg && <div className="auth-note ok">{serverMsg}</div>}
+      {serverErr && <div className="auth-note err">{serverErr}</div>}
+    </div>
+  );
+
   const logout = async () => {
     setToken(null);
     setDeviceId(null);
     await cacheClear();
+    // 通知登录门禁切回登录页（即使当前是 AUTH_REQUIRED=false 的本地模式）
+    window.dispatchEvent(new CustomEvent('grainever-logout'));
     onChanged(null);
     onClose();
   };
@@ -382,6 +493,7 @@ export default function AuthModal({
             {!me.auth_required && (
               <div className="auth-note">当前服务端未强制登录（AUTH_REQUIRED=false），未登录时使用开发账号的数据。</div>
             )}
+            {serverSection}
             <div className="auth-actions auth-logout-row">
               <button className="dk-btn ghost" onClick={() => void logout()}>
                 退出登录
@@ -411,6 +523,16 @@ export default function AuthModal({
               >
                 密码登录
               </span>
+              <span
+                className={loginMode === 'register' ? 'on' : ''}
+                onClick={() => {
+                  setLoginMode('register');
+                  setError('');
+                  setNotice('');
+                }}
+              >
+                注册账号
+              </span>
             </div>
 
             <label className="auth-label">邮箱或手机号</label>
@@ -423,7 +545,8 @@ export default function AuthModal({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     if (loginMode === 'otp') void sendCode();
-                    else void loginWithPassword();
+                    else if (loginMode === 'password') void loginWithPassword();
+                    else void registerWithPassword();
                   }
                   if (e.key === 'Escape') onClose();
                 }}
@@ -458,7 +581,7 @@ export default function AuthModal({
                   </button>
                 </div>
               </>
-            ) : (
+            ) : loginMode === 'password' ? (
               <>
                 <label className="auth-label">密码</label>
                 <div className="auth-field">
@@ -482,12 +605,51 @@ export default function AuthModal({
                   </button>
                 </div>
               </>
+            ) : (
+              <>
+                <label className="auth-label">设置密码</label>
+                <div className="auth-field">
+                  <input
+                    type="password"
+                    placeholder="密码（至少 6 位）"
+                    autoComplete="new-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void registerWithPassword();
+                      if (e.key === 'Escape') onClose();
+                    }}
+                  />
+                </div>
+                <label className="auth-label">确认密码</label>
+                <div className="auth-field">
+                  <input
+                    type="password"
+                    placeholder="再次输入密码"
+                    autoComplete="new-password"
+                    value={regConfirm}
+                    onChange={(e) => setRegConfirm(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void registerWithPassword();
+                      if (e.key === 'Escape') onClose();
+                    }}
+                  />
+                  <button
+                    className="dk-btn"
+                    disabled={!target.trim() || !password || !regConfirm || verifying}
+                    onClick={() => void registerWithPassword()}
+                  >
+                    {verifying ? '注册中…' : '注册并登录'}
+                  </button>
+                </div>
+              </>
             )}
 
             {notice && <div className="auth-note ok">{notice}</div>}
             {error && <div className="auth-note err">{error}</div>}
+            {serverSection}
             <div className="auth-note">
-              登录后所有碎片、主题、报告、记忆与账户资料都按账号隔离；未设置密码时请先用验证码登录后在账户里设置。
+              登录后所有碎片、主题、报告、记忆与账户资料都按账号隔离；首次使用可直接注册账号，也可以先连接自己的服务器地址。
             </div>
           </div>
         )}

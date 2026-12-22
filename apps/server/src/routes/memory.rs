@@ -115,7 +115,7 @@ async fn extract_memories(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) else {
         return Err(AppError::BadRequest("未配置对话模型，无法提取长期记忆".into()));
     };

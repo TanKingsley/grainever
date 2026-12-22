@@ -1886,3 +1886,33 @@
   min-height: 18px;
   max-height: 36px;
 }
+
+/* 登录弹窗：服务器地址配置 */
+.auth-server {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 10px;
+  border: 1px solid var(--hairline, var(--line));
+  border-radius: 9px;
+  background: var(--bg-surface, var(--paper));
+}
+.auth-server-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.auth-server-url {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono, var(--mono));
+  font-size: 10px;
+  color: var(--ink-secondary, var(--ink-2));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auth-server .auth-inline-hint {
+  line-height: 1.5;
+}

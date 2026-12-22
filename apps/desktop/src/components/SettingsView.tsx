@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   api,
+  detectPlatform,
   type AiCap,
   type AiSettings,
   type CapTestResult,
@@ -18,11 +19,13 @@ import { THEMES, applyTheme, getSavedTheme } from '../lib/themes';
 import {
   getAutoExport,
   getDefaultStorageDir,
+  getExportPrivate,
   getStorageDir,
   loadExportedIds,
   notifyStorageChanged,
   saveExportedIds,
   setAutoExport,
+  setExportPrivate,
   setStorageDir,
   writeNoteToDir,
 } from '../lib/notesStorage';
@@ -158,7 +161,7 @@ const emptyPushForm: PushForm = {
   email_to: '',
 };
 
-type Tab = 'ai' | 'sources' | 'schedule' | 'wechat' | 'storage' | 'theme' | 'memory';
+type Tab = 'ai' | 'sources' | 'schedule' | 'wechat' | 'storage' | 'theme' | 'shortcuts' | 'memory';
 
 type WxChannelForm = {
   enabled: boolean;
@@ -300,6 +303,7 @@ export default function SettingsView({
   const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
   const [defaultDir, setDefaultDir] = useState('');
   const [autoExport, setAutoExportState] = useState<boolean>(() => getAutoExport());
+  const [exportPrivate, setExportPrivateState] = useState<boolean>(() => getExportPrivate());
   const [storageMsg, setStorageMsg] = useState('');
   const [storageErr, setStorageErr] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -620,6 +624,13 @@ export default function SettingsView({
     setStorageMsg(on ? '已开启：新碎片会自动保存为 Markdown' : '已关闭自动保存');
   };
 
+  const toggleExportPrivate = (on: boolean) => {
+    setExportPrivate(on);
+    setExportPrivateState(on);
+    notifyStorageChanged();
+    setStorageMsg(on ? '已开启：导出时会包含私密碎片' : '已关闭：导出时会跳过私密碎片');
+  };
+
   const exportAllNotes = async () => {
     if (exporting) return;
     if (!effectiveStorageDir) {
@@ -630,7 +641,9 @@ export default function SettingsView({
     setStorageErr('');
     setStorageMsg('');
     try {
-      const list = fragments.filter((f) => !f.deleted_at && f.status === 'done');
+      const list = fragments.filter(
+        (f) => !f.deleted_at && f.status === 'done' && (exportPrivate || !f.is_private),
+      );
       const exported = loadExportedIds();
       let ok = 0;
       for (const f of list) {
@@ -649,6 +662,8 @@ export default function SettingsView({
       setExporting(false);
     }
   };
+
+  const modKey = detectPlatform() === 'macos' ? '⌘' : 'Ctrl';
 
   const capMeta = CAPS.find((c) => c.k === selectedCap)!;
   const capP = aiInfo?.providers[selectedCap];
@@ -677,6 +692,7 @@ export default function SettingsView({
               { k: 'wechat', icon: 'inbox', label: '消息源' },
               { k: 'storage', icon: 'folder', label: '存储' },
               { k: 'theme', icon: 'palette', label: '外观' },
+              { k: 'shortcuts', icon: 'keyboard', label: '快捷键' },
               { k: 'memory', icon: 'bulb', label: '长期记忆' },
             ] as { k: Tab; icon: IconName; label: string }[]).map((t) => (
               <button key={t.k} className={'sm-tab' + (tab === t.k ? ' on' : '')} onClick={() => setTab(t.k)}>
@@ -695,7 +711,7 @@ export default function SettingsView({
                   <div>
                     <div className="sm-pane-title">AI 模型</div>
                     <div className="sm-pane-sub">
-                      四类能力各自独立配置：可指向不同服务商、使用不同 Key；留空即不启用该类能力。
+                      按账号独立保存：每个用户配置自己的服务商与 Key，保存后同一账号在桌面端 / 移动端登录都会共享这套模型配置。
                     </div>
                   </div>
                   <div className="sm-pane-actions">
@@ -1431,7 +1447,7 @@ export default function SettingsView({
                     )}
                   </div>
 
-                  <label className="sm-auto-row" style={{ marginTop: 12, marginBottom: 0 }}>
+                  <label className="sm-auto-row" style={{ marginTop: 12, marginBottom: 8 }}>
                     <input
                       type="checkbox"
                       checked={autoExport}
@@ -1442,6 +1458,17 @@ export default function SettingsView({
                       <i>开启后，新记录（包括手机 / 宠物同步进来的）会自动写入上面的目录，已导出的不会重复写</i>
                     </span>
                   </label>
+                  <label className="sm-auto-row" style={{ marginTop: 0, marginBottom: 0 }}>
+                    <input
+                      type="checkbox"
+                      checked={exportPrivate}
+                      onChange={(e) => toggleExportPrivate(e.target.checked)}
+                    />
+                    <span>
+                      <b>同时导出私密内容</b>
+                      <i>默认关闭：自动导出和「导出全部」会跳过私密碎片；开启后会把私密碎片也写成明文 Markdown 文件到本地目录，请注意本机文件安全</i>
+                    </span>
+                  </label>
                 </div>
 
                 <div className="sm-storage-card">
@@ -1450,7 +1477,13 @@ export default function SettingsView({
                     导出全部随记
                   </div>
                   <p className="sf-note" style={{ margin: '0 0 10px' }}>
-                    把现有的 {fragments.filter((f) => !f.deleted_at && f.status === 'done').length} 条碎片全部导出为 Markdown
+                    把现有的{' '}
+                    {
+                      fragments.filter(
+                        (f) => !f.deleted_at && f.status === 'done' && (exportPrivate || !f.is_private),
+                      ).length
+                    }{' '}
+                    条碎片全部导出为 Markdown{exportPrivate ? '（包含私密碎片）' : '（不含私密碎片）'}
                     文件（带 frontmatter：归属、主题、标签、来源、时间），文件名按时间 + id 命名，重复导出会覆盖同名文件。
                   </p>
                   <div className="sm-storage-actions">
@@ -1550,6 +1583,76 @@ export default function SettingsView({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {/* ================= 快捷键 ================= */}
+            {tab === 'shortcuts' && (
+              <div className="sm-pane">
+                <div className="sm-pane-head">
+                  <div>
+                    <div className="sm-pane-title">快捷键</div>
+                    <div className="sm-pane-sub">
+                      桌面端常用键盘操作与录入栏行内指令；按键提示会随系统自动显示 ⌘ 或 Ctrl。
+                    </div>
+                  </div>
+                </div>
+
+                <div className="sm-storage-card shortcuts-card">
+                  <div className="sm-storage-h">
+                    <Icon name="keyboard" size={15} sw={1.8} color="var(--ink-2)" />
+                    键盘快捷键
+                  </div>
+                  <div className="shortcut-list">
+                    {[
+                      { keys: ['Alt', 'Space'], desc: '唤出 / 隐藏桌面宠物（全局快捷键，在其他应用里也能用）' },
+                      { keys: [modKey, 'K'], desc: '打开命令面板：搜索、跳转页面、快捷操作' },
+                      { keys: ['Enter'], desc: '在录入栏发送碎片；Shift + Enter 换行' },
+                      { keys: ['Esc'], desc: '关闭弹窗、设置、详情抽屉或命令面板' },
+                    ].map((row) => (
+                      <div className="shortcut-row" key={row.desc}>
+                        <span className="shortcut-keys">
+                          {row.keys.map((k, i) => (
+                            <span key={k + i}>
+                              {i > 0 && <em className="shortcut-plus">+</em>}
+                              <kbd>{k}</kbd>
+                            </span>
+                          ))}
+                        </span>
+                        <span className="shortcut-desc">{row.desc}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sm-storage-card shortcuts-card">
+                  <div className="sm-storage-h">
+                    <Icon name="pen" size={15} sw={1.8} color="var(--ink-2)" />
+                    录入栏行内指令
+                  </div>
+                  <div className="shortcut-list">
+                    {[
+                      { keys: ['/todo', '/proj', '/know', '/think'], desc: '指定碎片归属：待办 / 项目 / 知识 / 随想' },
+                      { keys: ['/privacy', '/private', '/priv'], desc: '标记为私密内容，不调用 AI，归入隐私空间' },
+                      { keys: ['#topic'], desc: '直接指定主题，例如 #读书笔记' },
+                    ].map((row) => (
+                      <div className="shortcut-row" key={row.desc}>
+                        <span className="shortcut-keys">
+                          {row.keys.map((k, i) => (
+                            <span key={k + i}>
+                              {i > 0 && <em className="shortcut-plus"> </em>}
+                              <kbd>{k}</kbd>
+                            </span>
+                          ))}
+                        </span>
+                        <span className="shortcut-desc">{row.desc}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="sf-note" style={{ margin: '10px 0 0' }}>
+                    行内指令写在碎片开头即可，例如：<code>/todo 明天下午三点给客户回电话</code>；敏感词规则命中时也会自动按私密处理。
+                  </p>
                 </div>
               </div>
             )}

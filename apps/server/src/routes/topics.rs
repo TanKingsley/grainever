@@ -55,7 +55,7 @@ async fn summarize_topic(
     if topic.is_empty() {
         return Err(AppError::BadRequest("topic 不能为空".into()));
     }
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) else {
         return Err(AppError::BadRequest("未配置对话模型，无法生成主题综述".into()));
     };

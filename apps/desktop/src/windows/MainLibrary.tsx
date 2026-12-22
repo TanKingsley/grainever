@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { API_BASE, api, ApiError, connectSync, fileUrl, getToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { api, ApiError, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
   getAutoExport,
   getDefaultStorageDir,
+  getExportPrivate,
   getStorageDir,
   loadExportedIds,
   saveExportedIds,
@@ -155,6 +156,7 @@ export default function MainLibrary() {
   const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
   const [defaultStorageDir, setDefaultStorageDir] = useState('');
   const [autoExport, setAutoExportState] = useState<boolean>(() => getAutoExport());
+  const [exportPrivate, setExportPrivateState] = useState<boolean>(() => getExportPrivate());
   const exportedIdsRef = useRef<Set<string>>(new Set());
   const [hitKind, setHitKind] = useState<FragmentKind | 'all'>('all');
   const [hitRange, setHitRange] = useState<'all' | '7' | '30'>('all');
@@ -230,6 +232,7 @@ export default function MainLibrary() {
     const onStorageChanged = () => {
       setStorageDirState(getStorageDir());
       setAutoExportState(getAutoExport());
+      setExportPrivateState(getExportPrivate());
     };
     window.addEventListener('grainever-storage-changed', onStorageChanged);
     return () => window.removeEventListener('grainever-storage-changed', onStorageChanged);
@@ -242,7 +245,11 @@ export default function MainLibrary() {
     let cancelled = false;
     void (async () => {
       const pending = fragments.filter(
-        (f) => !f.deleted_at && f.status === 'done' && !exportedIdsRef.current.has(f.id),
+        (f) =>
+          !f.deleted_at &&
+          f.status === 'done' &&
+          (exportPrivate || !f.is_private) &&
+          !exportedIdsRef.current.has(f.id),
       );
       if (!pending.length) return;
       let changed = false;
@@ -262,7 +269,7 @@ export default function MainLibrary() {
     return () => {
       cancelled = true;
     };
-  }, [fragments, storageDir, defaultStorageDir, autoExport, loading]);
+  }, [fragments, storageDir, defaultStorageDir, autoExport, exportPrivate, loading]);
 
   // 每日提醒：在宠物每天首次被唤醒时触发（定时任务生成新一期重温后也能再次触发）
   // 优先级：昨日/上周重温第一条 > 到期待办 > 一周前旧记录回顾
@@ -451,6 +458,18 @@ export default function MainLibrary() {
       cancelled = true;
       unlisten?.();
     };
+  }, []);
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setToken(null);
+      setDeviceId(null);
+      setMe(null);
+      setAuthOpen(true);
+      setError('登录状态已失效，请重新登录');
+    };
+    window.addEventListener('grainever-unauthorized', onUnauthorized);
+    return () => window.removeEventListener('grainever-unauthorized', onUnauthorized);
   }, []);
 
   const active = useMemo(() => fragments.filter((f) => !f.deleted_at), [fragments]);
@@ -1713,7 +1732,7 @@ function WeeklyView({
   const copyShare = async () => {
     if (!selected) return;
     try {
-      await navigator.clipboard.writeText(`${API_BASE}/r/${selected.id}`);
+      await navigator.clipboard.writeText(`${getApiBase()}/r/${selected.id}`);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -1893,7 +1912,7 @@ function WeeklyView({
                   <span className="report-share">
                     分享链接：
                     <code>
-                      {API_BASE}/r/{selected.id}
+                      {getApiBase()}/r/{selected.id}
                     </code>
                     <button onClick={() => void copyShare()}>{copied ? '已复制' : '复制'}</button>
                   </span>

@@ -1,8 +1,69 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
 
-/** 真机调试时改成电脑局域网 IP，例如 http://192.168.1.10:8080（服务端 BIND_ADDR 需为 0.0.0.0:8080） */
-export const API_BASE = 'http://127.0.0.1:8080';
+/**
+ * 默认服务端地址：
+ * - 可在打包时通过 EXPO_PUBLIC_API_BASE 指定
+ * - 用户也可以在登录弹窗里修改，会持久化到 AsyncStorage
+ */
+declare const process: { env?: Record<string, string | undefined> } | undefined;
+const envBase = typeof process !== 'undefined' && process?.env ? process.env.EXPO_PUBLIC_API_BASE : undefined;
+const API_BASE_KEY = 'grainever-api-base';
+const DEFAULT_API_BASE = (envBase && /^https?:\/\//i.test(envBase)
+  ? envBase
+  : 'http://127.0.0.1:8080'
+).replace(/\/+$/, '');
+
+let apiBase = DEFAULT_API_BASE;
+
+export function getApiBase() {
+  return apiBase;
+}
+
+/** 应用启动时读取已保存的服务器地址 */
+export async function initApiBase() {
+  try {
+    const saved = await AsyncStorage.getItem(API_BASE_KEY);
+    if (saved && /^https?:\/\//i.test(saved)) {
+      apiBase = saved.replace(/\/+$/, '');
+    }
+  } catch {
+    /* 忽略 */
+  }
+  return apiBase;
+}
+
+export function normalizeApiBase(raw: string) {
+  const v = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(v)) {
+    throw new Error('服务器地址需要以 http:// 或 https:// 开头');
+  }
+  return v;
+}
+
+export async function setApiBase(raw: string) {
+  const v = normalizeApiBase(raw);
+  apiBase = v;
+  try {
+    await AsyncStorage.setItem(API_BASE_KEY, v);
+  } catch {
+    /* 忽略 */
+  }
+  return v;
+}
+
+/** 测试服务器连通性，不改变当前保存的地址 */
+export async function testServer(raw: string) {
+  const v = normalizeApiBase(raw);
+  const res = await fetch(v + '/health');
+  if (!res.ok) throw new Error(`服务器健康检查失败（${res.status}）`);
+  return v;
+}
+
+function devicePlatform() {
+  return Platform.OS === 'ios' ? 'ios' : 'android';
+}
 
 const TOKEN_KEY = 'grainever-token';
 
@@ -19,15 +80,39 @@ export async function setToken(token: string | null) {
   else await AsyncStorage.removeItem(TOKEN_KEY);
 }
 
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+export function onUnauthorized(fn: UnauthorizedListener) {
+  unauthorizedListeners.add(fn);
+  return () => {
+    unauthorizedListeners.delete(fn);
+  };
+}
+
+function emitUnauthorized() {
+  for (const fn of Array.from(unauthorizedListeners)) {
+    try {
+      fn();
+    } catch {
+      /* 忽略 */
+    }
+  }
+}
+
 function headers(): Record<string, string> {
   return tokenCache ? { Authorization: `Bearer ${tokenCache}` } : {};
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+  const res = await fetch(apiBase + path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...headers(), ...(init?.headers ?? {}) },
   });
+  if (res.status === 401) {
+    emitUnauthorized();
+    throw new Error('登录状态已失效，请重新登录');
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error((body as { error?: string }).error ?? `请求失败 (${res.status})`);
@@ -61,6 +146,14 @@ export interface TextResult {
 }
 
 export const api = {
+  health() {
+    return request<{ ok: boolean }>('/health');
+  },
+  authStatus() {
+    return request<{ auth_required: boolean; email_otp_enabled: boolean; sms_otp_enabled: boolean }>(
+      '/api/v1/auth/status',
+    );
+  },
   listFragments(): Promise<Fragment[]> {
     return request<Fragment[]>('/api/v1/fragments');
   },
@@ -77,11 +170,15 @@ export const api = {
     const form = new FormData();
     // React Native 的 FormData 支持 { uri, name, type } 形式的文件
     form.append('file', { uri, name, type } as unknown as Blob);
-    const res = await fetch(API_BASE + '/api/v1/uploads', {
+    const res = await fetch(apiBase + '/api/v1/uploads', {
       method: 'POST',
       body: form,
       headers: headers(),
     });
+    if (res.status === 401) {
+      emitUnauthorized();
+      throw new Error('登录状态已失效，请重新登录');
+    }
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
       throw new Error((body as { error?: string }).error ?? `上传失败 (${res.status})`);
@@ -106,11 +203,46 @@ export const api = {
   verifyOtp(target: string, code: string): Promise<{ token: string; user_id: string; device_id: string }> {
     return request('/api/v1/auth/verify', {
       method: 'POST',
-      body: JSON.stringify({ target, code, device_name: '拾穗手机端', platform: 'ios' }),
+      body: JSON.stringify({
+        target,
+        code,
+        device_name: '拾穗手机端',
+        platform: devicePlatform(),
+      }),
+    });
+  },
+  loginPassword(target: string, password: string): Promise<{ token: string; user_id: string; device_id: string }> {
+    return request('/api/v1/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        target,
+        password,
+        device_name: '拾穗手机端',
+        platform: devicePlatform(),
+      }),
+    });
+  },
+  registerPassword(input: {
+    target: string;
+    password: string;
+    display_name?: string;
+  }): Promise<{ token: string; user_id: string; device_id: string }> {
+    return request('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...input,
+        device_name: '拾穗手机端',
+        platform: devicePlatform(),
+      }),
     });
   },
 };
 
 export function fileUrl(rel: string) {
-  return rel.startsWith('http') ? rel : API_BASE + rel;
+  if (rel.startsWith('http')) return rel;
+  const url = apiBase + rel;
+  if (tokenCache && rel.startsWith('/api/v1/files/')) {
+    return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(tokenCache);
+  }
+  return url;
 }

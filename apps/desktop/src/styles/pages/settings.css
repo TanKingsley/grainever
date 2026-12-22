@@ -521,3 +521,71 @@
   display: none;
 }
 
+
+/* 快捷键提示 */
+.sm-tab-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  line-height: 1.55;
+}
+.sm-tab-foot-keys {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  font-size: 9.5px;
+  color: var(--ink-muted);
+}
+.sm-tab-foot-keys kbd,
+.shortcut-row kbd {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--hairline-strong);
+  border-bottom-width: 2px;
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.shortcut-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 11px;
+}
+.shortcut-keys {
+  width: 190px;
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+.shortcut-keys > span {
+  display: inline-flex;
+  align-items: center;
+}
+.shortcut-plus {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  margin: 0 1px;
+}
+.shortcut-desc {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+[data-dark='true'] .shortcut-row kbd,
+html[data-theme='dark'] .shortcut-row kbd {
+  background: var(--bg-rail-right);
+}

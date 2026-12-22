@@ -15,7 +15,7 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
@@ -57,14 +57,39 @@ pub fn app(state: AppState) -> Router {
             crate::auth::auth_middleware,
         ));
 
+    let cors = build_cors(&state.config.cors_origins);
     Router::new()
         .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/r/{id}", get(ask::public_report))
         .merge(auth_routes::public_router())
         .merge(wechat_mp::public_router())
         .merge(protected)
-        .layer(CorsLayer::permissive()) // 开发期放开；上线改为桌面端 origin
+        .layer(cors)
         .layer(TraceLayer::new_for_http())
         .layer(middleware::from_fn(log_request))
         .with_state(state)
+}
+
+/// 开发期未配置 CORS_ORIGINS 时放开；配置后只允许白名单来源（自动包含 Tauri 桌面端来源）。
+fn build_cors(origins: &[String]) -> CorsLayer {
+    if origins.is_empty() {
+        return CorsLayer::permissive();
+    }
+    let mut values: Vec<axum::http::HeaderValue> = Vec::new();
+    let mut all = origins.to_vec();
+    for extra in ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"] {
+        if !all.iter().any(|o| o == extra) {
+            all.push(extra.to_string());
+        }
+    }
+    for origin in all {
+        match origin.parse::<axum::http::HeaderValue>() {
+            Ok(v) => values.push(v),
+            Err(_) => tracing::warn!("忽略无效的 CORS 来源: {origin}"),
+        }
+    }
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(values))
+        .allow_methods(Any)
+        .allow_headers(Any)
 }

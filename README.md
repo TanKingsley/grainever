@@ -25,6 +25,11 @@ docker-compose.yml  Postgres(pgvector) + MinIO 对象存储
 - 对象存储：MinIO（S3 兼容，存音频 / 图片）
 - AI：国内云 API（服务端统一转发），当前先用规则版 `RuleUnderstanding` 兜底
 
+## 部署手册
+
+- 本地一键部署：`./scripts/local.sh up`（自动启动 PostgreSQL、MinIO、服务端并打开桌面端）
+- 完整的本地 / 公网部署与日志查看说明见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+
 ## 快速开始
 
 前置：Rust（rustup）、Node 18+ / pnpm、Docker。

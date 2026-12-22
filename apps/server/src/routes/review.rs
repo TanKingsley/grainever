@@ -360,7 +360,7 @@ pub async fn pick_for_day(
     let valid_ids: HashSet<Uuid> = by_id.keys().copied().collect();
 
     let mut selected: Vec<(Candidate, serde_json::Value)> = Vec::new();
-    let llm_arc = state.llm();
+    let llm_arc = state.llm_for(user_id).await;
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
         let candidates_json: Vec<serde_json::Value> = picked
             .iter()

@@ -1,9 +1,50 @@
 import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
 
-export const API_BASE = import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080';
+const API_BASE_KEY = 'grainever-api-base';
+export const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080').replace(/\/+$/, '');
 
 const TOKEN_KEY = 'grainever-token';
 const DEVICE_KEY = 'grainever-device-id';
+
+function readApiBase(): string {
+  try {
+    const saved = localStorage.getItem(API_BASE_KEY);
+    if (saved && /^https?:\/\//i.test(saved)) return saved.replace(/\/+$/, '');
+  } catch {
+    /* 忽略 */
+  }
+  return DEFAULT_API_BASE;
+}
+
+let apiBase = readApiBase();
+
+/** 当前连接的服务器地址（用户可在登录弹窗中修改，保存在本机 localStorage） */
+export function getApiBase(): string {
+  return apiBase;
+}
+
+/** 规范化并保存服务器地址；返回规范化后的地址 */
+export function setApiBase(raw: string): string {
+  const v = raw.trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(v)) {
+    throw new Error('服务器地址需要以 http:// 或 https:// 开头');
+  }
+  apiBase = v;
+  try {
+    localStorage.setItem(API_BASE_KEY, v);
+  } catch {
+    /* 忽略 */
+  }
+  return v;
+}
+
+export function detectPlatform(): 'macos' | 'windows' | 'linux' | 'web' {
+  const ua = (typeof navigator !== 'undefined' ? navigator.userAgent : '').toLowerCase();
+  if (ua.includes('mac')) return 'macos';
+  if (ua.includes('windows') || ua.includes('win32')) return 'windows';
+  if (ua.includes('linux')) return 'linux';
+  return 'web';
+}
 
 export function getToken(): string | null {
   try {
@@ -45,7 +86,14 @@ function authHeaders(): Record<string, string> {
 }
 
 export function fileUrl(relPath: string): string {
-  return relPath.startsWith('http') ? relPath : API_BASE + relPath;
+  if (relPath.startsWith('http')) return relPath;
+  const url = apiBase + relPath;
+  // 图片/音频标签无法附加 Authorization 请求头，文件路由通过 ?token= 携带登录态
+  if (relPath.startsWith('/api/v1/files/')) {
+    const t = getToken();
+    if (t) return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(t);
+  }
+  return url;
 }
 
 export class ApiError extends Error {
@@ -60,10 +108,17 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+  const res = await fetch(apiBase + path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
   });
+  if (res.status === 401) {
+    try {
+      window.dispatchEvent(new CustomEvent('grainever-unauthorized'));
+    } catch {
+      /* 忽略 */
+    }
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new ApiError(res.status, body as Record<string, unknown>);
@@ -457,6 +512,27 @@ export const api = {
       body: JSON.stringify(input),
     });
   },
+  health() {
+    return request<{ ok: boolean }>('/health');
+  },
+  authStatus() {
+    return request<{ auth_required: boolean; email_otp_enabled: boolean; sms_otp_enabled: boolean }>(
+      '/api/v1/auth/status',
+    );
+  },
+  registerPassword(input: {
+    target: string;
+    password: string;
+    display_name?: string;
+    device_name?: string;
+    platform?: string;
+    device_id?: string;
+  }) {
+    return request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
   updateProfile(input: { display_name?: string; avatar_url?: string }) {
     return request<MeResponse>('/api/v1/me', {
       method: 'PUT',
@@ -489,7 +565,7 @@ export const api = {
   async uploadFile(file: Blob, filename: string): Promise<UploadResult> {
     const form = new FormData();
     form.append('file', file, filename);
-    const res = await fetch(API_BASE + '/api/v1/uploads', {
+    const res = await fetch(apiBase + '/api/v1/uploads', {
       method: 'POST',
       body: form,
       headers: authHeaders(),
@@ -536,7 +612,7 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
   const open = () => {
     if (closed) return;
     const token = getToken();
-    const base = API_BASE.replace(/^http/, 'ws');
+    const base = apiBase.replace(/^http/, 'ws');
     const url = `${base}/api/v1/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     try {
       ws = new WebSocket(url);
