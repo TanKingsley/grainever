@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Category, Fragment } from '@grainever/core';
-import { api, fileUrl } from '../lib/api';
+import { api, fileUrl, type Project } from '../lib/api';
 import {
   parseCommandInput,
   overrideMeta,
   describeOverride,
   detectSensitiveKeywords,
+  RESERVED_PROJECT_WORDS,
 } from '../lib/commands';
 import {
   isClipboardHandled,
@@ -29,10 +30,12 @@ type PendingAttachment =
  * 图片 / 语音先上传到 MinIO 作为待发送附件，可补充文字后再存入（也可直接存入）
  */
 export default function Composer({
+  projects,
   onCreate,
   onClose,
   onError,
 }: {
+  projects?: Project[];
   onCreate: (f: Fragment) => void;
   onClose: () => void;
   onError: (msg: string) => void;
@@ -240,7 +243,7 @@ export default function Composer({
   // ---- 链接：先瞬时入库，抓取正文 + AI 总结交给后台异步处理 ----
   const submitLink = async (
     urlOverride?: string,
-    override?: { cat?: Category; topic?: string },
+    override?: { cat?: Category; topic?: string; project?: string },
     forcePrivate?: boolean,
   ) => {
     const url = (urlOverride ?? linkUrl).trim();
@@ -360,9 +363,60 @@ export default function Composer({
   const parsedPreview = parseCommandInput(text);
   const sensitiveHit = detectSensitiveKeywords(text);
   const privateActive = privateMode || !!parsedPreview.private || !!sensitiveHit;
+  const slashMatch = text.match(/^\/([^\s/]*)$/);
+  const slashQuery = slashMatch ? slashMatch[1] : null;
+  const slashSuggestions =
+    slashQuery !== null
+      ? (projects ?? [])
+          .filter(
+            (p) =>
+              p.name.toLowerCase().includes(slashQuery.toLowerCase()) ||
+              p.aliases?.some((a) => a.toLowerCase().includes(slashQuery.toLowerCase())),
+          )
+          .slice(0, 6)
+      : [];
+  const slashCanCreate =
+    slashQuery !== null &&
+    slashQuery.length > 0 &&
+    /^[\p{L}\p{N}_-]{1,32}$/u.test(slashQuery) &&
+    !RESERVED_PROJECT_WORDS.has(slashQuery.toLowerCase()) &&
+    !(projects ?? []).some((p) => p.name.toLowerCase() === slashQuery.toLowerCase());
 
   return (
     <div className="cap-shell">
+      {slashQuery !== null && (slashSuggestions.length > 0 || slashCanCreate) && (
+        <div className="cap-slash-menu">
+          <div className="cap-slash-h">选择项目</div>
+          {slashSuggestions.map((p) => (
+            <button
+              type="button"
+              key={p.id}
+              className="cap-slash-item"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setText(`/${p.name} `);
+                taRef.current?.focus();
+              }}
+            >
+              <span className="dot" style={{ background: p.color }} />
+              <span>{p.name}</span>
+            </button>
+          ))}
+          {slashCanCreate && (
+            <button
+              type="button"
+              className="cap-slash-item create"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setText(`/${slashQuery} `);
+                taRef.current?.focus();
+              }}
+            >
+              新建项目「{slashQuery}」
+            </button>
+          )}
+        </div>
+      )}
       {attachment && (
         <div className="cap-attach">
           {attachment.kind === 'image' ? (
@@ -517,7 +571,7 @@ export default function Composer({
                 <Icon name="lock" size={14} />
                 <span className="tool-label">私密</span>
               </button>
-              {(parsedPreview.cat || parsedPreview.topic) && (
+              {(parsedPreview.cat || parsedPreview.topic || parsedPreview.project) && (
                 <span className="cap-cmd-hint" title="提交时将按该归属/主题入库">
                   {describeOverride(parsedPreview)}
                 </span>

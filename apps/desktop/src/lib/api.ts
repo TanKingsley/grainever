@@ -402,6 +402,41 @@ export interface CalendarEventInput {
   color?: string | null;
 }
 
+export interface Project {
+  id: string;
+  user_id: string;
+  name: string;
+  aliases: string[];
+  color: string;
+  description: string;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectInput {
+  name?: string;
+  aliases?: string[];
+  color?: string;
+  description?: string;
+  archived?: boolean;
+}
+
+export interface ProjectSummaryContent {
+  generated_by: 'llm' | 'rule' | string;
+  overview: string;
+  progress: string[];
+  open_questions: string[];
+  next_steps: string[];
+}
+
+export interface ProjectSummary {
+  project_id: string;
+  summary: ProjectSummaryContent;
+  generated_at: string;
+  stale: boolean;
+}
+
 export interface DailyBriefingFollowup {
   question: string;
   hint: string;
@@ -682,6 +717,34 @@ export const api = {
     if (refresh) params.set('refresh', '1');
     const qs = params.toString();
     return request<DailyBriefing>(`/api/v1/briefing/daily${qs ? `?${qs}` : ''}`);
+  },
+  listProjects(includeArchived?: boolean) {
+    return request<Project[]>(`/api/v1/projects${includeArchived ? '?include_archived=1' : ''}`);
+  },
+  createProject(input: ProjectInput) {
+    return request<Project>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateProject(id: string, input: ProjectInput) {
+    return request<Project>(`/api/v1/projects/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteProject(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/projects/${id}`, { method: 'DELETE' });
+  },
+  getProjectSummary(id: string, refresh?: boolean) {
+    return request<ProjectSummary>(
+      `/api/v1/projects/${id}/summary${refresh ? '?refresh=1' : ''}`,
+    );
+  },
+  dismissProjectSuggestion(fragmentId: string) {
+    return request<Fragment>(`/api/v1/fragments/${fragmentId}/dismiss-project-suggestion`, {
+      method: 'POST',
+    });
   },
   privacyLockStatus() {
     return request<{ configured: boolean }>('/api/v1/privacy/lock');

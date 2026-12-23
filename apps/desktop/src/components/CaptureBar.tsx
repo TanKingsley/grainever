@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Fragment } from '@grainever/core';
+import type { Project } from '../lib/api';
 import { Icon } from './Icon';
 import Composer from './Composer';
 
@@ -18,9 +19,11 @@ function saveCollapsed(v: boolean) {
  * 支持折叠为轻量胶囊，点击展开并聚焦输入框；折叠状态记住用户偏好。
  */
 export default function CaptureBar({
+  projects,
   onCreate,
   onError,
 }: {
+  projects?: Project[];
   onCreate: (f: Fragment) => void;
   onError: (msg: string) => void;
 }) {
@@ -71,6 +74,7 @@ export default function CaptureBar({
   return (
     <div className="capture-dock capture-dock--collapsible" id="grainever-capture">
       <Composer
+        projects={projects}
         onCreate={onCreate}
         onError={onError}
         onClose={() => {

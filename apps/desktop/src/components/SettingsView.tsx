@@ -1185,7 +1185,7 @@ export default function SettingsView({
                         />
                       </div>
                       <div className="plan-desc">
-                        每天 {pushForm.briefing_time || '07:00'} 综合近三日时间线、日程与待办生成今日小结、知识追问和陪伴提示；当天没有日程时展示在日历右侧
+                        每天 {pushForm.briefing_time || '07:00'} 综合近三日碎片、日程与待办生成今日小结、知识追问和陪伴提示；当天没有日程时展示在日历右侧
                       </div>
                     </section>
 
@@ -1327,7 +1327,7 @@ export default function SettingsView({
                   <div>
                     <div className="sm-pane-title">微信消息源</div>
                     <div className="sm-pane-sub">
-                      绑定微信公众号回调（明文 XML + SHA1 验签）：测试号支持智能客服主动回执，个人订阅号用被动 XML 秒回确认；消息统一进入时间线并异步加工。
+                      绑定微信公众号回调（明文 XML + SHA1 验签）：测试号支持智能客服主动回执，个人订阅号用被动 XML 秒回确认；消息统一进入碎片并异步加工。
                     </div>
                   </div>
                   <div className="sm-pane-actions">

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { api, ApiError, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { api, ApiError, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type Project, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
@@ -26,12 +26,13 @@ import TopicsView from '../components/TopicsView';
 import PrivacyView from '../components/PrivacyView';
 import CalendarView from '../components/CalendarView';
 import ReviewCard from '../components/ReviewCard';
+import { MiniSelect } from '../components/MiniSelect';
+import ProjectManager from '../components/ProjectManager';
 
-type View = 'timeline' | 'search' | 'topics' | 'todo' | 'calendar' | 'weekly' | 'privacy';
+type View = 'timeline' | 'search' | 'topics' | 'calendar' | 'weekly' | 'privacy';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
-  { k: 'timeline', icon: 'list', t: '时间线' },
-  { k: 'todo', icon: 'inbox', t: '待办看板' },
+  { k: 'timeline', icon: 'list', t: '碎片' },
   { k: 'topics', icon: 'tag', t: '主题' },
   { k: 'calendar', icon: 'calendar', t: '日历' },
   { k: 'weekly', icon: 'chart', t: '报告' },
@@ -47,10 +48,26 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
 ];
 
 const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
+type ProjectSuggestion = { project_id: string; name: string; reason?: string };
+
+function getProjectSuggestion(f: Fragment): ProjectSuggestion | null {
+  if (f.project_id) return null;
+  const meta = (f.meta ?? {}) as Record<string, unknown>;
+  const raw = meta.project_suggestion;
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.project_id !== 'string' || typeof s.name !== 'string') return null;
+  return {
+    project_id: s.project_id,
+    name: s.name,
+    reason: typeof s.reason === 'string' ? s.reason : undefined,
+  };
+}
+
 
 const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', email: '邮箱' };
 
-const HEAT_DAYS = 14;
+const HEAT_DAYS = 7;
 // 只统计 9:00–24:00，均分成 5 段/行（每段 3 小时）
 const HEAT_START_HOUR = 9;
 const HEAT_ROWS = 5;
@@ -72,7 +89,7 @@ const TIMELINE_SLOTS = [
 ];
 
 /**
- * 近 14 天记录热力：每列代表一天（左旧右新，最右是今天），
+ * 近 7 天记录热力：每列代表一天（左旧右新，最右是今天），
  * 每行代表 9:00–24:00 均分后的一个时间段（共 5 行，每行 3 小时），不显示行名。
  */
 function heat14BySlot(fragments: Fragment[]) {
@@ -109,21 +126,14 @@ function streakDays(fragments: Fragment[]) {
     const d = new Date(f.created_at);
     days.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
   }
-  let streak = 0;
+  const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
   const cur = new Date();
-  for (;;) {
-    const key = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
-    if (days.has(key)) {
-      streak++;
-      cur.setDate(cur.getDate() - 1);
-    } else if (streak === 0 && days.size > 0) {
-      // 今天还没记录时，从昨天开始算
-      cur.setDate(cur.getDate() - 1);
-      const yk = `${cur.getFullYear()}-${cur.getMonth()}-${cur.getDate()}`;
-      if (!days.has(yk)) break;
-    } else {
-      break;
-    }
+  // 今天还没记录时，连续天数从昨天往前算；否则从今天开始算
+  if (!days.has(dayKey(cur))) cur.setDate(cur.getDate() - 1);
+  let streak = 0;
+  while (days.has(dayKey(cur))) {
+    streak += 1;
+    cur.setDate(cur.getDate() - 1);
   }
   return streak;
 }
@@ -136,6 +146,17 @@ export default function MainLibrary() {
 
   const [kindFilter, setKindFilter] = useState<FragmentKind | 'all'>('all');
   const [catFilter, setCatFilter] = useState<Category | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [projectSummary, setProjectSummary] = useState<ProjectSummary | null>(null);
+  const [projectSummaryLoading, setProjectSummaryLoading] = useState(false);
+  const [projectSummaryErr, setProjectSummaryErr] = useState('');
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelected, setBatchSelected] = useState<Set<string>>(new Set());
+  const [batchProject, setBatchProject] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [projectManagerOpen, setProjectManagerOpen] = useState(false);
+  const [projectManagerFocus, setProjectManagerFocus] = useState<string | null>(null);
   const [topicFilter, setTopicFilter] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
@@ -150,7 +171,6 @@ export default function MainLibrary() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  const [showDoneTodos, setShowDoneTodos] = useState(false);
   const [freshId, setFreshId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
@@ -194,6 +214,21 @@ export default function MainLibrary() {
     return [...next].sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at));
   };
 
+  const refreshProjects = () =>
+    api
+      .listProjects()
+      .then(setProjects)
+      .catch(() => undefined);
+
+  const handleProjectsChanged = async () => {
+    const list = await api.listProjects().catch(() => projects);
+    setProjects(list);
+    if (projectFilter && !list.some((p) => p.id === projectFilter)) {
+      setProjectFilter(null);
+    }
+    await reload();
+  };
+
   const reload = async () => {
     try {
       const list = await api.listFragments();
@@ -222,6 +257,7 @@ export default function MainLibrary() {
         .then(setMe)
         .catch(() => undefined);
       await reload();
+      void refreshProjects();
       void flushOutbox();
     })();
     api
@@ -500,9 +536,52 @@ export default function MainLibrary() {
   const todos = useMemo(() => normal.filter((f) => f.cat === 'todo'), [normal]);
   const pendingTodos = todos.filter((t) => !t.done);
   const aiPendingTodos = todos.filter((t) => !t.done && !t.due_label && !t.due_at);
+  const todayRailTodos = todos
+    .filter((t) => {
+      if (t.done || !t.due_at) return false;
+      const due = new Date(t.due_at).getTime();
+      const now = new Date();
+      const endToday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+      return due < endToday;
+    })
+    .slice()
+    .sort((a, b) => new Date(a.due_at!).getTime() - new Date(b.due_at!).getTime());
 
-  const heat = useMemo(() => heat14BySlot(normal), [normal]);
-  const streak = useMemo(() => streakDays(normal), [normal]);
+  const projectSuggestions = useMemo(
+    () =>
+      normal.filter((f) => {
+        const s = getProjectSuggestion(f);
+        return !!s && projects.some((p) => p.id === s.project_id);
+      }),
+    [normal, projects],
+  );
+  const rankedProjects = useMemo(() => {
+    const stats = new Map<string, { latest: number; count: number }>();
+    for (const f of normal) {
+      if (!f.project_id) continue;
+      const cur = stats.get(f.project_id) ?? { latest: 0, count: 0 };
+      const t = Math.max(
+        new Date(f.updated_at).getTime() || 0,
+        new Date(f.created_at).getTime() || 0,
+      );
+      cur.latest = Math.max(cur.latest, t);
+      cur.count += 1;
+      stats.set(f.project_id, cur);
+    }
+    return [...projects].sort((a, b) => {
+      const sa = stats.get(a.id);
+      const sb = stats.get(b.id);
+      const la = sa?.latest || new Date(a.created_at).getTime() || 0;
+      const lb = sb?.latest || new Date(b.created_at).getTime() || 0;
+      if (la !== lb) return lb - la;
+      const ca = sa?.count ?? 0;
+      const cb = sb?.count ?? 0;
+      if (ca !== cb) return cb - ca;
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+  }, [projects, normal]);
+  const heat = useMemo(() => heat14BySlot(active), [active]);
+  const streak = useMemo(() => streakDays(active), [active]);
 
   const timeline = useMemo(
     () =>
@@ -510,9 +589,10 @@ export default function MainLibrary() {
         (f) =>
           (kindFilter === 'all' || f.kind === kindFilter) &&
           (!catFilter || f.cat === catFilter) &&
-          (!topicFilter || f.topic === topicFilter),
+          (!topicFilter || f.topic === topicFilter) &&
+          (!projectFilter || f.project_id === projectFilter),
       ),
-    [normal, kindFilter, catFilter, topicFilter],
+    [normal, kindFilter, catFilter, topicFilter, projectFilter],
   );
 
   const grouped = useMemo(() => {
@@ -868,7 +948,9 @@ export default function MainLibrary() {
         setCalendarFocus({ date: p.date, eventId: p.refId, nonce: Date.now() });
         setView('calendar');
       } else {
-        setView('todo');
+        setView('timeline');
+        setCatFilter('todo');
+        setTopicFilter(null);
         if (p.refId) setDetailId(p.refId);
       }
     })
@@ -973,6 +1055,43 @@ export default function MainLibrary() {
         return;
       }
       setError(e instanceof Error ? e.message : '修改失败');
+    }
+  };
+
+  const patchFragmentMeta = async (
+    f: Fragment,
+    patch: { project_id?: string | null; topic?: string; tags?: string[] },
+  ) => {
+    const optimistic: Fragment = {
+      ...f,
+      ...patch,
+      meta: { ...(f.meta ?? {}), pendingUpdate: true },
+    };
+    setFragments((fs) => upsertLocal(fs, optimistic));
+    try {
+      const updated = await api.updateFragment(f.id, {
+        ...patch,
+        base_updated_at: f.updated_at,
+      });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', {
+          id: f.id,
+          patch,
+          base_updated_at: f.updated_at,
+          local: optimistic,
+        });
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        return;
+      }
+      setFragments((fs) => upsertLocal(fs, f));
+      setError(e instanceof Error ? e.message : '保存失败');
     }
   };
 
@@ -1166,6 +1285,102 @@ export default function MainLibrary() {
     };
   }, []);
 
+  const loadProjectSummary = async (refresh: boolean) => {
+    if (!projectFilter) return;
+    setProjectSummaryLoading(true);
+    setProjectSummaryErr('');
+    try {
+      const res = await api.getProjectSummary(projectFilter, refresh);
+      setProjectSummary(res);
+    } catch (e) {
+      setProjectSummaryErr(e instanceof Error ? e.message : '项目摘要加载失败');
+    } finally {
+      setProjectSummaryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!projectFilter) {
+      setProjectSummary(null);
+      setProjectSummaryErr('');
+      return;
+    }
+    void loadProjectSummary(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectFilter]);
+
+  useEffect(() => {
+    if (!batchMode) return;
+    const ids = new Set(timeline.map((f) => f.id));
+    setBatchSelected((prev) => {
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (ids.has(id)) next.add(id);
+      });
+      return next;
+    });
+  }, [batchMode, timeline]);
+
+  const toggleBatchSelect = (id: string) => {
+    setBatchSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const exitBatch = () => {
+    setBatchMode(false);
+    setBatchSelected(new Set());
+    setBatchProject('');
+  };
+
+  const assignBatchProject = async () => {
+    if (!batchProject || !batchSelected.size || batchBusy) return;
+    setBatchBusy(true);
+    const targets = normal.filter((f) => batchSelected.has(f.id));
+    const results = await Promise.allSettled(
+      targets.map((f) =>
+        api.updateFragment(f.id, {
+          project_id: batchProject,
+          base_updated_at: f.updated_at,
+        }),
+      ),
+    );
+    const updated: Fragment[] = [];
+    let failed = 0;
+    for (const r of results) {
+      if (r.status === 'fulfilled') {
+        updated.push(r.value);
+        void cachePutFragment(r.value);
+      } else {
+        failed += 1;
+      }
+    }
+    if (updated.length) {
+      setFragments((prev) => updated.reduce((fs, u) => upsertLocal(fs, u), prev));
+    }
+    if (failed > 0) {
+      setError(`有 ${failed} 条归入失败，已重新同步`);
+      await reload();
+    } else {
+      exitBatch();
+    }
+    setBatchBusy(false);
+    void refreshProjects();
+  };
+
+  const dismissProjectSuggestion = async (f: Fragment) => {
+    try {
+      const updated = await api.dismissProjectSuggestion(f.id);
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '忽略建议失败');
+    }
+  };
+
   const filteredHits = hits.filter((h) => {
     if (hitCat !== 'all' && h.cat !== hitCat) return false;
     if (hitKind !== 'all' && h.kind !== hitKind) return false;
@@ -1176,15 +1391,20 @@ export default function MainLibrary() {
     return true;
   });
 
+  const reviewCardNode = (
+    <ReviewCard
+      onOpen={(id, review) => {
+        setDetailReview(review ? { id, review } : null);
+        setDetailId(id);
+      }}
+    />
+  );
+
   const rail = (
     <div className="inspector">
-      <ReviewCard
-        onOpen={(id, review) => {
-          setDetailReview(review ? { id, review } : null);
-          setDetailId(id);
-        }}
-      />
       {normal.length === 0 ? (
+        <>
+          {reviewCardNode}
         <div className="inspector-section">
           <div className="inspector-h">
             <span className="zh">开始使用</span>
@@ -1193,11 +1413,141 @@ export default function MainLibrary() {
           <ol className="inspector-guide">
             <li>点顶部「记一条」或按 Alt+Space 让宠物帮你记</li>
             <li>AI 会自动生成摘要、归属、标签与待办</li>
-            <li>记录多了之后，这里会出现主题索引与记录热力</li>
+            <li>记录多了之后，这里会出现主题索引，左下角会显示记录热力</li>
           </ol>
         </div>
+        </>
       ) : (
         <>
+          {/* 待确认 */}
+          {aiPendingTodos.length > 0 && (
+            <div className="inspector-section inspector-todos inspector-triage">
+              <div className="inspector-h">
+                <span className="zh">待确认</span>
+                <span className="en">AI TRIAGE</span>
+                <span className="n">{aiPendingTodos.length}</span>
+              </div>
+              {aiPendingTodos.map((t) => (
+                <div className="insp-triage-row" key={t.id}>
+                  <span className="insp-triage-dot" />
+                  <button
+                    type="button"
+                    className="insp-triage-text"
+                    onClick={() => setDetailId(t.id)}
+                    title="查看详情"
+                  >
+                    {t.content}
+                  </button>
+                  <span className="insp-triage-actions">
+                    <button
+                      type="button"
+                      className="insp-mini-btn primary"
+                      onClick={() => void confirmTodo(t)}
+                    >
+                      确认
+                    </button>
+                    <button
+                      type="button"
+                      className="insp-mini-btn ghost"
+                      onClick={() => void changeCat(t, 'think')}
+                    >
+                      仅记录
+                    </button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 项目建议 */}
+          {projectSuggestions.length > 0 && (
+            <div className="inspector-section inspector-todos inspector-suggest">
+              <div className="inspector-h">
+                <span className="zh">项目建议</span>
+                <span className="en">PROJECT</span>
+                <span className="n">{projectSuggestions.length}</span>
+              </div>
+              {projectSuggestions.slice(0, 4).map((f) => {
+                const s = getProjectSuggestion(f)!;
+                const proj = projects.find((p) => p.id === s.project_id);
+                return (
+                  <div className="insp-suggest-row" key={f.id}>
+                    <button
+                      type="button"
+                      className="insp-suggest-text"
+                      onClick={() => setDetailId(f.id)}
+                      title="查看详情"
+                    >
+                      {f.summary || f.content}
+                    </button>
+                    <div className="insp-suggest-meta">
+                      <span className="insp-suggest-target">
+                        <i className="dot" style={{ background: proj?.color ?? 'var(--pine)' }} />→{' '}
+                        {s.name}
+                      </span>
+                      {s.reason && <span className="insp-suggest-reason">{s.reason}</span>}
+                    </div>
+                    <span className="insp-triage-actions">
+                      <button
+                        type="button"
+                        className="insp-mini-btn primary"
+                        onClick={() => void patchFragmentMeta(f, { project_id: s.project_id })}
+                      >
+                        归入
+                      </button>
+                      <button
+                        type="button"
+                        className="insp-mini-btn ghost"
+                        onClick={() => void dismissProjectSuggestion(f)}
+                      >
+                        忽略
+                      </button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 待办 */}
+          {todayRailTodos.length > 0 && (
+            <div className="inspector-section inspector-todos">
+              <div className="inspector-h">
+                <span className="zh">待办</span>
+                <span className="en">TODO</span>
+                <span
+                  className="more clickable"
+                  onClick={() => {
+                    setView('timeline');
+                    setCatFilter('todo');
+                    setTopicFilter(null);
+                  }}
+                >
+                  全部
+                  <Icon name="chev" size={11} />
+                </span>
+              </div>
+              {todayRailTodos.map((t) => (
+                <div className="insp-todo-row" key={t.id}>
+                  <span
+                    className={'insp-check' + (t.done ? ' on' : '')}
+                    onClick={() => void toggleTodo(t)}
+                  />
+                  <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
+                  <span className={'due' + (t.done ? ' done' : '')}>
+                    {t.done
+                      ? '已完成'
+                      : t.due_at
+                        ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
+                        : t.due_label || '待确认'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {reviewCardNode}
+
           {topics.length > 0 && (
             <div className="inspector-section inspector-topics">
               <div className="inspector-h">
@@ -1221,60 +1571,6 @@ export default function MainLibrary() {
             </div>
           )}
 
-          {normal.length >= 8 && (
-            <div className="inspector-section inspector-heat">
-              <div className="inspector-h">
-                <span className="zh">记录热力</span>
-                <span className="en">ACTIVITY</span>
-                <span className="more">近 14 天</span>
-              </div>
-              <div className="dk-heatgrid14">
-                {heat.grid.map((row, r) =>
-                  row.map((v, col) => (
-                    <i
-                      key={`${r}-${col}`}
-                      style={{ background: HEAT_COLORS[v] }}
-                      title={`${fmtDate(heat.days[col].toISOString())} ${HEAT_ROW_LABELS[r]}`}
-                    />
-                  )),
-                )}
-              </div>
-              <div className="dk-heat-lab">
-                <span>{fmtDate(heat.days[0].toISOString())}</span>
-                <span>今天</span>
-              </div>
-            </div>
-          )}
-
-          {todos.length > 0 && (
-            <div className="inspector-section inspector-todos">
-              <div className="inspector-h">
-                <span className="zh">待办</span>
-                <span className="en">TODO</span>
-                <span className="more clickable" onClick={() => setView('todo')}>
-                  看板
-                  <Icon name="chev" size={11} />
-                </span>
-              </div>
-              {todos.slice(0, 4).map((t) => (
-                <div className="insp-todo-row" key={t.id}>
-                  <span
-                    className={'insp-check' + (t.done ? ' on' : '')}
-                    onClick={() => void toggleTodo(t)}
-                  />
-                  <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
-                  <span className={'due' + (t.done ? ' done' : '')}>
-                    {t.done
-                      ? '已完成'
-                      : t.due_at
-                        ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
-                        : t.due_label || '待确认'}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
           {normal.length > 0 && normal.length < 8 && (
             <div className="inspector-section">
               <div className="inspector-h">
@@ -1282,7 +1578,7 @@ export default function MainLibrary() {
                 <span className="en">HINT</span>
               </div>
               <div className="inspector-note">
-                记录达到 8 条后会在这里显示 14 天记录热力。到期待办会自动出现在这里，也可以去「待办看板」查看。
+                到期待办会自动出现在这里，也可以点击分类里的「待办」查看全部。左下角会显示近 7 天记录热力。
               </div>
             </div>
           )}
@@ -1311,8 +1607,8 @@ export default function MainLibrary() {
 
   const paletteActions: PaletteAction[] = [
     { id: 'capture', icon: 'pen', label: '记一条碎片', hint: '输入框', run: () => { setView('timeline'); window.setTimeout(focusCapture, 60); } },
-    { id: 'timeline', icon: 'list', label: '打开时间线', run: () => setView('timeline') },
-    { id: 'todo', icon: 'check', label: '打开待办看板', run: () => setView('todo') },
+    { id: 'timeline', icon: 'list', label: '打开碎片', run: () => setView('timeline') },
+    { id: 'todo', icon: 'check', label: '查看待办', run: () => { setView('timeline'); setCatFilter('todo'); setTopicFilter(null); } },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
     { id: 'calendar', icon: 'calendar', label: '打开日历', run: () => setView('calendar') },
     { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
@@ -1322,6 +1618,7 @@ export default function MainLibrary() {
   ];
 
   const handleCaptureCreate = (f: Fragment) => {
+    void refreshProjects();
     localCreatedRef.current.add(f.id);
     setFragments((fs) => upsertLocal(fs, f));
     void cachePutFragment(f);
@@ -1365,12 +1662,12 @@ export default function MainLibrary() {
                 if (it.k === 'timeline') {
                   if (topicFilter) setTopicFilter(null);
                   if (catFilter) setCatFilter(null);
+                  if (projectFilter) setProjectFilter(null);
                 }
               }}
             >
               <Icon name={it.icon} size={16} sw={1.6} />
               {it.t}
-              {it.k === 'todo' && aiPendingTodos.length ? <span className="n">{aiPendingTodos.length}</span> : null}
               {it.k === 'privacy' && privateFrags.length ? <span className="n">{privateFrags.length}</span> : null}
             </span>
           ))}
@@ -1392,6 +1689,59 @@ export default function MainLibrary() {
           </span>
         ))}
 
+        <div className="dk-side-sep" />
+        <div className="dk-side-h dk-projects-h">
+          <span>项目</span>
+          <button
+            type="button"
+            className="dk-side-manage"
+            onClick={() => {
+              setProjectManagerFocus(projectFilter);
+              setProjectManagerOpen(true);
+            }}
+          >
+            管理
+          </button>
+        </div>
+        {projects.length === 0 ? (
+          <div className="dk-projects-empty">输入 /项目名 创建</div>
+        ) : (
+          rankedProjects.slice(0, 5).map((p) => {
+            const n = normal.filter((f) => f.project_id === p.id).length;
+            return (
+              <span
+                key={p.id}
+                className={
+                  'dk-project' +
+                  (view === 'timeline' && projectFilter === p.id ? ' on' : '')
+                }
+                onClick={() => {
+                  setProjectFilter((cur) => (cur === p.id ? null : p.id));
+                  setCatFilter(null);
+                  setTopicFilter(null);
+                  setView('timeline');
+                }}
+              >
+                <i className="dot" style={{ background: p.color }} />
+                <span className="name">{p.name}</span>
+                <span className="n">{n}</span>
+              </span>
+            );
+          })
+        )}
+        {projects.length > 5 && (
+          <button
+            type="button"
+            className="dk-projects-more"
+            onClick={() => {
+              setProjectManagerFocus(projectFilter);
+              setProjectManagerOpen(true);
+            }}
+          >
+            还有 {projects.length - 5} 个项目 · 查看全部
+          </button>
+        )}
+
         <span
           className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
           onClick={() => setSettingsOpen(true)}
@@ -1405,16 +1755,21 @@ export default function MainLibrary() {
             <Icon name="chart" size={14} />
             连续记录 {streak} 天
           </div>
-          <div className="heat">
-            {heat.dayTotals.map((v, i) => (
-              <i
-                key={i}
-                style={{ background: HEAT_COLORS[v] }}
-                title={`${fmtDate(heat.days[i].toISOString())}`}
-              />
-            ))}
+          <div className="dk-heatgrid14">
+            {heat.grid.map((row, r) =>
+              row.map((v, col) => (
+                <i
+                  key={`${r}-${col}`}
+                  style={{ background: HEAT_COLORS[v] }}
+                  title={`${fmtDate(heat.days[col].toISOString())} ${HEAT_ROW_LABELS[r]}`}
+                />
+              )),
+            )}
           </div>
-          <div className="d">近 14 天 · 桌面 / 手机 / 平板</div>
+          <div className="dk-heat-lab">
+            <span>{fmtDate(heat.days[0].toISOString())}</span>
+            <span>今天</span>
+          </div>
         </div>
       </aside>
 
@@ -1482,16 +1837,21 @@ export default function MainLibrary() {
               <div className="dk-left dk-scroll">
                 <div className="dk-tl-h" style={{ marginTop: 0 }}>
                   <span className="t">
-                    时间线{catFilter ? ' · ' + CATS[catFilter].label : ''}
+                    碎片
+                    {projectFilter
+                      ? ' · ' + (projects.find((p) => p.id === projectFilter)?.name ?? '项目')
+                      : ''}
+                    {catFilter ? ' · ' + CATS[catFilter].label : ''}
                     {topicFilter ? ' · #' + topicFilter : ''}
                   </span>
-                  {(topicFilter || catFilter) && (
+                  {(topicFilter || catFilter || projectFilter) && (
                     <span
                       className="tag"
                       style={{ cursor: 'pointer' }}
                       onClick={() => {
                         setTopicFilter(null);
                         setCatFilter(null);
+                        setProjectFilter(null);
                       }}
                     >
                       清除筛选 ✕
@@ -1516,7 +1876,147 @@ export default function MainLibrary() {
                       </span>
                     ))}
                   </div>
+                  <button
+                    type="button"
+                    className={'tl-batch-btn' + (batchMode ? ' on' : '')}
+                    onClick={() => {
+                      if (batchMode) exitBatch();
+                      else {
+                        setBatchMode(true);
+                        setBatchSelected(new Set());
+                        setBatchProject('');
+                      }
+                    }}
+                  >
+                    {batchMode ? '退出批量' : '批量归入项目'}
+                  </button>
                 </div>
+
+                {batchMode && (
+                  <div className="batch-bar">
+                    <span className="batch-count">已选 {batchSelected.size} 条</span>
+                    <MiniSelect
+                      value={batchProject}
+                      options={[
+                        { value: '', label: '选择目标项目…' },
+                        ...projects.map((p) => ({ value: p.id, label: p.name })),
+                      ]}
+                      onChange={setBatchProject}
+                    />
+                    <button
+                      type="button"
+                      className="dk-btn"
+                      disabled={!batchSelected.size || !batchProject || batchBusy}
+                      onClick={() => void assignBatchProject()}
+                    >
+                      {batchBusy ? '归入中…' : '归入项目'}
+                    </button>
+                    <button
+                      type="button"
+                      className="dk-btn ghost"
+                      onClick={() => setBatchSelected(new Set(timeline.map((f) => f.id)))}
+                    >
+                      全选当前
+                    </button>
+                    <button type="button" className="dk-btn ghost" onClick={exitBatch}>
+                      取消
+                    </button>
+                  </div>
+                )}
+
+                {projectFilter &&
+                  (() => {
+                    const p = projects.find((x) => x.id === projectFilter);
+                    if (!p) return null;
+                    const count = normal.filter((f) => f.project_id === p.id).length;
+                    const sum = projectSummary?.summary;
+                    return (
+                      <section className="project-brief">
+                        <div className="project-brief-head">
+                          <div>
+                            <div className="project-brief-title">
+                              <span className="dot" style={{ background: p.color }} />
+                              {p.name}
+                            </div>
+                            <div className="project-brief-meta">
+                              {count} 条碎片
+                              {p.description ? ` · ${p.description}` : ''}
+                            </div>
+                          </div>
+                          <div className="project-brief-actions">
+                            <button
+                              type="button"
+                              className="project-brief-refresh"
+                              onClick={() => {
+                                setProjectManagerFocus(p.id);
+                                setProjectManagerOpen(true);
+                              }}
+                            >
+                              设置
+                            </button>
+                            <button
+                              type="button"
+                              className="project-brief-refresh"
+                              disabled={projectSummaryLoading}
+                              onClick={() => void loadProjectSummary(true)}
+                            >
+                              {projectSummaryLoading
+                                ? '整理中…'
+                                : projectSummary?.stale
+                                  ? '有更新 · 刷新摘要'
+                                  : '重新生成'}
+                            </button>
+                          </div>
+                        </div>
+                        {projectSummaryLoading && !projectSummary ? (
+                          <div className="project-brief-loading">正在整理项目进展…</div>
+                        ) : projectSummaryErr && !projectSummary ? (
+                          <div className="project-brief-err">{projectSummaryErr}</div>
+                        ) : sum ? (
+                          <>
+                            <p className="project-brief-overview">{sum.overview}</p>
+                            <div className="project-brief-grid">
+                              {sum.progress?.length > 0 && (
+                                <div className="project-brief-col">
+                                  <div className="project-brief-label">已推进</div>
+                                  <ul>
+                                    {sum.progress.map((x, i) => (
+                                      <li key={i}>{x}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {sum.open_questions?.length > 0 && (
+                                <div className="project-brief-col">
+                                  <div className="project-brief-label">待思考</div>
+                                  <ul>
+                                    {sum.open_questions.map((x, i) => (
+                                      <li key={i}>{x}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {sum.next_steps?.length > 0 && (
+                                <div className="project-brief-col">
+                                  <div className="project-brief-label">下一步</div>
+                                  <ul>
+                                    {sum.next_steps.map((x, i) => (
+                                      <li key={i}>{x}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                            <div className="project-brief-foot">
+                              {projectSummary?.stale ? '有新碎片，摘要可能已过期' : '已是最新'}
+                              {' · '}
+                              {sum.generated_by === 'llm' ? 'AI 整理' : '规则整理'}
+                            </div>
+                          </>
+                        ) : null}
+                      </section>
+                    );
+                  })()}
 
                 {grouped.map((g) => {
                   const open = isDayOpen(g.key);
@@ -1554,6 +2054,9 @@ export default function MainLibrary() {
                                 key={f.id}
                                 f={f}
                                 fresh={f.id === freshId}
+                                selectable={batchMode}
+                                selected={batchSelected.has(f.id)}
+                                onToggleSelect={() => toggleBatchSelect(f.id)}
                                 onOpen={() => setDetailId(f.id)}
                                 onSetCat={(cat) => void changeCat(f, cat)}
                                 onDelete={() => void removeFrag(f)}
@@ -1610,7 +2113,7 @@ export default function MainLibrary() {
               </div>
               <button className="dk-btn ghost" style={{ marginLeft: 'auto' }} onClick={() => setView('timeline')}>
                 <Icon name="back" size={13} />
-                返回时间线
+                返回碎片
               </button>
               <button
                 className={'dk-icon-btn' + (inspectorCollapsed ? '' : ' on')}
@@ -1742,139 +2245,6 @@ export default function MainLibrary() {
           <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
         )}
 
-        {view === 'todo' && (
-          <>
-            {pageTop('待办看板', 'AI 从碎片里识别时限与动作，确认后进入今日清单')}
-            <div className="dk-scroll" style={{ flex: 1 }}>
-              <div className="todo-wrap">
-                {(() => {
-                  const doneList = todos.filter((t) => t.done);
-                  const openList = todos.filter((t) => !t.done);
-                  const todayList = openList.filter((t) => !!t.due_label || !!t.due_at);
-                  const aiPending = openList.filter((t) => !t.due_label && !t.due_at);
-                  return (
-                    <>
-                      {aiPending.length > 0 && (
-                        <div className="todo-triage-bar">
-                          <span className="todo-triage-dot" />
-                          <span>
-                            AI 新发现 <b>{aiPending.length}</b> 条待办，等待确认
-                          </span>
-                          <button
-                            onClick={() =>
-                              document
-                                .getElementById('todo-triage')
-                                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-                            }
-                          >
-                            去确认
-                          </button>
-                        </div>
-                      )}
-                      <div className="todo-group">
-                        <div className="todo-group-h">
-                          <span className="zh">今日</span>
-                          <span className="en">TODAY</span>
-                          <span className="n">{todayList.length}</span>
-                        </div>
-                        <div className="todo-panel">
-                          {todayList.map((t) => (
-                            <div key={t.id} className="todo-row">
-                              <span className="ck" onClick={() => void toggleTodo(t)}>
-                                <Icon name="check" size={12} sw={2.4} />
-                              </span>
-                              <span className="t">{t.content}</span>
-                              {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
-                              <span className="due">
-                                {t.due_at
-                                  ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
-                                  : t.due_label || '待办'}
-                              </span>
-                              <div className="row-btns">
-                                <button className="todo-mini-btn" onClick={() => setDetailId(t.id)}>
-                                  详情
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                          {!todayList.length && (
-                            <div className="todo-empty-hint">
-                              今天清单是空的。可以在下面「待确认」里把 AI 发现的任务确认加入。
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="todo-group" id="todo-triage">
-                        <div className="todo-group-h">
-                          <span className="zh">待确认</span>
-                          <span className="en">AI 发现</span>
-                          <span className="n">{aiPending.length}</span>
-                        </div>
-                        <div className="todo-panel">
-                          {aiPending.map((t) => (
-                            <div key={t.id} className="todo-row">
-                              <span className="ck" style={{ borderStyle: 'dashed', cursor: 'default' }} />
-                              <span className="t">{t.content}</span>
-                              <div className="row-btns">
-                                <button
-                                  className="todo-mini-btn primary"
-                                  title="确认后加入今日清单"
-                                  onClick={() => void confirmTodo(t)}
-                                >
-                                  确认加入
-                                </button>
-                                <button
-                                  className="todo-mini-btn"
-                                  title="这条只是想法，归回随想，不再作为待办"
-                                  onClick={() => void changeCat(t, 'think')}
-                                >
-                                  仅作记录
-                                </button>
-                              </div>
-                            </div>
-                          ))}
-                          {!aiPending.length && (
-                            <div className="todo-empty-hint">AI 暂未发现需要确认的新任务。</div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="todo-group">
-                        <div
-                          className={'todo-group-h collapsible' + (showDoneTodos ? ' open' : '')}
-                          onClick={() => setShowDoneTodos((v) => !v)}
-                        >
-                          <span className="zh">已完成</span>
-                          <span className="en">COMPLETED</span>
-                          <span className="n">{doneList.length}</span>
-                          <span className="chev">
-                            <Icon name="chev" size={12} sw={2} />
-                          </span>
-                        </div>
-                        {showDoneTodos && (
-                          <div className="todo-panel">
-                            {doneList.map((t) => (
-                              <div key={t.id} className="todo-row done">
-                                <span className="ck" onClick={() => void toggleTodo(t)}>
-                                  <Icon name="check" size={12} sw={2.4} />
-                                </span>
-                                <span className="t">{t.content}</span>
-                                <span className="due done">已完成</span>
-                              </div>
-                            ))}
-                            {!doneList.length && <div className="todo-empty-hint">还没有已完成的待办。</div>}
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  );
-                })()}
-              </div>
-            </div>
-          </>
-        )}
-
         {view === 'calendar' && (
           <CalendarView
             fragments={normal}
@@ -1905,7 +2275,7 @@ export default function MainLibrary() {
 
         {view === 'privacy' && (
           <>
-            {pageTop('隐私', '敏感内容只留在这里：不进入时间线、AI 与报告')}
+            {pageTop('隐私', '敏感内容只留在这里：不进入碎片、AI 与报告')}
             <PrivacyView
               fragments={active}
               onOpen={(f) => {
@@ -1933,6 +2303,11 @@ export default function MainLibrary() {
               setDetailReview(null);
             }}
             onSetCat={(cat) => void changeCat(detail, cat)}
+            projects={rankedProjects}
+            onSetProject={(pid) => void patchFragmentMeta(detail, { project_id: pid })}
+            onSetTopic={(topic) => void patchFragmentMeta(detail, { topic: topic ?? '' })}
+            onSetTags={(tags) => void patchFragmentMeta(detail, { tags })}
+            onDismissProjectSuggestion={() => void dismissProjectSuggestion(detail)}
             onEdit={(text) => editFragment(detail, text)}
             onSetDueAt={(iso) => setTodoDueAt(detail, iso)}
             onTogglePrivate={() => void togglePrivate(detail)}
@@ -1946,7 +2321,7 @@ export default function MainLibrary() {
       })()}
 
       {view === 'timeline' && (
-        <CaptureBar onCreate={handleCaptureCreate} onError={(msg) => setError(msg)} />
+        <CaptureBar projects={rankedProjects} onCreate={handleCaptureCreate} onError={(msg) => setError(msg)} />
       )}
 
       {paletteOpen && (
@@ -1959,6 +2334,14 @@ export default function MainLibrary() {
             void runSearch(q);
           }}
           onClose={() => setPaletteOpen(false)}
+        />
+      )}
+
+      {projectManagerOpen && (
+        <ProjectManager
+          focusProjectId={projectManagerFocus}
+          onClose={() => setProjectManagerOpen(false)}
+          onChanged={handleProjectsChanged}
         />
       )}
 

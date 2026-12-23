@@ -390,12 +390,18 @@ export function FragCard({
 export function FragmentRow({
   f,
   fresh,
+  selectable,
+  selected,
+  onToggleSelect,
   onOpen,
   onSetCat,
   onDelete,
 }: {
   f: Fragment;
   fresh?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: () => void;
   onOpen?: () => void;
   onSetCat?: (cat: Category) => void;
   onDelete?: () => void;
@@ -412,7 +418,23 @@ export function FragmentRow({
   const text = f.summary || f.content || '（无内容）';
 
   return (
-    <article className={'fragment-row' + (fresh ? ' fresh' : '')} onClick={onOpen}>
+    <article
+      className={
+        'fragment-row' +
+        (fresh ? ' fresh' : '') +
+        (selectable ? ' selectable' : '') +
+        (selected ? ' selected' : '')
+      }
+      onClick={() => {
+        if (selectable) onToggleSelect?.();
+        else onOpen?.();
+      }}
+    >
+      {selectable && (
+        <span className={'frag-select' + (selected ? ' on' : '')}>
+          {selected && <Icon name="check" size={11} sw={2.4} />}
+        </span>
+      )}
       <div className="fragment-time num-mono">
         <span className="cat-dot" style={{ background: `var(--cat-${cat})` }} />
         <span>{fmtTime(f.created_at)}</span>
@@ -457,7 +479,7 @@ export function FragmentRow({
         )}
       </div>
 
-      {(onSetCat || onDelete) && (
+      {!selectable && (onSetCat || onDelete) && (
         <div className="row-actions" onClick={(e) => e.stopPropagation()}>
           {onSetCat && <CatPicker value={f.cat} onChange={onSetCat} />}
           {onDelete && (

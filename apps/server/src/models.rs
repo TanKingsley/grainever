@@ -41,6 +41,7 @@ pub struct Fragment {
     pub cat: Option<Category>,
     pub topic: Option<String>,
     pub tags: Vec<String>,
+    pub project_id: Option<Uuid>,
     pub due_at: Option<DateTime<Utc>>,
     pub due_label: Option<String>,
     pub done: bool,
@@ -72,6 +73,9 @@ pub struct CreateFragment {
     /// 创建时直接指定结构化提醒/到期时间
     #[serde(default)]
     pub due_at: Option<DateTime<Utc>>,
+    /// 创建时直接指定所属项目
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
 }
 
 fn default_source() -> String {
@@ -91,6 +95,9 @@ pub struct UpdateFragment {
     /// 结构化到期时间：不传不改；传 null 清除；传时间值设置
     #[serde(default, deserialize_with = "deserialize_double_option_due_at")]
     pub due_at: Option<Option<DateTime<Utc>>>,
+    /// 所属项目：不传不改；传 null 清除；传项目 id 设置
+    #[serde(default, deserialize_with = "deserialize_double_option_project_id")]
+    pub project_id: Option<Option<Uuid>>,
     pub is_private: Option<bool>,
     /// 乐观锁：客户端修改时基于的 updated_at；服务端版本更新过则返回 409 冲突
     pub base_updated_at: Option<DateTime<Utc>>,
@@ -104,5 +111,15 @@ where
     D: serde::Deserializer<'de>,
 {
     let opt = Option::<DateTime<Utc>>::deserialize(deserializer)?;
+    Ok(Some(opt))
+}
+
+fn deserialize_double_option_project_id<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<Uuid>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<Uuid>::deserialize(deserializer)?;
     Ok(Some(opt))
 }

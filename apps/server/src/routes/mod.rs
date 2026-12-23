@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod capture;
 pub mod fragments;
 pub mod memory;
+pub mod projects;
 pub mod push;
 pub mod review;
 pub mod settings;
@@ -55,6 +56,7 @@ pub fn app(state: AppState) -> Router {
         .merge(review::router())
         .merge(wechat_mp::router())
         .merge(calendar::router())
+        .merge(projects::router())
         .merge(briefing::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

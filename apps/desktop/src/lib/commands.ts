@@ -5,6 +5,8 @@ export interface ParsedInput {
   cat?: Category;
   /** 用户通过 #前缀 显式指定的主题 */
   topic?: string;
+  /** 用户通过 /项目名 前缀显式指定的项目 */
+  project?: string;
   /** 用户通过 /privacy 等前缀显式指定私密 */
   private?: boolean;
   /** 去掉前缀命令后的正文 */
@@ -24,6 +26,12 @@ const CAT_PREFIX: Record<string, Category> = {
 };
 
 const PRIVATE_PREFIX = new Set(['private', 'privacy', 'priv', 'secret', 'p']);
+
+export const RESERVED_PROJECT_WORDS = new Set([
+  'todo', 'proj', 'project', 'know', 'knowledge', 'think', 'idea',
+  'private', 'privacy', 'priv', 'secret', 'p',
+]);
+const PROJECT_NAME_RE = /^[\p{L}\p{N}_-]{1,32}$/u;
 
 export const CAT_LABEL: Record<Category, string> = {
   proj: '项目',
@@ -45,12 +53,14 @@ export function parseCommandInput(input: string): ParsedInput {
   let rest = input.trimStart();
   let cat: Category | undefined;
   let topic: string | undefined;
+  let project: string | undefined;
   let priv: boolean | undefined;
 
   for (let i = 0; i < 3; i++) {
-    const slash = rest.match(/^\/([a-zA-Z]+)[ \t]+/);
+    const slash = rest.match(/^\/([^\s/]+)[ \t]+/);
     if (slash) {
-      const key = slash[1].toLowerCase();
+      const token = slash[1];
+      const key = token.toLowerCase();
       if (PRIVATE_PREFIX.has(key) && !priv) {
         priv = true;
         rest = rest.slice(slash[0].length);
@@ -59,6 +69,15 @@ export function parseCommandInput(input: string): ParsedInput {
       const mapped = CAT_PREFIX[key];
       if (mapped && !cat) {
         cat = mapped;
+        rest = rest.slice(slash[0].length);
+        continue;
+      }
+      if (
+        !project &&
+        !RESERVED_PROJECT_WORDS.has(key) &&
+        PROJECT_NAME_RE.test(token)
+      ) {
+        project = token;
         rest = rest.slice(slash[0].length);
         continue;
       }
@@ -73,14 +92,15 @@ export function parseCommandInput(input: string): ParsedInput {
     break;
   }
 
-  return { cat, topic, private: priv, content: rest.trim(), raw };
+  return { cat, topic, project, private: priv, content: rest.trim(), raw };
 }
 
 /** 构造后端识别的 meta.override 字段（无覆盖时返回空对象） */
-export function overrideMeta(parsed: ParsedInput): { override?: { cat?: Category; topic?: string } } {
-  const override: { cat?: Category; topic?: string } = {};
+export function overrideMeta(parsed: ParsedInput): { override?: { cat?: Category; topic?: string; project?: string } } {
+  const override: { cat?: Category; topic?: string; project?: string } = {};
   if (parsed.cat) override.cat = parsed.cat;
   if (parsed.topic) override.topic = parsed.topic;
+  if (parsed.project) override.project = parsed.project;
   return Object.keys(override).length ? { override } : {};
 }
 
@@ -88,6 +108,7 @@ export function describeOverride(parsed: ParsedInput): string {
   const parts: string[] = [];
   if (parsed.private) parts.push('私密');
   if (parsed.cat) parts.push(`归属：${CAT_LABEL[parsed.cat]}`);
+  if (parsed.project) parts.push(`项目：${parsed.project}`);
   if (parsed.topic) parts.push(`主题：#${parsed.topic}`);
   return parts.join(' · ');
 }

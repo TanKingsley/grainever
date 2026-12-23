@@ -10,6 +10,28 @@ use crate::models::Category;
 
 /// 多服务商 AI 客户端：对话 / Embedding / ASR / 视觉 各自独立配置 base、key、model
 /// （均走 OpenAI 兼容接口，也可以指向不同的国内云厂商）
+#[derive(Clone, Default)]
+pub struct ProjectPromptInfo {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub description: String,
+    pub topics: Vec<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct ProjectOptionInfo {
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub description: String,
+}
+
+pub struct UnderstandOutcome {
+    pub classification: Classification,
+    pub suggested_project: Option<String>,
+    pub suggestion_reason: Option<String>,
+}
+
 #[derive(Clone)]
 pub struct LlmClient {
     chat: ProviderCfg,
@@ -241,6 +263,28 @@ impl LlmClient {
         Ok(v)
     }
 
+    /// 项目进展摘要：根据项目内碎片与待办生成结构化项目简报
+    pub async fn summarize_project(&self, project_name: &str, digest: &str) -> anyhow::Result<Value> {
+        let sys = r#"你是个人项目知识管理助手。根据用户某个项目下的碎片记录与待办，生成一份简洁的「项目进展摘要」。
+严格要求：
+1. 只输出 JSON（不要 markdown 代码块、不要解释），格式：
+{"overview":"2-3 句项目当前整体进展（80字内）","progress":["已经推进/已形成的结论 2-4 条"],"open_questions":["尚未解决的问题或待验证的想法 1-3 条，没有则空数组"],"next_steps":["下一步可执行动作 1-3 条"]}
+2. 只基于给出的项目数据归纳，不要编造没有出现的内容；不要使用 emoji。
+3. 每条控制在 30 字内，具体、克制。只输出 JSON。"#;
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": format!("项目：{project_name}\n\n项目数据（JSON）：\n{}", digest.chars().take(8000).collect::<String>())}
+                ]),
+            )
+            .await?;
+        let cleaned = clean_json_block(&raw);
+        let v: Value = serde_json::from_str(&cleaned)?;
+        Ok(v)
+    }
+
     /// 生成报告的结构化摘要（JSON）：一句总述 + 综述段落 + 下一步动作
     /// 前端只渲染结构化字段，不再直接渲染模型生成的 HTML。
     pub async fn generate_report_digest(&self, period_label: &str, digest: &str) -> anyhow::Result<Value> {
@@ -323,14 +367,73 @@ impl LlmClient {
         Ok(v)
     }
 
-    /// 结构化理解：返回四分类 + 主题 + 标签 + 时限
+    /// 兼容旧调用：无项目语境的普通理解
     pub async fn understand(&self, text: &str, kind: &str) -> anyhow::Result<Classification> {
-        let sys = r#"你是个人碎片整理助手。根据用户的一条碎片，输出 JSON（不要 markdown 代码块）：
-{"summary":"一句话摘要(不超过40字)","cat":"proj|know|todo|think","topic":"简短主题(2-6字)","tags":["2-4个具体标签"],"due_label":"有时限时填（如 明天/周五/下周一），否则 null","entities":["关键实体"]}
+        Ok(self
+            .understand_with_context(text, kind, None, &[])
+            .await?
+            .classification)
+    }
+
+    /// 结构化理解：返回四分类 + 主题 + 标签 + 时限；
+    /// 支持携带当前项目词表约束生成，以及无项目时从用户项目列表中给出归属建议。
+    pub async fn understand_with_context(
+        &self,
+        text: &str,
+        kind: &str,
+        project: Option<&ProjectPromptInfo>,
+        project_options: &[ProjectOptionInfo],
+    ) -> anyhow::Result<UnderstandOutcome> {
+        let mut sys = String::from(
+            r#"你是个人碎片整理助手。根据用户的一条碎片，输出 JSON（不要 markdown 代码块）：
+{"summary":"一句话摘要(不超过40字)","cat":"proj|know|todo|think","topic":"简短主题(2-6字)","tags":["2-4个具体标签"],"due_label":"有时限时填（如 明天/周五/下周一），否则 null","entities":["关键实体"],"suggested_project":"建议归入的项目名或 null","project_reason":"建议原因或 null"}
 分类口径（互斥）：proj=正在推进的事/有上下文；know=可复用的结论、资料、方法；todo=要做的动作，有时限或明确对象；think=情绪、碎片、随想。
 标签要求：2-4 个具体主题词（如 产品构想、ASR、时间管理），禁止只给「随想」「其他」「未分类」这类无信息标签。
-entities：抽取人名、项目名、产品名等关键实体，没有则空数组。
-只输出 JSON。"#;
+entities：抽取人名、项目名、产品名等关键实体，没有则空数组。"#,
+        );
+        if let Some(p) = project {
+            sys.push_str(&format!(
+                "\n当前碎片已归属项目「{}」。",
+                p.name
+            ));
+            if !p.aliases.is_empty() {
+                sys.push_str(&format!("项目别名：{}。", p.aliases.join("、")));
+            }
+            if !p.topics.is_empty() {
+                sys.push_str(&format!(
+                    "\n该项目已有主题词表：{}。topic 必须优先从已有主题词中选择，语义相近时复用完全相同的词；只有确实没有合适主题时才新建 2-6 字的新主题。",
+                    p.topics.join(" / ")
+                ));
+            }
+            if !p.tags.is_empty() {
+                sys.push_str(&format!(
+                    "\n该项目已有标签词表：{}。tags 应尽量复用已有标签，只有出现新概念时才新增（最多 4 个）。",
+                    p.tags.join(" / ")
+                ));
+            }
+            sys.push_str("\n不要建议更换项目，suggested_project 必须返回 null。");
+        } else if !project_options.is_empty() {
+            let list = project_options
+                .iter()
+                .map(|p| {
+                    let mut s = p.name.clone();
+                    if !p.aliases.is_empty() {
+                        s.push_str(&format!("(别名: {})", p.aliases.join("、")));
+                    }
+                    if !p.description.is_empty() {
+                        s.push_str(&format!(" - {}", p.description));
+                    }
+                    s
+                })
+                .collect::<Vec<_>>()
+                .join("；");
+            sys.push_str(&format!(
+                "\n用户已有项目：{list}。只有当碎片内容明显属于其中某个项目时，suggested_project 才填写该项目的完整名称（必须原样返回）；不确定或不属于任何项目时返回 null。project_reason 用 20 字内说明原因。"
+            ));
+        } else {
+            sys.push_str("\n用户还没有创建项目，suggested_project 和 project_reason 返回 null。");
+        }
+        sys.push_str("\n只输出 JSON。");
         let user = format!("类型：{kind}\n内容：{text}");
         let raw = self
             .chat_completion(
@@ -395,13 +498,44 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
                     .collect()
             })
             .unwrap_or_default();
-        Ok(Classification {
-            cat,
-            topic,
-            tags,
-            due_label,
-            summary,
-            entities,
+        let suggested_project = if project.is_some() {
+            None
+        } else {
+            let raw_name = v["suggested_project"]
+                .as_str()
+                .map(|s| s.trim().trim_start_matches("项目：").trim().to_string())
+                .filter(|s| !s.is_empty() && s != "null");
+            raw_name.and_then(|name| {
+                project_options.iter().find_map(|p| {
+                    if p.name.eq_ignore_ascii_case(&name)
+                        || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&name))
+                    {
+                        Some(p.name.clone())
+                    } else {
+                        None
+                    }
+                })
+            })
+        };
+        let suggestion_reason = if suggested_project.is_some() {
+            v["project_reason"]
+                .as_str()
+                .map(|s| s.trim().chars().take(60).collect::<String>())
+                .filter(|s| !s.is_empty() && s != "null")
+        } else {
+            None
+        };
+        Ok(UnderstandOutcome {
+            classification: Classification {
+                cat,
+                topic,
+                tags,
+                due_label,
+                summary,
+                entities,
+            },
+            suggested_project,
+            suggestion_reason,
         })
     }
 

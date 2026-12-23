@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
-import { fileUrl, type LinkInfo, type ReviewDigest } from '../lib/api';
+import { fileUrl, type LinkInfo, type Project, type ReviewDigest } from '../lib/api';
 import { Icon } from './Icon';
 import { TimePicker } from './TimePicker';
+import { MiniSelect } from './MiniSelect';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
 
 /**
@@ -14,6 +15,11 @@ export default function FragmentDrawer({
   review,
   onClose,
   onSetCat,
+  projects,
+  onSetProject,
+  onSetTopic,
+  onSetTags,
+  onDismissProjectSuggestion,
   onEdit,
   onSetDueAt,
   onTogglePrivate,
@@ -24,6 +30,11 @@ export default function FragmentDrawer({
   review?: ReviewDigest | null;
   onClose: () => void;
   onSetCat: (cat: Category) => void;
+  projects?: Project[];
+  onSetProject?: (projectId: string | null) => void;
+  onSetTopic?: (topic: string | null) => void;
+  onSetTags?: (tags: string[]) => void;
+  onDismissProjectSuggestion?: () => void;
   onEdit?: (text: string) => Promise<void>;
   onSetDueAt?: (iso: string | null) => void;
   onTogglePrivate?: () => void;
@@ -33,6 +44,10 @@ export default function FragmentDrawer({
   const [copied, setCopied] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [editing, setEditing] = useState(false);
+  const skipTopicBlurRef = useRef(false);
+  const [topicDraft, setTopicDraft] = useState(f.topic ?? '');
+  const [tagsDraft, setTagsDraft] = useState<string[]>(f.tags ?? []);
+  const [tagInput, setTagInput] = useState('');
   const [draft, setDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [editErr, setEditErr] = useState('');
@@ -89,6 +104,54 @@ export default function FragmentDrawer({
       setSavingEdit(false);
     }
   };
+
+  useEffect(() => {
+    setTopicDraft(f.topic ?? '');
+  }, [f.id, f.topic]);
+
+  useEffect(() => {
+    setTagsDraft(f.tags ?? []);
+    setTagInput('');
+  }, [f.id, f.tags]);
+
+  const saveTopicValue = (raw: string) => {
+    if (!onSetTopic) return;
+    const next = raw.trim();
+    if (next === (f.topic ?? '')) return;
+    onSetTopic(next || null);
+  };
+
+  const addTagDraft = () => {
+    if (!onSetTags) return;
+    const t = tagInput.trim().replace(/^#+/, '');
+    if (!t) return;
+    setTagInput('');
+    if (tagsDraft.some((x) => x.toLowerCase() === t.toLowerCase())) return;
+    const next = [...tagsDraft, t];
+    setTagsDraft(next);
+    onSetTags(next);
+  };
+
+  const removeTagDraft = (tag: string) => {
+    if (!onSetTags) return;
+    const next = tagsDraft.filter((x) => x !== tag);
+    setTagsDraft(next);
+    onSetTags(next);
+  };
+
+  const projectSuggestion = (() => {
+    if (f.project_id) return null;
+    const meta = (f.meta ?? {}) as Record<string, unknown>;
+    const raw = meta.project_suggestion;
+    if (!raw || typeof raw !== 'object') return null;
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.project_id !== 'string' || typeof obj.name !== 'string') return null;
+    return {
+      project_id: obj.project_id,
+      name: obj.name,
+      reason: typeof obj.reason === 'string' ? obj.reason : '',
+    };
+  })();
 
   const dueLocalInput = (() => {
     if (!f.due_at) return '';
@@ -324,14 +387,129 @@ export default function FragmentDrawer({
                   {c.label}
                 </span>
               </div>
+              {onSetProject && (
+                <div className="row">
+                  <span className="k">项目</span>
+                  <span className="v">
+                    <div className="drawer-project-select">
+                      <MiniSelect
+                        value={f.project_id ?? ''}
+                        options={[
+                          { value: '', label: '未归属项目' },
+                          ...(f.project_id &&
+                          !(projects ?? []).some((p) => p.id === f.project_id)
+                            ? [{ value: f.project_id, label: '当前项目' }]
+                            : []),
+                          ...(projects ?? []).map((p) => ({
+                            value: p.id,
+                            label: p.name,
+                          })),
+                        ]}
+                        onChange={(v) => onSetProject(v || null)}
+                      />
+                    </div>
+                  </span>
+                </div>
+              )}
+              {onSetProject && projectSuggestion && (
+                <div className="row drawer-suggest-row">
+                  <span className="k" />
+                  <span className="v drawer-project-suggest">
+                    <span className="txt">
+                      AI 建议归入「{projectSuggestion.name}」
+                      {projectSuggestion.reason ? ` · ${projectSuggestion.reason}` : ''}
+                    </span>
+                    <span className="actions">
+                      <button
+                        type="button"
+                        className="accept"
+                        onClick={() => onSetProject(projectSuggestion.project_id)}
+                      >
+                        采用
+                      </button>
+                      <button
+                        type="button"
+                        className="ignore"
+                        onClick={() => onDismissProjectSuggestion?.()}
+                      >
+                        忽略
+                      </button>
+                    </span>
+                  </span>
+                </div>
+              )}
               <div className="row">
                 <span className="k">主题</span>
-                <span className="v">{f.topic ? `#${f.topic}` : '—'}</span>
+                <span className="v">
+                  {onSetTopic ? (
+                    <input
+                      className="drawer-topic-input"
+                      value={topicDraft}
+                      placeholder="未设置主题"
+                      onChange={(e) => setTopicDraft(e.target.value)}
+                      onBlur={(e) => {
+                        if (skipTopicBlurRef.current) {
+                          skipTopicBlurRef.current = false;
+                          return;
+                        }
+                        saveTopicValue(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          (e.target as HTMLInputElement).blur();
+                        }
+                        if (e.key === 'Escape') {
+                          skipTopicBlurRef.current = true;
+                          setTopicDraft(f.topic ?? '');
+                          (e.target as HTMLInputElement).blur();
+                        }
+                      }}
+                    />
+                  ) : f.topic ? (
+                    `#${f.topic}`
+                  ) : (
+                    '—'
+                  )}
+                </span>
               </div>
               <div className="row">
                 <span className="k">标签</span>
                 <span className="v">
-                  {f.tags.length ? (
+                  {onSetTags ? (
+                    <div className="drawer-tags-edit">
+                      {tagsDraft.map((t) => (
+                        <span key={t} className="tag drawer-tag-edit">
+                          #{t}
+                          <button
+                            type="button"
+                            title="移除标签"
+                            onClick={() => removeTagDraft(t)}
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                      <input
+                        className="drawer-tag-input"
+                        value={tagInput}
+                        placeholder={tagsDraft.length ? '+ 标签' : '+ 添加标签'}
+                        onChange={(e) => setTagInput(e.target.value)}
+                        onBlur={addTagDraft}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === 'Enter' || e.key === ',' || e.key === '，') {
+                            e.preventDefault();
+                            addTagDraft();
+                          }
+                          if (e.key === 'Backspace' && !tagInput && tagsDraft.length) {
+                            removeTagDraft(tagsDraft[tagsDraft.length - 1]);
+                          }
+                        }}
+                      />
+                    </div>
+                  ) : f.tags.length ? (
                     f.tags.map((t) => (
                       <span key={t} className="tag" style={{ marginRight: 5 }}>
                         #{t}

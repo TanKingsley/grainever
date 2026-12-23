@@ -5,12 +5,119 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::ai::classify::classify;
+use crate::ai::llm::{ProjectOptionInfo, ProjectPromptInfo};
+use std::collections::HashMap;
 use crate::crypto::{decrypt_fragment, encrypt_json, encrypt_text};
 use crate::models::{Category, Fragment};
 use crate::routes::ask::ensure_embedding;
 use crate::routes::capture::fetch_and_summarize;
 use crate::routes::fragments::broadcast_fragment;
 use crate::state::AppState;
+
+async fn load_project_prompt(
+    state: &AppState,
+    user_id: Uuid,
+    project_id: Uuid,
+) -> Option<ProjectPromptInfo> {
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM projects WHERE id = $1 AND user_id = $2",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()?;
+    let name = name?;
+    let (aliases, description): (Vec<String>, String) = sqlx::query_as(
+        "SELECT aliases, description FROM projects WHERE id = $1 AND user_id = $2",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()??;
+    let rows = sqlx::query_as::<_, (Option<String>, Vec<String>)>(
+        "SELECT topic, tags FROM fragments
+         WHERE user_id = $1 AND project_id = $2
+           AND deleted_at IS NULL AND is_private = FALSE
+         ORDER BY updated_at DESC
+         LIMIT 120",
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    let mut topic_counts: HashMap<String, usize> = HashMap::new();
+    let mut tag_counts: HashMap<String, usize> = HashMap::new();
+    for (topic, tags) in rows {
+        if let Some(t) = topic.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+            *topic_counts.entry(t).or_insert(0) += 1;
+        }
+        for tag in tags {
+            let t = tag.trim().to_string();
+            if !t.is_empty() {
+                *tag_counts.entry(t).or_insert(0) += 1;
+            }
+        }
+    }
+    let top = |map: HashMap<String, usize>, limit: usize| -> Vec<String> {
+        let mut items: Vec<(String, usize)> = map.into_iter().collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items.into_iter().take(limit).map(|(s, _)| s).collect()
+    };
+    Some(ProjectPromptInfo {
+        name,
+        aliases,
+        description,
+        topics: top(topic_counts, 12),
+        tags: top(tag_counts, 16),
+    })
+}
+
+async fn load_project_options(state: &AppState, user_id: Uuid) -> Vec<ProjectOptionInfo> {
+    let rows = sqlx::query_as::<_, (String, Vec<String>, String)>(
+        "SELECT name, aliases, description FROM projects
+         WHERE user_id = $1 AND archived_at IS NULL
+         ORDER BY created_at ASC LIMIT 30",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|(name, aliases, description)| ProjectOptionInfo {
+            name,
+            aliases,
+            description,
+        })
+        .collect()
+}
+
+async fn resolve_project_suggestion(
+    state: &AppState,
+    user_id: Uuid,
+    suggested_name: &str,
+) -> Option<(Uuid, String)> {
+    let rows = sqlx::query_as::<_, (Uuid, String, Vec<String>)>(
+        "SELECT id, name, aliases FROM projects
+         WHERE user_id = $1 AND archived_at IS NULL",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .ok()?;
+    let needle = suggested_name.trim();
+    rows.into_iter().find_map(|(id, name, aliases)| {
+        if name.eq_ignore_ascii_case(needle)
+            || aliases.iter().any(|a| a.eq_ignore_ascii_case(needle))
+        {
+            Some((id, name))
+        } else {
+            None
+        }
+    })
+}
 
 /// 异步加工一个碎片：语音转写 / 图片理解 / 链接抓取总结 → AI 理解归类 → 写回并广播 → 向量化
 /// 由创建接口、启动恢复任务异步调用；不阻塞用户请求。
@@ -356,14 +463,61 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     } else {
         raw_text.clone()
     };
+    let project_ctx = if let Some(pid) = frag.project_id {
+        load_project_prompt(state, user_id, pid).await
+    } else {
+        None
+    };
+    let project_options = if frag.project_id.is_none() {
+        load_project_options(state, user_id).await
+    } else {
+        Vec::new()
+    };
+    let mut suggestion: Option<(Uuid, String, String)> = None;
     let c = if let Some(llm) = state
         .llm_for(user_id)
         .await
         .as_deref()
         .filter(|l| l.has_chat())
     {
-        match llm.understand(&text_for_ai, &kind).await {
-            Ok(c) => c,
+        match llm
+            .understand_with_context(
+                &text_for_ai,
+                &kind,
+                project_ctx.as_ref(),
+                &project_options,
+            )
+            .await
+        {
+            Ok(out) => {
+                let mut c = out.classification;
+                if frag.project_id.is_none() {
+                    if let Some(name) = out.suggested_project.as_deref() {
+                        if let Some((pid, pname)) =
+                            resolve_project_suggestion(state, user_id, name).await
+                        {
+                            suggestion = Some((
+                                pid,
+                                pname,
+                                out.suggestion_reason
+                                    .unwrap_or_else(|| "内容与该项目相关".to_string()),
+                            ));
+                        }
+                    }
+                }
+                // `/项目名` 覆盖主题时，保留模型识别出的原主题到标签，避免信息丢失
+                if let Some(ov_topic) = override_topic.as_deref() {
+                    let old_topic = c.topic.trim().to_string();
+                    if !old_topic.is_empty()
+                        && !old_topic.eq_ignore_ascii_case(ov_topic)
+                        && !c.tags.iter().any(|t| t.eq_ignore_ascii_case(&old_topic))
+                    {
+                        c.tags.push(old_topic);
+                        c.tags.truncate(5);
+                    }
+                }
+                c
+            }
             Err(e) => {
                 tracing::warn!("LLM 理解失败，降级为规则版: {e}");
                 classify(&text_for_ai, &kind)
@@ -374,6 +528,19 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     };
     let final_cat = override_cat.or(Some(c.cat));
     let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
+    if frag.project_id.is_some() {
+        if let Some(obj) = meta.as_object_mut() {
+            obj.remove("project_suggestion");
+        }
+    } else if let Some((pid, pname, reason)) = suggestion {
+        set_meta(
+            &mut meta,
+            "project_suggestion",
+            json!({ "project_id": pid, "name": pname, "reason": reason }),
+        );
+    } else if let Some(obj) = meta.as_object_mut() {
+        obj.remove("project_suggestion");
+    }
 
     let updated = sqlx::query_as::<_, Fragment>(
         "UPDATE fragments SET
@@ -442,6 +609,11 @@ pub async fn refresh_after_edit(state: AppState, id: Uuid, user_id: Uuid) {
     } else {
         frag.raw_text.clone()
     };
+    let project_ctx = if frag.project_id.is_some() {
+        load_project_prompt(&state, user_id, frag.project_id.unwrap()).await
+    } else {
+        None
+    };
     let c = if frag.is_private {
         classify(&text, &frag.kind)
     } else if let Some(llm) = state
@@ -450,8 +622,11 @@ pub async fn refresh_after_edit(state: AppState, id: Uuid, user_id: Uuid) {
         .as_deref()
         .filter(|l| l.has_chat())
     {
-        match llm.understand(&text, &frag.kind).await {
-            Ok(c) => c,
+        match llm
+            .understand_with_context(&text, &frag.kind, project_ctx.as_ref(), &[])
+            .await
+        {
+            Ok(out) => out.classification,
             Err(e) => {
                 tracing::warn!("编辑后 LLM 理解失败，降级为规则版: {e}");
                 classify(&text, &frag.kind)

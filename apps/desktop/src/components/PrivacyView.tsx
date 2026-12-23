@@ -24,7 +24,7 @@ const PRIVACY_RULES: { label: string; words: string[] }[] = [
 ];
 
 const PROTECTED_SCOPES = [
-  '不进入时间线',
+  '不进入碎片',
   '不调用 AI 模型',
   '不生成语义向量',
   '不进入检索 / 问答',
@@ -35,14 +35,14 @@ const PROTECTED_SCOPES = [
 const BOUNDARY_NOTES = [
   '隐私判断在本地完成，不经模型；标记发生在入库时，后台加工第一道闸门直接跳过模型与外部抓取',
   '事后设为私密时，会清理该碎片的向量、主题综述缓存、重温记录以及创建之后生成的历史报告',
-  '取消私密后会回到时间线，但不会自动补跑之前跳过的 AI 加工与向量化',
+  '取消私密后会回到碎片，但不会自动补跑之前跳过的 AI 加工与向量化',
   '启用私密之前已经发给外部模型的历史请求无法撤回，但之后不会再被新请求携带',
 ];
 
 type LockPhase = 'loading' | 'setup' | 'locked' | 'unlocked' | 'error';
 
 /**
- * 隐私页：进入需验证独立的隐私密码；私密碎片只在这里出现，不进入时间线、AI、检索与报告。
+ * 隐私页：进入需验证独立的隐私密码；私密碎片只在这里出现，不进入碎片、AI、检索与报告。
  */
 export default function PrivacyView({
   fragments,
@@ -241,7 +241,7 @@ export default function PrivacyView({
           </span>
           <div className="privacy-hero-txt">
             <b>私密内容保护已启用</b>
-            <span>本地规则 + 显式开关；命中后不调用任何模型，不生成派生数据，也不会出现在时间线里</span>
+            <span>本地规则 + 显式开关；命中后不调用任何模型，不生成派生数据，也不会出现在碎片里</span>
           </div>
           <span className="privacy-info">
             <span

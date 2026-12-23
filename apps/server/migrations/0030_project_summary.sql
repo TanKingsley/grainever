@@ -1,0 +1,4 @@
+ALTER TABLE projects
+    ADD COLUMN IF NOT EXISTS summary JSONB;
+ALTER TABLE projects
+    ADD COLUMN IF NOT EXISTS summary_updated_at TIMESTAMPTZ;

@@ -1,5 +1,5 @@
 use axum::extract::{Path, Query, State};
-use axum::routing::{get, patch};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -15,6 +15,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/fragments", get(list_fragments).post(create_fragment))
         .route("/api/v1/fragments/{id}", patch(update_fragment).delete(delete_fragment))
+        .route(
+            "/api/v1/fragments/{id}/dismiss-project-suggestion",
+            post(dismiss_project_suggestion),
+        )
         .route("/api/v1/search", get(search_fragments))
         .route("/api/v1/weekly", get(weekly_summary))
 }
@@ -175,11 +179,28 @@ async fn create_fragment(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    // 项目归属：支持直接传 project_id，或通过输入框 `/项目名` 写入 meta.override.project
+    let mut project_id = body.project_id;
+    if let Some(pid) = project_id {
+        crate::routes::projects::ensure_project_owned(&state, user_id, pid).await?;
+    }
+    if let Some(pname) = meta
+        .get("override")
+        .and_then(|o| o.get("project"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        project_id = Some(
+            crate::routes::projects::resolve_or_create_by_name(&state, user_id, pname).await?,
+        );
+    }
+
     // 先瞬时落库（status=processing），AI 理解放到后台异步执行，不阻塞用户
     let mut fragment = sqlx::query_as::<_, Fragment>(
         "INSERT INTO fragments
-            (user_id, kind, status, raw_text, content, source, meta, is_private, client_id, due_at, cat, topic)
-         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            (user_id, kind, status, raw_text, content, source, meta, is_private, client_id, due_at, cat, topic, project_id)
+         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *",
     )
     .bind(user_id)
@@ -193,6 +214,7 @@ async fn create_fragment(
     .bind(body.due_at)
     .bind(override_cat)
     .bind(&override_topic)
+    .bind(project_id)
     .fetch_one(&state.pool)
     .await?;
     decrypt_fragment(&state.cipher, &mut fragment);
@@ -254,6 +276,21 @@ async fn update_fragment(
         Some(v) => v,
         None => cur.due_at,
     };
+    let project_id = match body.project_id {
+        Some(v) => {
+            if let Some(pid) = v {
+                crate::routes::projects::ensure_project_owned(&state, user_id, pid).await?;
+            }
+            v
+        }
+        None => cur.project_id,
+    };
+    let mut new_meta = cur.meta.clone();
+    if body.project_id.is_some() {
+        if let Some(obj) = new_meta.as_object_mut() {
+            obj.remove("project_suggestion");
+        }
+    }
 
     // 正文编辑：content / raw_text 更新后清空旧摘要，后台重新生成摘要与标签
     let mut new_content = cur.content.clone();
@@ -299,14 +336,14 @@ async fn update_fragment(
             new_summary
                 .as_ref()
                 .map(|s| encrypt_text(&state.cipher, s)),
-            encrypt_json(&state.cipher, &cur.meta),
+            encrypt_json(&state.cipher, &new_meta),
         )
     } else {
         (
             new_content.clone(),
             new_raw.clone(),
             new_summary.clone(),
-            cur.meta.clone(),
+            new_meta.clone(),
         )
     };
 
@@ -323,8 +360,9 @@ async fn update_fragment(
             raw_text  = $9,
             summary   = $10,
             meta      = $11,
+            project_id = $12,
             updated_at = now()
-         WHERE id = $12 AND user_id = $13 AND deleted_at IS NULL
+         WHERE id = $13 AND user_id = $14 AND deleted_at IS NULL
          RETURNING *",
     )
     .bind(cat)
@@ -338,6 +376,7 @@ async fn update_fragment(
     .bind(stored_raw)
     .bind(stored_summary)
     .bind(stored_meta)
+    .bind(project_id)
     .bind(id)
     .bind(user_id)
     .fetch_optional(&state.pool)
@@ -383,6 +422,44 @@ async fn update_fragment(
             crate::processor::refresh_after_edit(st, id, user_id).await;
         });
     }
+    Ok(Json(updated))
+}
+
+async fn dismiss_project_suggestion(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Fragment>> {
+    let mut frag = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    decrypt_fragment(&state.cipher, &mut frag);
+    if let Some(obj) = frag.meta.as_object_mut() {
+        obj.remove("project_suggestion");
+    }
+    let stored_meta = if frag.is_private {
+        encrypt_json(&state.cipher, &frag.meta)
+    } else {
+        frag.meta.clone()
+    };
+    let mut updated = sqlx::query_as::<_, Fragment>(
+        "UPDATE fragments SET meta = $2, updated_at = now()
+         WHERE id = $1 AND user_id = $3 AND deleted_at IS NULL
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(stored_meta)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    decrypt_fragment(&state.cipher, &mut updated);
+    broadcast_fragment(&state, user_id, "upsert", &updated);
     Ok(Json(updated))
 }
 

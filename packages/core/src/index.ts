@@ -24,6 +24,7 @@ export interface Fragment {
   cat: Category | null;
   topic: string | null;
   tags: string[];
+  project_id?: string | null;
   due_at: string | null;
   due_label: string | null;
   done: boolean;
@@ -47,6 +48,8 @@ export interface CreateFragmentInput {
   is_private?: boolean;
   /** 创建时直接指定结构化到期/提醒时间 */
   due_at?: string | null;
+  /** 创建时直接指定所属项目 */
+  project_id?: string | null;
 }
 
 export interface UpdateFragmentInput {
@@ -58,6 +61,7 @@ export interface UpdateFragmentInput {
   done?: boolean;
   due_label?: string | null;
   due_at?: string | null;
+  project_id?: string | null;
   is_private?: boolean;
   /** 乐观锁：本次修改基于的 updated_at */
   base_updated_at?: string | null;
