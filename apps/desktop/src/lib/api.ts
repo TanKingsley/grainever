@@ -487,10 +487,10 @@ export const api = {
   search(q: string) {
     return request<Fragment[]>(`/api/v1/search?q=${encodeURIComponent(q)}`);
   },
-  ask(q: string) {
+  ask(q: string, projectId?: string) {
     return request<AskResponse>('/api/v1/ask', {
       method: 'POST',
-      body: JSON.stringify({ q }),
+      body: JSON.stringify(projectId ? { q, project_id: projectId } : { q }),
     });
   },
   aiStatus() {

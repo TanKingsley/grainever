@@ -544,3 +544,18 @@
 .privacy-hero {
   overflow: visible;
 }
+
+/* 隐私锁提示卡片：在剩余内容区垂直水平居中 */
+.privacy-lock-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 12px;
+  overflow-y: auto;
+}
+.privacy-lock-wrap .privacy-lock-card {
+  margin: auto;
+  flex-shrink: 0;
+}

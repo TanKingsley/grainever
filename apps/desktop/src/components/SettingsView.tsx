@@ -15,6 +15,7 @@ import type { Fragment } from '@grainever/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { Icon, type IconName } from './Icon';
+import { MiniSelect } from './MiniSelect';
 import { THEMES, applyTheme, getSavedTheme } from '../lib/themes';
 import {
   getAutoExport,
@@ -1724,13 +1725,11 @@ export default function SettingsView({
                 </div>
 
                 <div className="st-mem-add">
-                  <select value={memKind} onChange={(e) => setMemKind(e.target.value as MemoryKind)}>
-                    {MEM_KINDS.map((m) => (
-                      <option key={m.k} value={m.k}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
+                  <MiniSelect
+                    value={memKind}
+                    options={MEM_KINDS.map((m) => ({ value: m.k, label: m.label }))}
+                    onChange={(v) => setMemKind(v as MemoryKind)}
+                  />
                   <input
                     placeholder="手动添加一条长期记忆，例如：我习惯用语音记录想法"
                     value={memContent}

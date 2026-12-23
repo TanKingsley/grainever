@@ -6,11 +6,36 @@ import { fileUrl } from '../lib/api';
 
 export function Logo({ size = 30 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 32 32" style={{ flexShrink: 0, display: 'block' }}>
-      <rect x="1" y="1" width="30" height="30" rx="9" fill="#33604F" />
-      <rect x="8" y="9" width="16" height="3.2" rx="1.6" fill="#F3F4F0" opacity=".95" />
-      <rect x="10" y="14.4" width="12" height="3.2" rx="1.6" fill="#F3F4F0" opacity=".7" />
-      <rect x="12.5" y="19.8" width="7" height="3.2" rx="1.6" fill="#F3F4F0" opacity=".45" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      style={{ flexShrink: 0, display: 'block' }}
+      role="img"
+      aria-label="拾穗 GrainEver"
+    >
+      <rect x="6" y="6" width="52" height="52" rx="14" fill="var(--pine, #2F6B5F)" />
+      <path
+        d="M32 34 C35 28.5 35 22 32 17 C29 22 29 28.5 32 34Z"
+        fill="var(--on-accent, #FFFDF9)"
+      />
+      <path
+        d="M21 44 C24.5 37 26 30 24 24.5 C18.5 29.5 18 37.5 21 44Z"
+        fill="var(--on-accent, #FFFDF9)"
+        opacity=".78"
+      />
+      <path
+        d="M43 44 C39.5 37 38 30 40 24.5 C45.5 29.5 46 37.5 43 44Z"
+        fill="var(--on-accent, #FFFDF9)"
+        opacity=".78"
+      />
+      <path
+        d="M32 54V34"
+        stroke="var(--on-accent, #FFFDF9)"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        opacity=".7"
+      />
     </svg>
   );
 }

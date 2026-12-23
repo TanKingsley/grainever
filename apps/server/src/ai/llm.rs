@@ -196,6 +196,30 @@ impl LlmClient {
         Ok(raw.trim().to_string())
     }
 
+    /// 项目专属问答：基于该项目内碎片回答总结、进展、待办等问题
+    pub async fn answer_project(
+        &self,
+        project_name: &str,
+        question: &str,
+        context: &str,
+    ) -> anyhow::Result<String> {
+        let sys = "你是用户的个人项目助手，只基于给定的项目碎片回答，不要编造。可以使用简洁中文，2-5 句话或 2-4 条要点；不要使用 markdown 加粗、标题或代码块；总结/摘要时梳理项目当前进展、关键结论与未决问题。引用碎片时在句末用 [编号] 标注。如果给出的项目碎片不足以回答，直接说明项目里还没有足够信息。";
+        let user = format!(
+            "项目：{project_name}\n\n项目碎片：\n{}\n\n用户问题：{question}",
+            context.chars().take(9000).collect::<String>()
+        );
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": user}
+                ]),
+            )
+            .await?;
+        Ok(raw.trim().to_string())
+    }
+
     /// 每周报告的自然语言总结
     pub async fn summarize_week(&self, digest: &str) -> anyhow::Result<String> {
         let sys = "你是个人碎片沉淀助手。根据用户本周的碎片摘要，写一段 2-4 句中文周报总结：本周关注了什么、反复出现的主题是什么、有什么值得跟进。不要编造没出现的内容。";

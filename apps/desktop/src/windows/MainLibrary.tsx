@@ -50,6 +50,20 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
 const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
 type ProjectSuggestion = { project_id: string; name: string; reason?: string };
 
+function cleanChatText(text: string) {
+  return text
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/^#{1,4}\s*/gm, '')
+    .replace(/`([^`]+)`/g, '$1');
+}
+
+type ProjectChatMessage = {
+  role: 'user' | 'assistant';
+  text: string;
+  sources?: Fragment[];
+  source?: string;
+};
+
 function getProjectSuggestion(f: Fragment): ProjectSuggestion | null {
   if (f.project_id) return null;
   const meta = (f.meta ?? {}) as Record<string, unknown>;
@@ -157,6 +171,12 @@ export default function MainLibrary() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [projectManagerFocus, setProjectManagerFocus] = useState<string | null>(null);
+  const [projectChats, setProjectChats] = useState<Record<string, ProjectChatMessage[]>>({});
+  const [projectChatInput, setProjectChatInput] = useState('');
+  const [projectChatBusy, setProjectChatBusy] = useState(false);
+  const [projectChatErr, setProjectChatErr] = useState('');
+  const [projectChatCollapsed, setProjectChatCollapsed] = useState(false);
+  const projectChatEndRef = useRef<HTMLDivElement>(null);
   const [topicFilter, setTopicFilter] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
@@ -1309,6 +1329,50 @@ export default function MainLibrary() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectFilter]);
 
+  const projectChatMessages = projectFilter ? projectChats[projectFilter] ?? [] : [];
+
+  useEffect(() => {
+    setProjectChatInput('');
+    setProjectChatErr('');
+    setProjectChatCollapsed(false);
+  }, [projectFilter]);
+
+  useEffect(() => {
+    projectChatEndRef.current?.scrollIntoView({ block: 'end' });
+  }, [projectFilter, projectChatBusy, projectChatMessages.length]);
+
+  const sendProjectQuestion = async (preset?: string) => {
+    const pid = projectFilter;
+    const q = (preset ?? projectChatInput).trim();
+    if (!pid || !q || projectChatBusy) return;
+    setProjectChatInput('');
+    setProjectChatErr('');
+    setProjectChatBusy(true);
+    setProjectChats((prev) => ({
+      ...prev,
+      [pid]: [...(prev[pid] ?? []), { role: 'user', text: q }],
+    }));
+    try {
+      const res = await api.ask(q, pid);
+      setProjectChats((prev) => ({
+        ...prev,
+        [pid]: [
+          ...(prev[pid] ?? []),
+          {
+            role: 'assistant',
+            text: res.answer,
+            sources: res.hits?.slice(0, 4) ?? [],
+            source: res.answer_source,
+          },
+        ],
+      }));
+    } catch (e) {
+      setProjectChatErr(e instanceof Error ? e.message : '项目问答失败');
+    } finally {
+      setProjectChatBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!batchMode) return;
     const ids = new Set(timeline.map((f) => f.id));
@@ -1606,7 +1670,7 @@ export default function MainLibrary() {
   );
 
   const paletteActions: PaletteAction[] = [
-    { id: 'capture', icon: 'pen', label: '记一条碎片', hint: '输入框', run: () => { setView('timeline'); window.setTimeout(focusCapture, 60); } },
+    { id: 'capture', icon: 'pen', label: '记一条碎片', hint: '输入框', run: () => { setView('timeline'); setProjectFilter(null); setCatFilter(null); setTopicFilter(null); window.setTimeout(focusCapture, 60); } },
     { id: 'timeline', icon: 'list', label: '打开碎片', run: () => setView('timeline') },
     { id: 'todo', icon: 'check', label: '查看待办', run: () => { setView('timeline'); setCatFilter('todo'); setTopicFilter(null); } },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
@@ -1632,7 +1696,8 @@ export default function MainLibrary() {
     window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
   };
 
-  const showInspector = (view === 'timeline' || view === 'search') && !inspectorCollapsed;
+  const showInspector =
+    ((view === 'timeline' && !projectFilter) || view === 'search') && !inspectorCollapsed;
 
   const avatarNode = (fallback = '拾') =>
     me?.user.avatar_url ? (
@@ -1719,6 +1784,8 @@ export default function MainLibrary() {
                   setProjectFilter((cur) => (cur === p.id ? null : p.id));
                   setCatFilter(null);
                   setTopicFilter(null);
+                  setKindFilter('all');
+                  if (batchMode) exitBatch();
                   setView('timeline');
                 }}
               >
@@ -1773,7 +1840,7 @@ export default function MainLibrary() {
         </div>
       </aside>
 
-      <main className={'dk-main workspace-main' + (view === 'timeline' ? '' : ' workspace-main--no-dock')}>
+      <main className={'dk-main workspace-main' + (view === 'timeline' && !projectFilter ? '' : ' workspace-main--no-dock')}>
         {error && <div className="dk-error">{error}</div>}
 
         {view === 'timeline' && (
@@ -1863,6 +1930,7 @@ export default function MainLibrary() {
                     </button>
                   )}
                 </div>
+                {!projectFilter && (
                 <div className="tl-filter-row">
                   <span className="tl-filter-label">类型</span>
                   <div className="seg">
@@ -1891,8 +1959,9 @@ export default function MainLibrary() {
                     {batchMode ? '退出批量' : '批量归入项目'}
                   </button>
                 </div>
+                )}
 
-                {batchMode && (
+                {!projectFilter && batchMode && (
                   <div className="batch-bar">
                     <span className="batch-count">已选 {batchSelected.size} 条</span>
                     <MiniSelect
@@ -2100,6 +2169,120 @@ export default function MainLibrary() {
                   </div>
                 )}
               </div>
+              {projectFilter && (() => {
+                const proj = projects.find((p) => p.id === projectFilter);
+                return (
+                  <aside className={'project-chat' + (projectChatCollapsed ? ' collapsed' : '')}>
+                    {projectChatCollapsed ? (
+                      <button
+                        type="button"
+                        className="pc-collapsed-btn"
+                        title="展开项目问答"
+                        onClick={() => setProjectChatCollapsed(false)}
+                      >
+                        <Icon name="spark" size={14} sw={1.7} />
+                        <span>项目问答</span>
+                      </button>
+                    ) : (
+                      <>
+                    <div className="pc-head">
+                      <div className="pc-head-row">
+                        <div className="pc-title">
+                          <span className="dot" style={{ background: proj?.color ?? 'var(--pine)' }} />
+                          项目问答
+                        </div>
+                        <button
+                          type="button"
+                          className="pc-collapse-btn"
+                          title="收起项目问答"
+                          onClick={() => setProjectChatCollapsed(true)}
+                        >
+                          收起
+                        </button>
+                      </div>
+                      <div className="pc-sub">{proj?.name ?? '项目'}</div>
+                    </div>
+                    <div className="pc-quick">
+                      {['总结这个项目', '最近在推进什么？', '还有哪些未解决的问题？'].map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          disabled={projectChatBusy}
+                          onClick={() => void sendProjectQuestion(q)}
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="pc-messages">
+                      {projectChatMessages.length === 0 ? (
+                        <div className="pc-empty">
+                          <Icon name="spark" size={18} sw={1.6} />
+                          <b>问问关于「{proj?.name ?? '项目'}」的事</b>
+                          <span>可以让我总结进展、整理结论、找未解决的问题，回答只基于这个项目里的碎片。</span>
+                        </div>
+                      ) : (
+                        projectChatMessages.map((m, idx) => (
+                          <div
+                            key={idx}
+                            className={'pc-msg ' + (m.role === 'user' ? 'user' : 'assistant')}
+                          >
+                            <div className="pc-bubble">{m.role === 'assistant' ? cleanChatText(m.text) : m.text}</div>
+                            {m.role === 'assistant' && m.sources && m.sources.length > 0 && (
+                              <div className="pc-sources">
+                                {m.source === 'llm' && <span className="pc-src-tag">AI 归纳</span>}
+                                {m.sources.map((f) => (
+                                  <button
+                                    key={f.id}
+                                    type="button"
+                                    className="pc-source"
+                                    onClick={() => setDetailId(f.id)}
+                                    title="查看这条碎片"
+                                  >
+                                    {f.summary || f.content}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))
+                      )}
+                      {projectChatBusy && (
+                        <div className="pc-msg assistant">
+                          <div className="pc-bubble pc-thinking">正在翻看这个项目的碎片…</div>
+                        </div>
+                      )}
+                      {projectChatErr && <div className="pc-err">{projectChatErr}</div>}
+                      <div ref={projectChatEndRef} />
+                    </div>
+                    <div className="pc-input">
+                      <textarea
+                        rows={1}
+                        value={projectChatInput}
+                        placeholder="针对这个项目提问，例如：总结一下目前的结论…"
+                        onChange={(e) => setProjectChatInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            void sendProjectQuestion();
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="cal-primary-btn"
+                        disabled={!projectChatInput.trim() || projectChatBusy}
+                        onClick={() => void sendProjectQuestion()}
+                      >
+                        {projectChatBusy ? '思考中…' : '发送'}
+                      </button>
+                    </div>
+                      </>
+                    )}
+                  </aside>
+                );
+              })()}
             </div>
           </>
         )}
@@ -2320,7 +2503,7 @@ export default function MainLibrary() {
         );
       })()}
 
-      {view === 'timeline' && (
+      {view === 'timeline' && !projectFilter && (
         <CaptureBar projects={rankedProjects} onCreate={handleCaptureCreate} onError={(msg) => setError(msg)} />
       )}
 

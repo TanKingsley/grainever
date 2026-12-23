@@ -168,6 +168,8 @@ async fn semantic_search(
 struct AskReq {
     q: String,
     limit: Option<i64>,
+    #[serde(default)]
+    project_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -189,6 +191,9 @@ async fn ask(
     let q = req.q.trim().to_string();
     if q.is_empty() {
         return Err(AppError::BadRequest("q 不能为空".into()));
+    }
+    if let Some(project_id) = req.project_id {
+        return ask_project(&state, user_id, project_id, &q).await;
     }
     let limit = req.limit.unwrap_or(20).clamp(1, 50);
     let terms = extract_terms(&q);
@@ -280,6 +285,119 @@ async fn ask(
         terms,
         hits,
         memories_used,
+    }))
+}
+
+async fn ask_project(
+    state: &AppState,
+    user_id: Uuid,
+    project_id: Uuid,
+    q: &str,
+) -> AppResult<Json<AskResp>> {
+    let project_name: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM projects WHERE id = $1 AND user_id = $2",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(project_name) = project_name else {
+        return Err(AppError::NotFound);
+    };
+    let hits = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments
+         WHERE user_id = $1 AND project_id = $2
+           AND deleted_at IS NULL AND is_private = FALSE
+         ORDER BY created_at DESC
+         LIMIT 80",
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let context = hits
+        .iter()
+        .enumerate()
+        .take(50)
+        .map(|(i, f)| {
+            let body = f
+                .summary
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&f.content);
+            let text: String = body.chars().take(260).collect();
+            let mut meta = Vec::new();
+            if let Some(t) = f.topic.as_deref().filter(|s| !s.trim().is_empty()) {
+                meta.push(format!("#{t}"));
+            }
+            if f.cat == Some(crate::models::Category::Todo) {
+                meta.push(if f.done { "待办·已完成".to_string() } else { "待办·未完成".to_string() });
+            }
+            if !f.tags.is_empty() {
+                meta.push(f.tags.join(" "));
+            }
+            format!(
+                "[{}] {} {} {}",
+                i + 1,
+                f.created_at.format("%m-%d"),
+                meta.join(" "),
+                text
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let mut answer_source = "template".to_string();
+    let mut answer = String::new();
+    if !hits.is_empty() {
+        let llm_arc = state.llm_for(user_id).await;
+        if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
+            match llm.answer_project(&project_name, q, &context).await {
+                Ok(a) if !a.trim().is_empty() => {
+                    answer = a;
+                    answer_source = "llm".into();
+                }
+                Ok(_) => {}
+                Err(e) => tracing::warn!("项目问答 LLM 失败，使用模板回答: {e}"),
+            }
+        }
+    }
+    if answer.is_empty() {
+        if hits.is_empty() {
+            answer = format!("项目「{project_name}」里还没有可用的非私密碎片，先记一条再问我吧。");
+        } else {
+            let mut topics: Vec<(String, usize)> = Vec::new();
+            for f in &hits {
+                if let Some(t) = f.topic.as_deref().filter(|s| !s.trim().is_empty()) {
+                    if let Some(entry) = topics.iter_mut().find(|(x, _)| x == t) {
+                        entry.1 += 1;
+                    } else {
+                        topics.push((t.to_string(), 1));
+                    }
+                }
+            }
+            topics.sort_by(|a, b| b.1.cmp(&a.1));
+            let top: Vec<String> = topics.iter().take(3).map(|(t, _)| format!("「{t}」")).collect();
+            answer = format!(
+                "项目「{project_name}」目前有 {} 条非私密碎片{}。可以在项目设置里配置对话模型后，直接向项目提问来做总结和梳理。",
+                hits.len(),
+                if top.is_empty() { String::new() } else { format!("，主要涉及{}", top.join("、")) }
+            );
+        }
+    }
+    tracing::info!(
+        "[项目问答] project={project_name} q=「{q}」碎片={} 来源={}",
+        hits.len(),
+        answer_source
+    );
+    Ok(Json(AskResp {
+        answer,
+        answer_source,
+        semantic: false,
+        terms: vec![],
+        hits: hits.into_iter().take(8).collect(),
+        memories_used: 0,
     }))
 }
 
