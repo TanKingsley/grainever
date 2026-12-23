@@ -3,7 +3,7 @@ import type { CSSProperties, ReactNode } from 'react';
 export type IconName =
   | 'mic' | 'image' | 'link' | 'plus' | 'send' | 'search' | 'spark' | 'check' | 'clock'
   | 'back' | 'chev' | 'pen' | 'folder' | 'bulb' | 'book' | 'list' | 'chart' | 'calendar'
-  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info' | 'keyboard' | 'eye' | 'eye-off' | 'sun';
+  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info' | 'keyboard' | 'eye' | 'eye-off' | 'sun' | 'fragments';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   mic: <g><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"></path><path d="M12 18v3"></path></g>,
@@ -21,6 +21,7 @@ const ICON_PATHS: Record<IconName, ReactNode> = {
   folder: <g><path d="M3.5 7a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7z"></path></g>,
   bulb: <g><path d="M9 18h6M10 21h4"></path><path d="M12 3a6 6 0 0 1 3.5 10.9c-.8.6-1.5 1.3-1.5 2.1h-4c0-.8-.7-1.5-1.5-2.1A6 6 0 0 1 12 3z"></path></g>,
   book: <g><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5z"></path><path d="M4 18a2.5 2.5 0 0 1 2.5-2.5H20"></path></g>,
+  fragments: <g><rect x="3.8" y="4.6" width="6.2" height="5.8" rx="2" transform="rotate(-8 6.9 7.5)"></rect><ellipse cx="16.2" cy="7.2" rx="4.2" ry="2.9" transform="rotate(7 16.2 7.2)"></ellipse><circle cx="7.4" cy="16.4" r="2.9"></circle><rect x="12.4" y="12.2" width="7.4" height="6.2" rx="2.2" transform="rotate(-6 16.1 15.3)"></rect></g>,
   list: <g><path d="M8.5 6h12M8.5 12h12M8.5 18h12"></path><circle cx="4" cy="6" r="1"></circle><circle cx="4" cy="12" r="1"></circle><circle cx="4" cy="18" r="1"></circle></g>,
   chart: <g><path d="M4 20V4"></path><path d="M4 20h16"></path><path d="M8.5 16v-5M13 16V8M17.5 16v-3"></path></g>,
   calendar: <g><rect x="3.5" y="5" width="17" height="15.5" rx="2"></rect><path d="M3.5 9.5h17M8 3v4M16 3v4"></path></g>,

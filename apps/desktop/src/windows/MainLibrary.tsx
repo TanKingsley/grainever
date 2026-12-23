@@ -28,12 +28,14 @@ import CalendarView from '../components/CalendarView';
 import ReviewCard from '../components/ReviewCard';
 import { MiniSelect } from '../components/MiniSelect';
 import ProjectManager from '../components/ProjectManager';
+import DiaryView from '../components/DiaryView';
 
-type View = 'timeline' | 'search' | 'topics' | 'calendar' | 'weekly' | 'privacy';
+type View = 'timeline' | 'search' | 'topics' | 'diary' | 'calendar' | 'weekly' | 'privacy';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
-  { k: 'timeline', icon: 'list', t: '碎片' },
+  { k: 'timeline', icon: 'fragments', t: '碎片' },
   { k: 'topics', icon: 'tag', t: '主题' },
+  { k: 'diary', icon: 'book', t: '日记' },
   { k: 'calendar', icon: 'calendar', t: '日历' },
   { k: 'weekly', icon: 'chart', t: '报告' },
   { k: 'privacy', icon: 'lock', t: '隐私' },
@@ -162,6 +164,8 @@ export default function MainLibrary() {
   const [catFilter, setCatFilter] = useState<Category | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const [diaryFocusDay, setDiaryFocusDay] = useState<string | null>(null);
+  const [diaryEntryEnabled, setDiaryEntryEnabled] = useState(true);
   const [projectSummary, setProjectSummary] = useState<ProjectSummary | null>(null);
   const [projectSummaryLoading, setProjectSummaryLoading] = useState(false);
   const [projectSummaryErr, setProjectSummaryErr] = useState('');
@@ -283,6 +287,10 @@ export default function MainLibrary() {
     api
       .aiStatus()
       .then(setAiStatus)
+      .catch(() => undefined);
+    api
+      .getDiarySettings()
+      .then((s) => setDiaryEntryEnabled(s.calendar_entry))
       .catch(() => undefined);
     exportedIdsRef.current = loadExportedIds();
     getDefaultStorageDir()
@@ -1671,7 +1679,7 @@ export default function MainLibrary() {
 
   const paletteActions: PaletteAction[] = [
     { id: 'capture', icon: 'pen', label: '记一条碎片', hint: '输入框', run: () => { setView('timeline'); setProjectFilter(null); setCatFilter(null); setTopicFilter(null); window.setTimeout(focusCapture, 60); } },
-    { id: 'timeline', icon: 'list', label: '打开碎片', run: () => setView('timeline') },
+    { id: 'timeline', icon: 'fragments', label: '打开碎片', run: () => setView('timeline') },
     { id: 'todo', icon: 'check', label: '查看待办', run: () => { setView('timeline'); setCatFilter('todo'); setTopicFilter(null); } },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
     { id: 'calendar', icon: 'calendar', label: '打开日历', run: () => setView('calendar') },
@@ -2428,6 +2436,14 @@ export default function MainLibrary() {
           <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
         )}
 
+        {view === 'diary' && (
+          <DiaryView
+            fragments={normal}
+            initialDay={diaryFocusDay}
+            onOpenFragment={(f) => setDetailId(f.id)}
+          />
+        )}
+
         {view === 'calendar' && (
           <CalendarView
             fragments={normal}
@@ -2441,6 +2457,11 @@ export default function MainLibrary() {
               setDetailId(f.id);
             }}
             onToggleTodo={(t) => void toggleTodo(t)}
+            onOpenDiary={(dayKey) => {
+              setDiaryFocusDay(dayKey);
+              setView('diary');
+            }}
+            showDiaryEntry={diaryEntryEnabled}
             focusRequest={calendarFocus}
           />
         )}
@@ -2536,6 +2557,10 @@ export default function MainLibrary() {
             api
               .aiStatus()
               .then(setAiStatus)
+              .catch(() => undefined);
+            api
+              .getDiarySettings()
+              .then((s) => setDiaryEntryEnabled(s.calendar_entry))
               .catch(() => undefined);
             void reload();
           }}

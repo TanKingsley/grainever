@@ -164,7 +164,7 @@ const emptyPushForm: PushForm = {
   email_to: '',
 };
 
-type Tab = 'ai' | 'sources' | 'schedule' | 'wechat' | 'storage' | 'theme' | 'shortcuts' | 'memory';
+type Tab = 'ai' | 'sources' | 'schedule' | 'wechat' | 'storage' | 'theme' | 'shortcuts' | 'memory' | 'diary';
 
 type WxChannelForm = {
   enabled: boolean;
@@ -322,6 +322,12 @@ export default function SettingsView({
   const [memBusy, setMemBusy] = useState(false);
   const [memMsg, setMemMsg] = useState('');
 
+  // ---- Diary ----
+  const [diaryEntry, setDiaryEntry] = useState(true);
+  const [diaryPrivacyReady, setDiaryPrivacyReady] = useState<boolean | null>(null);
+  const [diaryMsg, setDiaryMsg] = useState('');
+  const [diaryErr, setDiaryErr] = useState('');
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -383,6 +389,8 @@ export default function SettingsView({
     void (async () => {
       await loadAi();
       api.getPushSettings().then(applyPush).catch(() => undefined);
+      api.getDiarySettings().then((s) => setDiaryEntry(s.calendar_entry)).catch(() => undefined);
+      api.privacyLockStatus().then((s) => setDiaryPrivacyReady(s.configured)).catch(() => undefined);
       api.listMemories().then(setMemories).catch(() => undefined);
       getDefaultStorageDir().then(setDefaultDir).catch(() => undefined);
       isAutostartEnabled().then(setAutostart).catch(() => undefined);
@@ -514,6 +522,20 @@ export default function SettingsView({
       setPushSaving(false);
     }
   };
+  const changeDiaryEntry = async (enabled: boolean) => {
+    setDiaryEntry(enabled);
+    setDiaryMsg('');
+    setDiaryErr('');
+    try {
+      const res = await api.saveDiarySettings({ calendar_entry: enabled });
+      setDiaryEntry(res.calendar_entry);
+      setDiaryMsg('日记设置已保存');
+    } catch (e) {
+      setDiaryEntry(!enabled);
+      setDiaryErr(e instanceof Error ? e.message : '保存失败');
+    }
+  };
+
   useEffect(() => {
     setPushMsg('');
     setPushErr('');
@@ -703,6 +725,7 @@ export default function SettingsView({
               { k: 'theme', icon: 'palette', label: '外观' },
               { k: 'shortcuts', icon: 'keyboard', label: '快捷键' },
               { k: 'memory', icon: 'bulb', label: '长期记忆' },
+              { k: 'diary', icon: 'book', label: '日记' },
             ] as { k: Tab; icon: IconName; label: string }[]).map((t) => (
               <button key={t.k} className={'sm-tab' + (tab === t.k ? ' on' : '')} onClick={() => setTab(t.k)}>
                 <Icon name={t.icon} size={15} sw={1.7} />
@@ -1741,6 +1764,51 @@ export default function SettingsView({
                   <button className="st-ghost-btn" disabled={!memContent.trim() || memBusy} onClick={() => void addMemory()}>
                     添加
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* ================= 日记 ================= */}
+            {tab === 'diary' && (
+              <div className="sm-pane">
+                <div className="sm-pane-head">
+                  <div>
+                    <div className="sm-pane-title">日记</div>
+                    <div className="sm-pane-sub">
+                      日记按天保存，默认使用隐私密码保护；私密日记还会额外加密内容。
+                    </div>
+                  </div>
+                  <div className="sm-pane-actions">
+                    {diaryMsg && <span className="st-saved">{diaryMsg}</span>}
+                  </div>
+                </div>
+                {diaryErr && <div className="dk-error" style={{ marginBottom: 10 }}>{diaryErr}</div>}
+                <label className="sm-auto-row" style={{ marginTop: 4, marginBottom: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={diaryEntry}
+                    onChange={(e) => void changeDiaryEntry(e.target.checked)}
+                  />
+                  <span>
+                    <b>在日历右侧显示日记入口</b>
+                    <i>
+                      关闭后，日历右侧不再显示「写日记」按钮，月视图也不再显示日记日期圆点；仍可从左侧「日记」进入。
+                    </i>
+                  </span>
+                </label>
+                <div className="sm-storage-note" style={{ marginTop: 16 }}>
+                  <b>日记隐私保护：</b>
+                  <ul>
+                    <li>每次进入「日记」页都需要验证隐私密码，与隐私空间共用同一密码；</li>
+                    <li>
+                      {diaryPrivacyReady === false
+                        ? '当前还没有设置隐私密码，首次进入日记页时会引导设置。'
+                        : diaryPrivacyReady === true
+                          ? '当前已设置隐私密码。'
+                          : '正在检查隐私密码状态…'}
+                    </li>
+                    <li>开启「私密日记」后，日记标题和正文会在服务端加密保存。</li>
+                  </ul>
                 </div>
               </div>
             )}

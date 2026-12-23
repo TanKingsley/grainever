@@ -2459,3 +2459,19 @@
 .cal-event-drawer .cal-form > .cal-field {
   flex: 0 0 auto;
 }
+
+/* 日历：日记入口与标记 */
+.cal-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cal-diary-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--cat-thought, var(--think));
+  display: inline-block;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cat-thought, var(--think)) 16%, transparent);
+}

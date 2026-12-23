@@ -437,6 +437,34 @@ export interface ProjectSummary {
   stale: boolean;
 }
 
+export interface Diary {
+  id: string;
+  user_id: string;
+  day: string;
+  title: string;
+  content: string;
+  mood: string;
+  tags: string[];
+  is_private: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiaryInput {
+  title?: string;
+  content?: string;
+  mood?: string;
+  tags?: string[];
+  is_private?: boolean;
+}
+
+export interface DiaryDraft {
+  day: string;
+  content: string;
+  generated_by: string;
+  context?: { fragments: number; events: number; todos: number };
+}
+
 export interface DailyBriefingFollowup {
   question: string;
   hint: string;
@@ -743,6 +771,41 @@ export const api = {
   },
   dismissProjectSuggestion(fragmentId: string) {
     return request<Fragment>(`/api/v1/fragments/${fragmentId}/dismiss-project-suggestion`, {
+      method: 'POST',
+    });
+  },
+  getDiarySettings() {
+    return request<{ calendar_entry: boolean }>('/api/v1/settings/diary');
+  },
+  saveDiarySettings(input: { calendar_entry: boolean }) {
+    return request<{ calendar_entry: boolean }>('/api/v1/settings/diary', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  listDiaries(from?: string, to?: string) {
+    const params = new URLSearchParams();
+    if (from) params.set('from', from);
+    if (to) params.set('to', to);
+    const qs = params.toString();
+    return request<Diary[]>(`/api/v1/diaries${qs ? `?${qs}` : ''}`);
+  },
+  getDiary(day: string) {
+    return request<Diary | null>(`/api/v1/diaries/${encodeURIComponent(day)}`);
+  },
+  saveDiary(day: string, input: DiaryInput) {
+    return request<Diary>(`/api/v1/diaries/${encodeURIComponent(day)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteDiary(day: string) {
+    return request<{ ok: boolean }>(`/api/v1/diaries/${encodeURIComponent(day)}`, {
+      method: 'DELETE',
+    });
+  },
+  generateDiaryDraft(day: string) {
+    return request<DiaryDraft>(`/api/v1/diaries/${encodeURIComponent(day)}/generate-draft`, {
       method: 'POST',
     });
   },

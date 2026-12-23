@@ -2,6 +2,7 @@ pub mod ask;
 pub mod auth_routes;
 pub mod briefing;
 pub mod calendar;
+pub mod diaries;
 pub mod capture;
 pub mod fragments;
 pub mod memory;
@@ -57,6 +58,7 @@ pub fn app(state: AppState) -> Router {
         .merge(wechat_mp::router())
         .merge(calendar::router())
         .merge(projects::router())
+        .merge(diaries::router())
         .merge(briefing::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

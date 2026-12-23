@@ -213,6 +213,8 @@ export default function CalendarView({
   onOpenAuth,
   onOpenFragment,
   onToggleTodo,
+  onOpenDiary,
+  showDiaryEntry = true,
   focusRequest,
 }: {
   fragments: Fragment[];
@@ -221,6 +223,8 @@ export default function CalendarView({
   onOpenAuth?: () => void;
   onOpenFragment: (f: Fragment) => void;
   onToggleTodo: (f: Fragment) => void;
+  onOpenDiary?: (dayKey: string) => void;
+  showDiaryEntry?: boolean;
   focusRequest?: { date: string; eventId?: string | null; nonce: number } | null;
 }) {
   const today = useMemo(() => startOfDay(new Date()), []);
@@ -230,6 +234,7 @@ export default function CalendarView({
   const [weekStart, setWeekStart] = useState<Date>(() => startOfWeek(today));
   const [calendars, setCalendars] = useState<Calendar[]>([]);
   const [events, setEvents] = useState<CalendarEventOccurrence[]>([]);
+  const [diaryDays, setDiaryDays] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
@@ -372,6 +377,19 @@ export default function CalendarView({
         setLoading(false);
         setLoadErr(e instanceof Error ? e.message : '加载日程失败');
       });
+    api
+      .listDiaries(dateKey(from), dateKey(addDays(to, -1)))
+      .then((list) => {
+        if (cancelled) return;
+        setDiaryDays(
+          new Set(
+            list
+              .filter((d) => d.title.trim() || d.content.trim() || d.mood)
+              .map((d) => d.day),
+          ),
+        );
+      })
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -1742,6 +1760,9 @@ export default function CalendarView({
                           <div className="cal-cell-head">
                             <span className="cal-daynum">{day.getDate()}</span>
                             <span className="cal-cell-tags">
+                              {showDiaryEntry && diaryDays.has(dateKey(day)) && (
+                                <span className="cal-diary-dot" title="这一天写了日记" />
+                              )}
                               {holiday && <span className="cal-holiday-tag">{holiday}</span>}
                               {isToday && <span className="cal-today-tag">今天</span>}
                             </span>
@@ -1908,9 +1929,21 @@ export default function CalendarView({
                   {dayTodos.length ? `（日程 ${selectedEvents.length} · 待办 ${dayTodos.length}）` : ''}
                 </div>
               </div>
-              <button className="cal-add-day-btn" onClick={openNewOnSelected} title="在选中日期添加日程">
-                <Icon name="plus" size={13} sw={2} />
-              </button>
+              <div className="cal-head-actions">
+                {onOpenDiary && showDiaryEntry && (
+                  <button
+                    type="button"
+                    className="cal-add-day-btn"
+                    onClick={() => onOpenDiary(dateKey(selected))}
+                    title="写日记 / 查看这天日记"
+                  >
+                    <Icon name="book" size={13} sw={1.8} />
+                  </button>
+                )}
+                <button className="cal-add-day-btn" onClick={openNewOnSelected} title="在选中日期添加日程">
+                  <Icon name="plus" size={13} sw={2} />
+                </button>
+              </div>
             </div>
 
             <div className="cal-side-scroll">

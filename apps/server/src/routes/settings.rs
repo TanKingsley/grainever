@@ -17,6 +17,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/settings/ai", get(get_ai_settings).put(save_ai_settings))
         .route("/api/v1/settings/ai/test", post(test_ai_settings))
+        .route("/api/v1/settings/diary", get(get_diary_settings).put(save_diary_settings))
 }
 
 /// 四类能力各自独立配置：对话 / Embedding / ASR / 视觉
@@ -452,4 +453,45 @@ async fn test_ai_settings(
         }
     }
     Ok(Json(serde_json::json!({ "results": results })))
+}
+
+
+// ---------- 日记设置 ----------
+async fn get_diary_settings(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let val: Option<String> = sqlx::query_scalar(
+        "SELECT value FROM user_settings WHERE user_id = $1 AND key = 'diary.calendar_entry'",
+    )
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let calendar_entry = val.map(|v| v != "false").unwrap_or(true);
+    Ok(Json(serde_json::json!({ "calendar_entry": calendar_entry })))
+}
+
+#[derive(Deserialize)]
+struct DiarySettingsInput {
+    #[serde(default)]
+    calendar_entry: Option<bool>,
+}
+
+async fn save_diary_settings(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(body): Json<DiarySettingsInput>,
+) -> AppResult<Json<serde_json::Value>> {
+    if let Some(en) = body.calendar_entry {
+        sqlx::query(
+            "INSERT INTO user_settings (user_id, key, value, updated_at)
+             VALUES ($1, 'diary.calendar_entry', $2, now())
+             ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+        )
+        .bind(user_id)
+        .bind(if en { "true" } else { "false" })
+        .execute(&state.pool)
+        .await?;
+    }
+    get_diary_settings(State(state), CurrentUser(user_id)).await
 }

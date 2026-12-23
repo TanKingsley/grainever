@@ -287,6 +287,27 @@ impl LlmClient {
         Ok(v)
     }
 
+    /// 日记草稿：根据某一天的碎片、日程与待办写一篇第一人称日记草稿
+    pub async fn write_diary_draft(&self, day_label: &str, context: &str) -> anyhow::Result<String> {
+        let sys = r#"你是用户的私人日记助手。根据用户这一天留下的非私密碎片、日程和待办，写一篇第一人称日记草稿。
+严格要求：
+1. 只基于给出的信息，不要编造没有出现的人和事；
+2. 语气自然、克制、像用户本人随手记录，不要空话和鸡汤；
+3. 150-300 字，可分 2-3 段；
+4. 不要使用 markdown 标题、加粗、列表符号或代码块；
+5. 不要写“作为AI”“以下是”之类的套话；只输出日记正文。"#;
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": format!("日期：{day_label}\n\n当天记录：\n{}", context.chars().take(8000).collect::<String>())}
+                ]),
+            )
+            .await?;
+        Ok(raw.trim().to_string())
+    }
+
     /// 项目进展摘要：根据项目内碎片与待办生成结构化项目简报
     pub async fn summarize_project(&self, project_name: &str, digest: &str) -> anyhow::Result<Value> {
         let sys = r#"你是个人项目知识管理助手。根据用户某个项目下的碎片记录与待办，生成一份简洁的「项目进展摘要」。
