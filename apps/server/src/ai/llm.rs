@@ -217,6 +217,30 @@ impl LlmClient {
         Ok(raw.trim().to_string())
     }
 
+    /// 日历右侧「今日陪伴」：基于近三日碎片与日程生成简短回顾、知识追问和温暖寄语
+    pub async fn generate_daily_briefing(&self, digest: &str) -> anyhow::Result<Value> {
+        let sys = r#"你是个人碎片与日程工具的「今日陪伴」编辑。根据用户近三天的非私密碎片、日程和待办，生成一张简短、克制、有陪伴感的今日卡片。
+严格要求：
+1. 只输出 JSON（不要 markdown 代码块、不要解释），格式：
+{"overview":"一句近况回顾（50字内）","followups":[{"question":"一个基于真实记录的知识追问（30字内）","hint":"相关线索（30字内，可为空）","topic":"相关主题（可空）"}],"tips":["今日小建议（25字内）"],"warm_message":"一句温暖克制的陪伴语（30字内）"}
+2. followups 生成 2–4 条（优先 3 条左右），必须基于 digest 中真实出现的主题/内容，不要编造；如果用户最近在学某个主题，可以追问相关知识点、让其补充例子，或换一个角度提问。
+3. tips 最多 3 条，结合今日日程数量/待办/过期情况给出轻量建议。
+4. warm_message 像一位安静的陪伴者：如果前几天较忙可以说留点喘息空间，如果内容很少则温和邀请，不要催促，不要过度煽情；结尾可以带 1 个很小的 emoji（如 🌿 / ☀️ / 🌱）。
+5. 不要出现“以下是”“作为AI”之类的套话。只输出 JSON。"#;
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": format!("近三日数据（JSON）：\n{}", digest.chars().take(6000).collect::<String>())}
+                ]),
+            )
+            .await?;
+        let cleaned = clean_json_block(&raw);
+        let v: Value = serde_json::from_str(&cleaned)?;
+        Ok(v)
+    }
+
     /// 生成报告的结构化摘要（JSON）：一句总述 + 综述段落 + 下一步动作
     /// 前端只渲染结构化字段，不再直接渲染模型生成的 HTML。
     pub async fn generate_report_digest(&self, period_label: &str, digest: &str) -> anyhow::Result<Value> {

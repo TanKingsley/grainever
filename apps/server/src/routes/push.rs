@@ -46,6 +46,8 @@ fn settings_json(state: &AppState, map: &std::collections::HashMap<String, Strin
     let weekly_time = if weekly_time.is_empty() { "17:00".to_string() } else { weekly_time };
     let review_time = eff(map, "review.time");
     let review_time = if review_time.is_empty() { "06:00".to_string() } else { review_time };
+    let briefing_time = eff(map, "briefing.time");
+    let briefing_time = if briefing_time.is_empty() { "07:00".to_string() } else { briefing_time };
     // 日报 / 周报推送时间独立配置，也独立于平台内生成时间
     let legacy_push_time = eff(map, "push.push_time");
     let push_daily_time = eff(map, "push.daily_time");
@@ -68,6 +70,7 @@ fn settings_json(state: &AppState, map: &std::collections::HashMap<String, Strin
         "push_daily_time": push_daily_time,
         "push_weekly_time": push_weekly_time,
         "review_time": review_time,
+        "briefing_time": briefing_time,
         "feishu": {
             "webhook": eff(map, "push.feishu_webhook"),
             "enabled": map.get("push.feishu_enabled").map(|v| v != "false").unwrap_or(true),
@@ -178,6 +181,9 @@ struct SavePushSettings {
     /// 每日「昨日重温」生成时间 HH:MM
     #[serde(default)]
     review_time: Option<String>,
+    /// 每日「今日陪伴」生成时间 HH:MM（默认 07:00）
+    #[serde(default)]
+    briefing_time: Option<String>,
     #[serde(default)]
     feishu: FeishuIn,
     #[serde(default)]
@@ -253,6 +259,9 @@ async fn save_push_settings(
         parts.next().is_none() && matches!(h, Some(0..=23)) && matches!(m, Some(0..=59))
     }) {
         updates.push(("review.time".into(), t.to_string()));
+    }
+    if let Some(t) = body.briefing_time.as_ref().map(|s| s.trim()).filter(|s| valid_time(s)) {
+        updates.push(("briefing.time".into(), t.to_string()));
     }
     fn opt(updates: &mut Vec<(String, String)>, key: &str, val: &Option<String>) {
         if let Some(v) = val {

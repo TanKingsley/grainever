@@ -12,6 +12,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::auth::CurrentUser;
+use crate::crypto::{decrypt_fragment, encrypt_json, encrypt_text};
 use crate::error::{AppError, AppResult};
 use crate::models::Fragment;
 use crate::state::AppState;
@@ -395,7 +396,7 @@ async fn ingest_message(
         )
     };
     let client_id = format!("wx:{}:{}", cfg.channel, msg_key);
-    if let Some(existing) = sqlx::query_as::<_, Fragment>(
+    if let Some(mut existing) = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments WHERE user_id = $1 AND client_id = $2",
     )
     .bind(user_id)
@@ -403,6 +404,7 @@ async fn ingest_message(
     .fetch_optional(&state.pool)
     .await?
     {
+        decrypt_fragment(&state.cipher, &mut existing);
         return Ok((existing, false));
     }
 
@@ -482,6 +484,9 @@ async fn ingest_message(
         meta["private_rule"] = json!(format!("keyword:{kw}"));
     }
 
+    let stored_raw = if is_private { encrypt_text(&state.cipher, &raw_text) } else { raw_text.clone() };
+    let stored_content = if is_private { encrypt_text(&state.cipher, &content) } else { content.clone() };
+    let stored_meta = if is_private { encrypt_json(&state.cipher, &meta) } else { meta.clone() };
     let inserted = sqlx::query_as::<_, Fragment>(
         "INSERT INTO fragments
             (user_id, kind, status, raw_text, content, source, meta, is_private, client_id)
@@ -491,15 +496,16 @@ async fn ingest_message(
     )
     .bind(user_id)
     .bind(&kind)
-    .bind(&raw_text)
-    .bind(&content)
-    .bind(&meta)
+    .bind(&stored_raw)
+    .bind(&stored_content)
+    .bind(&stored_meta)
     .bind(is_private)
     .bind(&client_id)
     .fetch_optional(&state.pool)
     .await?;
 
-    if let Some(f) = inserted {
+    if let Some(mut f) = inserted {
+        decrypt_fragment(&state.cipher, &mut f);
         tracing::info!(
             "[微信] 已入库 channel={} fragment={} kind={} user={} private={}",
             cfg.channel,
@@ -511,13 +517,14 @@ async fn ingest_message(
         return Ok((f, true));
     }
     // 并发重试：已被另一请求插入
-    let existing = sqlx::query_as::<_, Fragment>(
+    let mut existing = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments WHERE user_id = $1 AND client_id = $2",
     )
     .bind(user_id)
     .bind(&client_id)
     .fetch_one(&state.pool)
     .await?;
+    decrypt_fragment(&state.cipher, &mut existing);
     Ok((existing, false))
 }
 

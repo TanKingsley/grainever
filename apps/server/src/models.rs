@@ -69,6 +69,9 @@ pub struct CreateFragment {
     /// 私密内容：跳过 AI 加工、向量化，不进入检索 / 报告 / 重温
     #[serde(default)]
     pub is_private: bool,
+    /// 创建时直接指定结构化提醒/到期时间
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
 }
 
 fn default_source() -> String {
@@ -77,12 +80,29 @@ fn default_source() -> String {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateFragment {
+    /// 编辑原文/内容（不传表示不修改）
+    pub content: Option<String>,
+    pub raw_text: Option<String>,
     pub cat: Option<Category>,
     pub topic: Option<String>,
     pub tags: Option<Vec<String>>,
     pub done: Option<bool>,
     pub due_label: Option<String>,
+    /// 结构化到期时间：不传不改；传 null 清除；传时间值设置
+    #[serde(default, deserialize_with = "deserialize_double_option_due_at")]
+    pub due_at: Option<Option<DateTime<Utc>>>,
     pub is_private: Option<bool>,
     /// 乐观锁：客户端修改时基于的 updated_at；服务端版本更新过则返回 409 冲突
     pub base_updated_at: Option<DateTime<Utc>>,
+}
+
+
+fn deserialize_double_option_due_at<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<DateTime<Utc>>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<DateTime<Utc>>::deserialize(deserializer)?;
+    Ok(Some(opt))
 }

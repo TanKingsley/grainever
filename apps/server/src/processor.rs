@@ -1,9 +1,11 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::ai::classify::classify;
+use crate::crypto::{decrypt_fragment, encrypt_json, encrypt_text};
 use crate::models::{Category, Fragment};
 use crate::routes::ask::ensure_embedding;
 use crate::routes::capture::fetch_and_summarize;
@@ -51,7 +53,8 @@ pub async fn process_fragment_and_get(state: AppState, id: Uuid, user_id: Uuid) 
             .bind(e.to_string())
             .fetch_optional(&state.pool)
             .await;
-            if let Ok(Some(f)) = updated {
+            if let Ok(Some(mut f)) = updated {
+                decrypt_fragment(&state.cipher, &mut f);
                 broadcast_fragment(&state, user_id, "upsert", &f);
             }
             None
@@ -60,7 +63,7 @@ pub async fn process_fragment_and_get(state: AppState, id: Uuid, user_id: Uuid) 
 }
 
 async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Result<Option<Fragment>> {
-    let Some(frag) = sqlx::query_as::<_, Fragment>(
+    let Some(mut frag) = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments WHERE id = $1 AND deleted_at IS NULL",
     )
     .bind(id)
@@ -69,6 +72,7 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     else {
         return Ok(None);
     };
+    decrypt_fragment(&state.cipher, &mut frag);
     if frag.status != "processing" {
         return Ok(None);
     }
@@ -133,6 +137,10 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
         let c = crate::ai::classify::classify(text_for_ai, &kind);
         let final_cat = override_cat.or(Some(c.cat));
         let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
+        let stored_content = encrypt_text(&state.cipher, &content);
+        let stored_raw = encrypt_text(&state.cipher, &raw_text);
+        let stored_summary = encrypt_text(&state.cipher, &c.summary);
+        let stored_meta = encrypt_json(&state.cipher, &meta);
         let updated = sqlx::query_as::<_, Fragment>(
             "UPDATE fragments SET
                 status = 'done',
@@ -149,17 +157,25 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
              RETURNING *",
         )
         .bind(id)
-        .bind(&content)
-        .bind(&raw_text)
-        .bind(&c.summary)
+        .bind(&stored_content)
+        .bind(&stored_raw)
+        .bind(&stored_summary)
         .bind(&c.entities)
         .bind(final_cat)
         .bind(&final_topic)
         .bind(&c.tags)
         .bind(&c.due_label)
-        .bind(&meta)
+        .bind(&stored_meta)
         .fetch_optional(&state.pool)
         .await?;
+        let updated = apply_derived_due_at(
+            state,
+            updated,
+            text_for_ai,
+            c.due_label.as_deref(),
+            frag.created_at,
+        )
+        .await;
         tracing::info!(
             "[异步加工] 私密内容已跳过 AI 处理 fragment={} kind={} 耗时={}ms",
             id,
@@ -386,6 +402,14 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     .bind(&meta)
     .fetch_optional(&state.pool)
     .await?;
+    let updated = apply_derived_due_at(
+        state,
+        updated,
+        &text_for_ai,
+        c.due_label.as_deref(),
+        frag.created_at,
+    )
+    .await;
 
     if let Some(f) = &updated {
         tracing::info!(
@@ -399,4 +423,137 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
         );
     }
     Ok(updated)
+}
+
+/// 编辑正文后的后台刷新：重新生成摘要 / 标签（保留用户手动设置的归属与主题），并更新向量
+pub async fn refresh_after_edit(state: AppState, id: Uuid, user_id: Uuid) {
+    let Ok(Some(mut frag)) = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    else {
+        return;
+    };
+    decrypt_fragment(&state.cipher, &mut frag);
+    let text = if frag.raw_text.trim().is_empty() {
+        frag.content.clone()
+    } else {
+        frag.raw_text.clone()
+    };
+    let c = if frag.is_private {
+        classify(&text, &frag.kind)
+    } else if let Some(llm) = state
+        .llm_for(user_id)
+        .await
+        .as_deref()
+        .filter(|l| l.has_chat())
+    {
+        match llm.understand(&text, &frag.kind).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!("编辑后 LLM 理解失败，降级为规则版: {e}");
+                classify(&text, &frag.kind)
+            }
+        }
+    } else {
+        classify(&text, &frag.kind)
+    };
+    let stored_summary = if frag.is_private {
+        encrypt_text(&state.cipher, &c.summary)
+    } else {
+        c.summary.clone()
+    };
+    let updated = sqlx::query_as::<_, Fragment>(
+        "UPDATE fragments SET summary = $2, entities = $3, tags = $4
+         WHERE id = $1 AND deleted_at IS NULL
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&stored_summary)
+    .bind(&c.entities)
+    .bind(&c.tags)
+    .fetch_optional(&state.pool)
+    .await;
+    match updated {
+        Ok(Some(mut f)) => {
+            decrypt_fragment(&state.cipher, &mut f);
+            broadcast_fragment(&state, user_id, "upsert", &f);
+            if !f.is_private {
+                if let Err(e) = ensure_embedding(&state, &f).await {
+                    tracing::warn!("编辑后向量化失败 fragment={}: {e}", f.id);
+                }
+            }
+            tracing::info!("[异步加工] 已刷新编辑后的摘要 fragment={id}");
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("编辑后更新摘要失败 fragment={id}: {e}"),
+    }
+}
+
+
+async fn apply_derived_due_at(
+    state: &AppState,
+    fragment: Option<Fragment>,
+    text: &str,
+    due_label: Option<&str>,
+    created_at: DateTime<Utc>,
+) -> Option<Fragment> {
+    let mut frag = fragment?;
+    if frag.cat == Some(crate::models::Category::Todo) && frag.due_at.is_none() {
+        if let Some(due_at) = crate::timeparse::derive_due_at(text, due_label, created_at) {
+            if let Ok(mut row) = sqlx::query_as::<_, Fragment>(
+                "UPDATE fragments SET due_at = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING *",
+            )
+            .bind(frag.id)
+            .bind(due_at)
+            .fetch_one(&state.pool)
+            .await
+            {
+                decrypt_fragment(&state.cipher, &mut row);
+                return Some(row);
+            }
+        }
+    }
+    decrypt_fragment(&state.cipher, &mut frag);
+    Some(frag)
+}
+
+/// 启动时给历史待办补推导 due_at
+pub async fn backfill_todo_due_at(state: &AppState) -> anyhow::Result<u64> {
+    let rows = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments
+         WHERE cat = 'todo' AND due_at IS NULL AND deleted_at IS NULL",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut changed = 0u64;
+    for mut f in rows {
+        decrypt_fragment(&state.cipher, &mut f);
+        let text = if f.raw_text.trim().is_empty() {
+            f.content.clone()
+        } else {
+            f.raw_text.clone()
+        };
+        if text.trim_start().starts_with('（') || text.contains("待配置") {
+            continue;
+        }
+        if let Some(due_at) =
+            crate::timeparse::derive_due_at(&text, f.due_label.as_deref(), f.created_at)
+        {
+            sqlx::query("UPDATE fragments SET due_at = $2 WHERE id = $1 AND due_at IS NULL")
+                .bind(f.id)
+                .bind(due_at)
+                .execute(&state.pool)
+                .await?;
+            changed += 1;
+            tracing::info!(
+                "[待办] 补推导提醒时间 fragment={} due_at={}",
+                f.id,
+                due_at.to_rfc3339()
+            );
+        }
+    }
+    Ok(changed)
 }

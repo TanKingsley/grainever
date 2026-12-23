@@ -235,16 +235,22 @@
   cursor: pointer;
   flex-shrink: 0;
   white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
-.privacy-unlock:hover:not(:disabled) {
+.privacy-unlock:hover:not(:disabled):not(.confirm) {
   border-color: var(--pine);
   color: var(--pine);
 }
 .privacy-unlock.confirm {
   background: var(--cat-todo);
   border-color: var(--cat-todo);
-  color: #fff;
+  color: var(--on-accent, #fff);
   font-weight: 600;
+}
+.privacy-unlock.confirm:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cat-todo) 86%, var(--ink-primary));
+  border-color: color-mix(in srgb, var(--cat-todo) 86%, var(--ink-primary));
+  color: var(--on-accent, #fff);
 }
 .privacy-unlock:disabled {
   opacity: 0.5;

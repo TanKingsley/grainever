@@ -24,14 +24,16 @@ import SettingsView from '../components/SettingsView';
 import FragmentDrawer from '../components/FragmentDrawer';
 import TopicsView from '../components/TopicsView';
 import PrivacyView from '../components/PrivacyView';
+import CalendarView from '../components/CalendarView';
 import ReviewCard from '../components/ReviewCard';
 
-type View = 'timeline' | 'search' | 'topics' | 'todo' | 'weekly' | 'privacy';
+type View = 'timeline' | 'search' | 'topics' | 'todo' | 'calendar' | 'weekly' | 'privacy';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
   { k: 'timeline', icon: 'list', t: '时间线' },
   { k: 'todo', icon: 'inbox', t: '待办看板' },
   { k: 'topics', icon: 'tag', t: '主题' },
+  { k: 'calendar', icon: 'calendar', t: '日历' },
   { k: 'weekly', icon: 'chart', t: '报告' },
   { k: 'privacy', icon: 'lock', t: '隐私' },
 ];
@@ -166,6 +168,7 @@ export default function MainLibrary() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [syncOk, setSyncOk] = useState(false);
+  const [calendarFocus, setCalendarFocus] = useState<{ date: string; eventId?: string | null; nonce: number } | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const topSearchRef = useRef<HTMLInputElement>(null);
@@ -378,7 +381,12 @@ export default function MainLibrary() {
   // WebSocket 实时同步：其他设备（或宠物窗口）写入的碎片即时出现
   useEffect(() => {
     const applyMsg = (msg: SyncMessage) => {
+      if (msg.type === 'calendar_event') {
+        window.dispatchEvent(new CustomEvent('grainever-calendar-sync'));
+        return;
+      }
       const f = msg.fragment;
+      if (!f) return;
       void cachePutFragment(f);
       const prev = fragmentsRef.current.find((x) => x.id === f.id);
       const existed = !!prev;
@@ -491,7 +499,7 @@ export default function MainLibrary() {
 
   const todos = useMemo(() => normal.filter((f) => f.cat === 'todo'), [normal]);
   const pendingTodos = todos.filter((t) => !t.done);
-  const aiPendingTodos = todos.filter((t) => !t.done && !t.due_label);
+  const aiPendingTodos = todos.filter((t) => !t.done && !t.due_label && !t.due_at);
 
   const heat = useMemo(() => heat14BySlot(normal), [normal]);
   const streak = useMemo(() => streakDays(normal), [normal]);
@@ -628,6 +636,253 @@ export default function MainLibrary() {
     void invoke('toggle_pet').catch((e) => setError('唤出宠物失败：' + String(e)));
   };
 
+  // ---------- 日程 / 待办提醒（5 分钟前宠物冒泡） ----------
+  type ReminderPayload = {
+    key: string;
+    kind: 'event' | 'todo';
+    refId: string;
+    date: string;
+    text: string;
+    sub?: string;
+    autoHide?: boolean;
+    startAt: number;
+  };
+  type PendingReminder = {
+    key: string;
+    kind: 'event' | 'todo';
+    refId: string;
+    date: string;
+    title: string;
+    location?: string;
+    startAt: number;
+  };
+  const remindedRef = useRef<Record<string, number>>({});
+  const pendingRemindersRef = useRef<PendingReminder[]>([]);
+  const remindedLoadedRef = useRef(false);
+
+  useEffect(() => {
+    if (remindedLoadedRef.current) return;
+    remindedLoadedRef.current = true;
+    try {
+      const raw = localStorage.getItem('grainever-reminded-v1');
+      const obj = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+      const cutoff = Date.now() - 7 * 86400000;
+      const fresh: Record<string, number> = {};
+      for (const [k, v] of Object.entries(obj)) if (v > cutoff) fresh[k] = v;
+      remindedRef.current = fresh;
+    } catch {
+      remindedRef.current = {};
+    }
+    try {
+      const rawP = localStorage.getItem('grainever-pending-reminders-v1');
+      const arr = rawP ? (JSON.parse(rawP) as PendingReminder[]) : [];
+      pendingRemindersRef.current = Array.isArray(arr) ? arr : [];
+    } catch {
+      pendingRemindersRef.current = [];
+    }
+  }, []);
+
+  const saveReminded = () => {
+    try {
+      localStorage.setItem('grainever-reminded-v1', JSON.stringify(remindedRef.current));
+    } catch {
+      /* ignore */
+    }
+  };
+  const savePendingReminders = () => {
+    try {
+      localStorage.setItem(
+        'grainever-pending-reminders-v1',
+        JSON.stringify(pendingRemindersRef.current),
+      );
+    } catch {
+      /* ignore */
+    }
+  };
+  const localDateKey = (d: Date) => {
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+  const hm = (iso: string) => {
+    const d = new Date(iso);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+
+  useEffect(() => {
+    let disposed = false;
+    const tenantKey = (iso: string) => {
+      const d = new Date(iso);
+      const p = (n: number) => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    };
+    const tick = async () => {
+      if (disposed) return;
+      const now = Date.now();
+      let petVisible = false;
+      try {
+        const { Window } = await import('@tauri-apps/api/window');
+        const pet = await Window.getByLabel('pet');
+        if (pet) petVisible = await pet.isVisible();
+      } catch {
+        petVisible = false;
+      }
+      // 日程：开始前按 reminder_minutes 提醒；宠物隐藏时不主动弹出，记为待提醒
+      let events: Awaited<ReturnType<typeof api.listEvents>> = [];
+      try {
+        events = await api.listEvents(
+          new Date(now - 60000).toISOString(),
+          new Date(now + 2 * 3600000).toISOString(),
+        );
+      } catch {
+        events = [];
+      }
+      for (const ev of events) {
+        if (ev.reminder_minutes <= 0) continue;
+        const start = new Date(ev.start_at).getTime();
+        if (!Number.isFinite(start)) continue;
+        const trigger = start - ev.reminder_minutes * 60000;
+        const key = `event:${ev.id}:${start}`;
+        if (now >= trigger && now < start && !remindedRef.current[key]) {
+          remindedRef.current[key] = now;
+          saveReminded();
+          const mins = Math.max(1, Math.ceil((start - now) / 60000));
+          const payload: ReminderPayload = {
+            key,
+            kind: 'event',
+            refId: ev.id,
+            date: tenantKey(ev.start_at),
+            text: `还有 ${mins} 分钟：${ev.title}`,
+            sub: [hm(ev.start_at), ev.location].filter(Boolean).join(' · '),
+            autoHide: false,
+            startAt: start,
+          };
+          if (petVisible) {
+            void emit('pet-remind', payload).catch(() => undefined);
+          } else if (!pendingRemindersRef.current.some((p) => p.key === key)) {
+            pendingRemindersRef.current.push({
+              key,
+              kind: 'event',
+              refId: ev.id,
+              date: payload.date,
+              title: ev.title,
+              location: ev.location || undefined,
+              startAt: start,
+            });
+            savePendingReminders();
+          }
+        }
+      }
+      // 待办：到期前 5 分钟提醒；宠物隐藏时主动唤醒
+      for (const f of fragmentsRef.current) {
+        if (f.deleted_at || f.is_private || f.cat !== 'todo' || f.done || !f.due_at) continue;
+        const due = new Date(f.due_at).getTime();
+        if (!Number.isFinite(due)) continue;
+        const trigger = due - 5 * 60000;
+        const key = `todo:${f.id}:${due}`;
+        if (now >= trigger && now < due && !remindedRef.current[key]) {
+          remindedRef.current[key] = now;
+          saveReminded();
+          const mins = Math.max(1, Math.ceil((due - now) / 60000));
+          const payload: ReminderPayload = {
+            key,
+            kind: 'todo',
+            refId: f.id,
+            date: localDateKey(new Date(f.due_at)),
+            text: `还有 ${mins} 分钟到期：${f.content.slice(0, 24)}${f.content.length > 24 ? '…' : ''}`,
+            sub: `${hm(f.due_at)} 到期`,
+            autoHide: !petVisible,
+            startAt: due,
+          };
+          if (petVisible) {
+            void emit('pet-remind', payload).catch(() => undefined);
+          } else {
+            void invoke('show_pet')
+              .catch(() => undefined)
+              .finally(() => {
+                window.setTimeout(() => {
+                  void emit('pet-remind', payload).catch(() => undefined);
+                }, 200);
+              });
+          }
+        }
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 15000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // 宠物被手动唤出时：补发隐藏期间积压的日程提醒
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<boolean>('pet-visibility', (ev) => {
+      if (!ev.payload) return;
+      window.setTimeout(() => {
+        const now = Date.now();
+        const list = pendingRemindersRef.current.filter((p) => p.startAt > now);
+        if (!list.length) return;
+        pendingRemindersRef.current = [];
+        savePendingReminders();
+        list.forEach((p, idx) => {
+          const mins = Math.max(1, Math.ceil((p.startAt - now) / 60000));
+          const payload: ReminderPayload = {
+            key: p.key,
+            kind: 'event',
+            refId: p.refId,
+            date: p.date,
+            text: `还有 ${mins} 分钟：${p.title}`,
+            sub: [hm(new Date(p.startAt).toISOString()), p.location].filter(Boolean).join(' · '),
+            autoHide: false,
+            startAt: p.startAt,
+          };
+          window.setTimeout(() => {
+            void emit('pet-remind', payload).catch(() => undefined);
+          }, 300 + idx * 250);
+        });
+      }, 250);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // 点击宠物提醒：打开主窗口并定位到对应日程/待办
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<ReminderPayload>('pet-remind-activate', (ev) => {
+      const p = ev.payload;
+      if (!p) return;
+      if (p.kind === 'event') {
+        setCalendarFocus({ date: p.date, eventId: p.refId, nonce: Date.now() });
+        setView('calendar');
+      } else {
+        setView('todo');
+        if (p.refId) setDetailId(p.refId);
+      }
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   const flushingRef = useRef(false);
 
   /** 清空离线写队列：按顺序补推 create / update / delete（失败的网络错误留待下次重试） */
@@ -718,6 +973,77 @@ export default function MainLibrary() {
         return;
       }
       setError(e instanceof Error ? e.message : '修改失败');
+    }
+  };
+
+  const editFragment = async (f: Fragment, text: string): Promise<void> => {
+    const t = text.trim();
+    if (!t) throw new Error('内容不能为空');
+    const optimistic: Fragment = {
+      ...f,
+      content: t,
+      raw_text: t,
+      summary: null,
+      meta: { ...(f.meta ?? {}), pendingUpdate: true },
+    };
+    try {
+      const updated = await api.updateFragment(f.id, {
+        content: t,
+        raw_text: t,
+        base_updated_at: f.updated_at,
+      });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => upsertLocal(fs, optimistic));
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', {
+          id: f.id,
+          patch: { content: t, raw_text: t },
+          base_updated_at: f.updated_at,
+          local: optimistic,
+        });
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        throw new Error('内容已在其他设备修改，已加载最新版本，请关闭后重新打开查看');
+      }
+      throw e instanceof Error ? e : new Error('保存失败');
+    }
+  };
+
+  const setTodoDueAt = async (f: Fragment, iso: string | null) => {
+    const optimistic: Fragment = {
+      ...f,
+      due_at: iso,
+      meta: { ...(f.meta ?? {}), pendingUpdate: true },
+    };
+    try {
+      const updated = await api.updateFragment(f.id, {
+        due_at: iso,
+        base_updated_at: f.updated_at,
+      });
+      setFragments((fs) => upsertLocal(fs, updated));
+      void cachePutFragment(updated);
+    } catch (e) {
+      if (isNetworkError(e)) {
+        setFragments((fs) => upsertLocal(fs, optimistic));
+        void cachePutFragment(optimistic);
+        await enqueueOutbox('update', {
+          id: f.id,
+          patch: { due_at: iso },
+          base_updated_at: f.updated_at,
+          local: optimistic,
+        });
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        await handleUpdateConflict(e, optimistic);
+        return;
+      }
+      setError(e instanceof Error ? e.message : '设置提醒时间失败');
     }
   };
 
@@ -938,7 +1264,11 @@ export default function MainLibrary() {
                   />
                   <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
                   <span className={'due' + (t.done ? ' done' : '')}>
-                    {t.done ? '已完成' : t.due_label || '待确认'}
+                    {t.done
+                      ? '已完成'
+                      : t.due_at
+                        ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
+                        : t.due_label || '待确认'}
                   </span>
                 </div>
               ))}
@@ -984,6 +1314,7 @@ export default function MainLibrary() {
     { id: 'timeline', icon: 'list', label: '打开时间线', run: () => setView('timeline') },
     { id: 'todo', icon: 'check', label: '打开待办看板', run: () => setView('todo') },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
+    { id: 'calendar', icon: 'calendar', label: '打开日历', run: () => setView('calendar') },
     { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
     { id: 'privacy', icon: 'lock', label: '打开隐私', run: () => setView('privacy') },
     { id: 'settings', icon: 'settings', label: '打开设置', run: () => setSettingsOpen(true) },
@@ -1419,8 +1750,8 @@ export default function MainLibrary() {
                 {(() => {
                   const doneList = todos.filter((t) => t.done);
                   const openList = todos.filter((t) => !t.done);
-                  const todayList = openList.filter((t) => !!t.due_label);
-                  const aiPending = openList.filter((t) => !t.due_label);
+                  const todayList = openList.filter((t) => !!t.due_label || !!t.due_at);
+                  const aiPending = openList.filter((t) => !t.due_label && !t.due_at);
                   return (
                     <>
                       {aiPending.length > 0 && (
@@ -1454,7 +1785,11 @@ export default function MainLibrary() {
                               </span>
                               <span className="t">{t.content}</span>
                               {t.cat && <CatChip cat={t.cat} topic={t.topic} />}
-                              <span className="due">{t.due_label || '待办'}</span>
+                              <span className="due">
+                                {t.due_at
+                                  ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
+                                  : t.due_label || '待办'}
+                              </span>
                               <div className="row-btns">
                                 <button className="todo-mini-btn" onClick={() => setDetailId(t.id)}>
                                   详情
@@ -1540,6 +1875,23 @@ export default function MainLibrary() {
           </>
         )}
 
+        {view === 'calendar' && (
+          <CalendarView
+            fragments={normal}
+            avatarUrl={me?.user.avatar_url ?? null}
+            displayName={me?.user.display_name ?? null}
+            onOpenAuth={() => setAuthOpen(true)}
+            onOpenFragment={(f) => {
+              setFragments((fs) => upsertLocal(fs, f));
+              void cachePutFragment(f);
+              setDetailReview(null);
+              setDetailId(f.id);
+            }}
+            onToggleTodo={(t) => void toggleTodo(t)}
+            focusRequest={calendarFocus}
+          />
+        )}
+
         {view === 'weekly' && (
           <WeeklyView
             me={me}
@@ -1581,6 +1933,8 @@ export default function MainLibrary() {
               setDetailReview(null);
             }}
             onSetCat={(cat) => void changeCat(detail, cat)}
+            onEdit={(text) => editFragment(detail, text)}
+            onSetDueAt={(iso) => setTodoDueAt(detail, iso)}
             onTogglePrivate={() => void togglePrivate(detail)}
             onToggleDone={() => void toggleTodo(detail)}
             onDelete={() => {

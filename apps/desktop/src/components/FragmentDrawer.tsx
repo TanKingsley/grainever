@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
 import { fileUrl, type LinkInfo, type ReviewDigest } from '../lib/api';
 import { Icon } from './Icon';
+import { TimePicker } from './TimePicker';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
 
 /**
@@ -13,6 +14,8 @@ export default function FragmentDrawer({
   review,
   onClose,
   onSetCat,
+  onEdit,
+  onSetDueAt,
   onTogglePrivate,
   onToggleDone,
   onDelete,
@@ -21,12 +24,18 @@ export default function FragmentDrawer({
   review?: ReviewDigest | null;
   onClose: () => void;
   onSetCat: (cat: Category) => void;
+  onEdit?: (text: string) => Promise<void>;
+  onSetDueAt?: (iso: string | null) => void;
   onTogglePrivate?: () => void;
-  onToggleDone: () => void;
+  onToggleDone?: () => void;
   onDelete: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editErr, setEditErr] = useState('');
   const cat = f.cat ?? 'think';
   const c = CATS[cat];
   const catColor = catColorVar(cat);
@@ -44,11 +53,64 @@ export default function FragmentDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !editing) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, editing]);
+
+  useEffect(() => {
+    setEditing(false);
+    setDraft(raw);
+    setEditErr('');
+  }, [f.id]);
+
+  const startEdit = () => {
+    setDraft(raw);
+    setEditErr('');
+    setEditing(true);
+  };
+
+  const saveEdit = async () => {
+    if (!onEdit || savingEdit) return;
+    const text = draft.trim();
+    if (!text) {
+      setEditErr('内容不能为空');
+      return;
+    }
+    setSavingEdit(true);
+    setEditErr('');
+    try {
+      await onEdit(text);
+      setEditing(false);
+    } catch (e) {
+      setEditErr(e instanceof Error ? e.message : '保存失败');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const dueLocalInput = (() => {
+    if (!f.due_at) return '';
+    const d = new Date(f.due_at);
+    if (Number.isNaN(d.getTime())) return '';
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  })();
+  const dueDatePart = dueLocalInput ? dueLocalInput.slice(0, 10) : '';
+  const dueTimePart = dueLocalInput ? dueLocalInput.slice(11, 16) : '09:00';
+
+  const updateDue = (date: string, time: string) => {
+    if (!onSetDueAt) return;
+    if (!date) {
+      onSetDueAt(null);
+      return;
+    }
+    const [y, mo, da] = date.split('-').map(Number);
+    const [hh, mm] = (time || '09:00').split(':').map(Number);
+    const d = new Date(y, (mo || 1) - 1, da || 1, hh || 0, mm || 0, 0, 0);
+    onSetDueAt(d.toISOString());
+  };
 
   const copyRaw = async () => {
     try {
@@ -173,11 +235,65 @@ export default function FragmentDrawer({
             <div className="drawer-sec-h">
               <Icon name={km.icon} size={13} sw={1.7} color="var(--ink-2)" />
               {f.kind === 'voice' ? '转写原文' : f.kind === 'image' ? '图片原文 / OCR' : f.kind === 'link' ? '原文摘录' : '原文'}
-              <button className="drawer-copy" onClick={() => void copyRaw()}>
-                {copied ? '已复制' : '复制'}
-              </button>
+              <div className="drawer-sec-actions">
+                {onEdit && !editing && (
+                  <button className="drawer-copy" onClick={startEdit}>
+                    编辑
+                  </button>
+                )}
+                {!editing && (
+                  <button className="drawer-copy" onClick={() => void copyRaw()}>
+                    {copied ? '已复制' : '复制'}
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="drawer-raw">{raw || '（无原文）'}</p>
+            {editing ? (
+              <div className="drawer-edit">
+                <textarea
+                  autoFocus
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder="补充或修改这条碎片的内容…"
+                  rows={8}
+                  disabled={savingEdit}
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') void saveEdit();
+                    if (e.key === 'Escape') {
+                      setEditing(false);
+                      setDraft(raw);
+                      setEditErr('');
+                    }
+                  }}
+                />
+                {editErr && <div className="drawer-edit-err">{editErr}</div>}
+                <div className="drawer-edit-foot">
+                  <span className="drawer-edit-hint">保存后会按新内容重新生成摘要与标签；⌘/Ctrl + Enter 保存</span>
+                  <div className="drawer-edit-actions">
+                    <button
+                      className="drawer-btn"
+                      disabled={savingEdit}
+                      onClick={() => {
+                        setEditing(false);
+                        setDraft(raw);
+                        setEditErr('');
+                      }}
+                    >
+                      取消
+                    </button>
+                    <button
+                      className="drawer-btn primary"
+                      disabled={savingEdit || !draft.trim()}
+                      onClick={() => void saveEdit()}
+                    >
+                      {savingEdit ? '保存中…' : '保存修改'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="drawer-raw">{raw || '（无原文）'}</p>
+            )}
           </section>
 
           {entities.length > 0 && (
@@ -238,6 +354,36 @@ export default function FragmentDrawer({
                   )}
                 </span>
               </div>
+              {f.cat === 'todo' && onSetDueAt && (
+                <div className="row">
+                  <span className="k">提醒时间</span>
+                  <span className="v drawer-due-edit">
+                    <div className="drawer-due-inline">
+                      <input
+                        type="date"
+                        className="cal-dt-date drawer-due-date"
+                        value={dueDatePart}
+                        onChange={(e) => updateDue(e.target.value, dueTimePart)}
+                      />
+                      {f.due_at && (
+                        <TimePicker
+                          value={dueTimePart}
+                          onChange={(t) => updateDue(dueDatePart, t)}
+                        />
+                      )}
+                    </div>
+                    {f.due_at && (
+                      <button
+                        type="button"
+                        className="drawer-due-clear"
+                        onClick={() => onSetDueAt(null)}
+                      >
+                        清除
+                      </button>
+                    )}
+                  </span>
+                </div>
+              )}
               <div className="row">
                 <span className="k">状态</span>
                 <span className="v">{f.done ? '已完成' : '未完成'}</span>

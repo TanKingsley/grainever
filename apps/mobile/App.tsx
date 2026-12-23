@@ -41,7 +41,12 @@ const TABS: { k: Tab; label: string }[] = [
   { k: 'weekly', label: '周报' },
 ];
 
-type AuthStatus = { auth_required: boolean; email_otp_enabled: boolean; sms_otp_enabled: boolean };
+type AuthStatus = {
+  auth_required: boolean;
+  email_otp_enabled: boolean;
+  sms_otp_enabled: boolean;
+  dev_mode?: boolean;
+};
 
 export default function App() {
   const [fragments, setFragments] = useState<Fragment[]>([]);
@@ -623,7 +628,7 @@ function LoginScreen({
   onServerChanged: () => void | Promise<void>;
   onSkipLocal?: () => void;
 }) {
-  const [mode, setMode] = useState<'password' | 'register' | 'email'>('password');
+  const [mode, setMode] = useState<'password' | 'register' | 'reset'>('password');
   const [target, setTarget] = useState('');
   const [password, setPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
@@ -656,18 +661,18 @@ function LoginScreen({
 
   const sendCode = async () => {
     if (!target.trim() || sending || cooldown > 0) return;
-    if (status && !status.email_otp_enabled) {
-      setErr('当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册');
+    if (status && !status.email_otp_enabled && !status.dev_mode) {
+      setErr('当前服务器尚未配置邮件发送（SMTP），暂无法通过邮箱重置密码');
       return;
     }
     setSending(true);
     setErr('');
     setNotice('');
     try {
-      const r = await api.requestOtp(target.trim());
+      const r = await api.requestPasswordReset(target.trim());
       if (r.dev_code) {
         setCode(r.dev_code);
-        setNotice('开发模式：验证码已自动填入');
+        setNotice('开发模式：重置验证码已自动填入');
       } else {
         setNotice('验证码已发送至邮箱，10 分钟内有效');
       }
@@ -682,20 +687,41 @@ function LoginScreen({
   const submit = async () => {
     if (busy) return;
     if (!target.trim()) {
-      setErr(mode === 'email' ? '请输入邮箱地址' : '请输入邮箱或手机号');
+      setErr(
+        mode === 'register' || mode === 'reset'
+          ? '请输入邮箱地址'
+          : '请输入邮箱、手机号或用户名',
+      );
       return;
     }
     setBusy(true);
     setErr('');
     setNotice('');
     try {
-      if (mode === 'email') {
+      if (mode === 'reset') {
         if (!code.trim()) {
           setErr('请输入邮箱验证码');
           return;
         }
-        const r = await api.verifyOtp(target.trim(), code.trim());
-        await finish(r);
+        if (password.length < 6) {
+          setErr('新密码至少 6 位');
+          return;
+        }
+        if (password !== regConfirm) {
+          setErr('两次输入的新密码不一致');
+          return;
+        }
+        await api.confirmPasswordReset({
+          target: target.trim(),
+          code: code.trim(),
+          new_password: password,
+        });
+        setMode('password');
+        setPassword('');
+        setRegConfirm('');
+        setCode('');
+        setCooldown(0);
+        setNotice('密码已重置，请使用新密码登录');
       } else if (mode === 'register') {
         if (password.length < 6) {
           setErr('密码至少 6 位');
@@ -743,7 +769,7 @@ function LoginScreen({
     }
   };
 
-  const emailDisabled = !status?.email_otp_enabled;
+  const emailDisabled = !status?.email_otp_enabled && !status?.dev_mode;
 
   return (
     <SafeAreaView style={s.loginRoot}>
@@ -771,43 +797,61 @@ function LoginScreen({
 
         <View style={s.loginCard}>
           <Text style={s.loginCardTitle}>
-            {mode === 'register' ? '创建你的账号' : mode === 'email' ? '用邮箱验证码登录' : '登录拾穗'}
+            {mode === 'register' ? '创建你的账号' : mode === 'reset' ? '找回密码' : '登录拾穗'}
           </Text>
-          <View style={s.modalTabs}>
-            {(
-              [
-                ['password', '密码登录'],
-                ['register', '注册账号'],
-                ['email', '邮箱验证码'],
-              ] as const
-            ).map(([k, label]) => (
-              <TouchableOpacity
-                key={k}
-                style={[s.modalTab, mode === k && s.modalTabOn]}
-                onPress={() => {
-                  setMode(k);
-                  setErr('');
-                  setNotice('');
-                }}
-              >
-                <Text style={[s.modalTabText, mode === k && s.modalTabTextOn]}>{label}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+          {mode === 'reset' ? (
+            <TouchableOpacity
+              style={s.loginBackBtn}
+              onPress={() => {
+                setMode('password');
+                setErr('');
+                setNotice('');
+                setCode('');
+                setCooldown(0);
+              }}
+            >
+              <Text style={s.loginBackText}>← 返回密码登录</Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={s.modalTabs}>
+              {(
+                [
+                  ['password', '密码登录'],
+                  ['register', '注册账号'],
+                ] as const
+              ).map(([k, label]) => (
+                <TouchableOpacity
+                  key={k}
+                  style={[s.modalTab, mode === k && s.modalTabOn]}
+                  onPress={() => {
+                    setMode(k);
+                    setErr('');
+                    setNotice('');
+                  }}
+                >
+                  <Text style={[s.modalTabText, mode === k && s.modalTabTextOn]}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
 
           <TextInput
             style={s.modalInput}
-            placeholder={mode === 'email' ? '邮箱地址' : '邮箱或手机号'}
+            placeholder={
+              mode === 'reset' || mode === 'register'
+                ? '邮箱地址'
+                : '邮箱、手机号或用户名'
+            }
             placeholderTextColor={T.ink3}
             autoCapitalize="none"
             autoCorrect={false}
-            keyboardType={mode === 'email' ? 'email-address' : 'default'}
+            keyboardType={mode === 'reset' || mode === 'register' ? 'email-address' : 'default'}
             value={target}
             onChangeText={setTarget}
             editable={!busy}
           />
 
-          {mode === 'email' ? (
+          {mode === 'reset' ? (
             <>
               <View style={s.modalRow}>
                 <TextInput
@@ -830,11 +874,50 @@ function LoginScreen({
                 </TouchableOpacity>
               </View>
               {emailDisabled ? (
-                <Text style={s.hint}>当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册。</Text>
+                <Text style={s.hint}>
+                  当前服务器尚未配置邮件发送（SMTP），暂无法通过邮箱找回密码，请联系管理员配置。
+                </Text>
               ) : null}
+              <TextInput
+                style={s.modalInput}
+                placeholder="新密码（至少 6 位）"
+                placeholderTextColor={T.ink3}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={password}
+                onChangeText={setPassword}
+                editable={!busy}
+              />
+              <TextInput
+                style={s.modalInput}
+                placeholder="再次输入新密码"
+                placeholderTextColor={T.ink3}
+                secureTextEntry
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={regConfirm}
+                onChangeText={setRegConfirm}
+                editable={!busy}
+              />
             </>
           ) : (
             <>
+              {mode === 'password' ? (
+                <TouchableOpacity
+                  style={s.loginForgotBtn}
+                  onPress={() => {
+                    setMode('reset');
+                    setPassword('');
+                    setRegConfirm('');
+                    setCode('');
+                    setErr('');
+                    setNotice('');
+                  }}
+                >
+                  <Text style={s.loginForgotText}>忘记密码？</Text>
+                </TouchableOpacity>
+              ) : null}
               <TextInput
                 style={s.modalInput}
                 placeholder={mode === 'register' ? '设置密码（至少 6 位）' : '输入密码'}
@@ -859,6 +942,9 @@ function LoginScreen({
                   editable={!busy}
                 />
               ) : null}
+              {mode === 'register' ? (
+                <Text style={s.hint}>仅限管理员已在服务端加入白名单的邮箱账号注册。</Text>
+              ) : null}
             </>
           )}
 
@@ -874,10 +960,14 @@ function LoginScreen({
               {busy
                 ? mode === 'register'
                   ? '注册中…'
-                  : '请稍候…'
+                  : mode === 'reset'
+                    ? '重置中…'
+                    : '请稍候…'
                 : mode === 'register'
                   ? '注册并进入'
-                  : '登录'}
+                  : mode === 'reset'
+                    ? '重置密码'
+                    : '登录'}
             </Text>
           </TouchableOpacity>
 
@@ -1005,7 +1095,7 @@ function LoginModal({
   const submit = async () => {
     if (busy) return;
     if (!target.trim()) {
-      setErr('请输入邮箱或手机号');
+      setErr(mode === 'register' ? '请输入邮箱地址' : '请输入邮箱、手机号或用户名');
       return;
     }
     setBusy(true);
@@ -1158,7 +1248,7 @@ function LoginModal({
                 </View>
                 <TextInput
                   style={s.modalInput}
-                  placeholder="邮箱或手机号"
+                  placeholder={mode === 'register' ? 'you@example.com' : '邮箱 / 手机号 / 用户名'}
                   placeholderTextColor={T.ink3}
                   autoCapitalize="none"
                   autoCorrect={false}
@@ -1526,6 +1616,10 @@ const s = StyleSheet.create({
   loginCardTitle: { fontSize: 16, fontWeight: '700', color: T.ink },
   loginFoot: { fontSize: 11, lineHeight: 17, color: T.ink3, marginTop: 2 },
   loginSkipBtn: { alignItems: 'center', paddingVertical: 4 },
+  loginBackBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
+  loginBackText: { fontSize: 12, color: T.ink2 },
+  loginForgotBtn: { alignSelf: 'flex-end', paddingVertical: 2 },
+  loginForgotText: { fontSize: 12, color: T.pine },
   loginSkipText: { fontSize: 12, color: T.ink2, textDecorationLine: 'underline' },
 
   hintOk: { fontSize: 11.5, color: T.pine },

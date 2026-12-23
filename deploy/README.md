@@ -29,13 +29,21 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml log
 
 看到 `拾穗服务端已启动` 且 `对象存储:已连接` 即可。若 MinIO 还未就绪，可重启一次 `server`。
 
-4. 注册第一个账号：在桌面端登录弹窗点「服务器 → 修改」，填 `https://你的域名`，保存并测试后选择「注册账号」。
+4. 默认账号：首次启动会自动创建 `grainever` / `granever2026`，并绑定邮箱 `tankingsleiy8@gmail.com`（可通过 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD` / `DEFAULT_ACCOUNT_EMAIL` 配置）。
+   在桌面端登录弹窗点「服务器 → 修改」，填 `https://你的域名`，保存并测试后用默认账号登录，并尽快修改密码。
 
 5. AI 模型配置：每个用户登录后，在桌面端「设置 → AI 模型」填写自己的服务商 Base / Key / 模型并保存。
    配置按账号保存在服务端，同一账号在其他设备登录后自动共享；不同用户之间彼此独立，公网模式下不使用环境变量共享 Key。
 
-6. 邮箱验证码（可选）：在 `deploy/.env.prod` 填入 `SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM` 并重启 `server`。
-   不配置 SMTP 时邮箱验证码不可用，用户仍可使用密码注册/登录。以 QQ 邮箱为例：`smtp.qq.com`、端口 `465`、密码填邮箱 SMTP 授权码。
+   注册白名单：默认关闭公开注册，新用户需先在服务器加入白名单后再在登录页「注册账号」注册：
+
+```bash
+USE_PROD=1 ./scripts/whitelist.sh add friend@example.com "好友"
+USE_PROD=1 ./scripts/whitelist.sh list
+```
+
+6. 找回密码邮箱验证码（可选）：在 `deploy/.env.prod` 填入 `SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM` 并重启 `server`。
+   不配置 SMTP 时「忘记密码」不可用，用户仍可使用密码登录。以 QQ 邮箱为例：`smtp.qq.com`、端口 `465`、密码填邮箱 SMTP 授权码。
 
 7. 微信消息源：在微信公众平台填写回调 URL：
 
@@ -62,6 +70,10 @@ gunzip -c backups/postgres-YYYYMMDD-HHMMSS.sql.gz | \
   docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml exec -T db \
   psql -U grainever -d grainever
 
+# 恢复环境变量/密钥（如换服务器或重建目录）
+cp backups/env-YYYYMMDD-HHMMSS.backup deploy/.env.prod
+chmod 600 deploy/.env.prod
+
 # MinIO（会覆盖当前对象，先停 server）
 docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml stop server
 docker run --rm -v grainever_prod_miniodata:/data \
@@ -73,6 +85,9 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml sta
 ## 说明
 
 - 客户端附件通过文件接口带登录态（`?token=`）加载，服务端会校验文件归属当前用户。
+- 私密碎片的正文、摘要、元数据在数据库中使用 AES-256-GCM 字段加密存储；加密密钥来自 `DATA_ENCRYPTION_KEY`（未配置时由 `JWT_SECRET` 派生）。附件原文件仍保存在对象存储中并通过鉴权访问。
+- **密钥固定与备份**：`DATA_ENCRYPTION_KEY` / `JWT_SECRET` 配置后不要修改，否则已有私密数据将无法解密；`scripts/backup-prod.sh` 会同时备份 `deploy/.env.prod` 为 `backups/env-*.backup`（权限 600），请与数据库备份一起妥善保管。
+- 验证码最多尝试 10 次即作废；同一账号密码登录连续失败 10 次会临时锁定 15 分钟。
 - `AUTH_REQUIRED=true` 时未登录请求返回 401，桌面端会自动弹出登录并提示重新登录。
 - AI 模型配置按用户保存在 `user_settings`（`ai.*` 前缀）；同一账号跨端共享，不同用户互相隔离。
 - 本地单用户模式（`AUTH_REQUIRED=false`）下仍可使用环境变量 `AI_*` 作为默认配置。

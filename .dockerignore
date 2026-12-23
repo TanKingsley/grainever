@@ -1,0 +1,18 @@
+# 构建服务端镜像时排除无关与大体积目录，缩短构建上下文
+.git/
+.gitignore
+target/
+node_modules/
+logs/
+backups/
+.env
+.env.*
+!.env.example
+deploy/.env.prod
+apps/desktop/dist/
+apps/desktop/node_modules/
+apps/desktop/src-tauri/target/
+apps/mobile/node_modules/
+apps/mobile/.expo/
+docs/
+gobkit-*-pack/

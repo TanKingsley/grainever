@@ -120,6 +120,7 @@ type PushForm = {
   push_daily_time: string;
   push_weekly_time: string;
   review_time: string;
+  briefing_time: string;
   feishu_enabled: boolean;
   dingtalk_enabled: boolean;
   wecom_enabled: boolean;
@@ -144,6 +145,7 @@ const emptyPushForm: PushForm = {
   push_daily_time: '08:30',
   push_weekly_time: '17:30',
   review_time: '06:00',
+  briefing_time: '07:00',
   feishu_enabled: true,
   dingtalk_enabled: true,
   wecom_enabled: true,
@@ -345,6 +347,7 @@ export default function SettingsView({
       push_daily_time: p.push_daily_time || '08:30',
       push_weekly_time: p.push_weekly_time || '17:30',
       review_time: p.review_time || '06:00',
+      briefing_time: p.briefing_time || '07:00',
       feishu_enabled: p.feishu.enabled !== false,
       dingtalk_enabled: p.dingtalk.enabled !== false,
       wecom_enabled: p.wecom.enabled !== false,
@@ -446,31 +449,33 @@ export default function SettingsView({
     setPushForm((f) => ({ ...f, [k]: v }));
   };
 
+  const pushSourcesPayload = () => ({
+    feishu: {
+      webhook: pushForm.feishu_webhook,
+      secret: pushForm.feishu_secret.trim() || undefined,
+    },
+    dingtalk: {
+      webhook: pushForm.dingtalk_webhook,
+      secret: pushForm.dingtalk_secret.trim() || undefined,
+    },
+    wecom: { webhook: pushForm.wecom_webhook },
+    email: {
+      host: pushForm.email_host,
+      port: pushForm.email_port,
+      user: pushForm.email_user,
+      pass: pushForm.email_pass.trim() || undefined,
+      from: pushForm.email_from,
+      to: pushForm.email_to,
+    },
+  });
+
   const savePushSources = async () => {
     if (pushSaving) return;
     setPushSaving(true);
     setPushErr('');
     setPushMsg('');
     try {
-      const res = await api.savePushSettings({
-        feishu: {
-          webhook: pushForm.feishu_webhook,
-          secret: pushForm.feishu_secret.trim() || undefined,
-        },
-        dingtalk: {
-          webhook: pushForm.dingtalk_webhook,
-          secret: pushForm.dingtalk_secret.trim() || undefined,
-        },
-        wecom: { webhook: pushForm.wecom_webhook },
-        email: {
-          host: pushForm.email_host,
-          port: pushForm.email_port,
-          user: pushForm.email_user,
-          pass: pushForm.email_pass.trim() || undefined,
-          from: pushForm.email_from,
-          to: pushForm.email_to,
-        },
-      });
+      const res = await api.savePushSettings(pushSourcesPayload());
       applyPush(res);
       setPushMsg('推送源已保存');
     } catch (e) {
@@ -494,6 +499,7 @@ export default function SettingsView({
         push_daily_time: pushForm.push_daily_time || '08:30',
         push_weekly_time: pushForm.push_weekly_time || '17:30',
         review_time: pushForm.review_time || '06:00',
+        briefing_time: pushForm.briefing_time || '07:00',
         feishu: { enabled: pushForm.feishu_enabled },
         dingtalk: { enabled: pushForm.dingtalk_enabled },
         wecom: { enabled: pushForm.wecom_enabled },
@@ -515,6 +521,8 @@ export default function SettingsView({
   const testPush = async (channel: PushChannel) => {
     setPushTesting((t) => ({ ...t, [channel]: { testing: true } }));
     try {
+      // 测试接口读取服务端已保存配置，这里先用当前表单内容自动保存，避免填了没保存导致误报未配置
+      await api.savePushSettings(pushSourcesPayload());
       const res = await api.testPush(channel);
       setPushTesting((t) => ({ ...t, [channel]: { testing: false, result: res } }));
     } catch (e) {
@@ -1161,6 +1169,23 @@ export default function SettingsView({
                       </div>
                       <div className="plan-desc">
                         每天 {pushForm.review_time || '06:00'} 从昨天新增的知识/随想中精选 1–3 条「昨日重温」；周一回顾上周一至周日整周内容，由模型梳理成结构化要点与思考问题
+                      </div>
+
+                      <div className="plan-divider" />
+
+                      <div className="sm-schedule-row plan-row">
+                        <span className="lab">
+                          <Icon name="sun" size={13} sw={1.8} />
+                          今日小笺
+                        </span>
+                        <input
+                          type="time"
+                          value={pushForm.briefing_time || '07:00'}
+                          onChange={(e) => patchPush('briefing_time', e.target.value)}
+                        />
+                      </div>
+                      <div className="plan-desc">
+                        每天 {pushForm.briefing_time || '07:00'} 综合近三日时间线、日程与待办生成今日小结、知识追问和陪伴提示；当天没有日程时展示在日历右侧
                       </div>
                     </section>
 

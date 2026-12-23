@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, detectPlatform, fileUrl, getApiBase, setApiBase, setDeviceId, setToken, type MeResponse } from '../lib/api';
+import { api, detectPlatform, fileUrl, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken, type MeResponse } from '../lib/api';
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 
@@ -17,9 +17,8 @@ export default function AuthModal({
   onClose: () => void;
   onChanged: (me: MeResponse | null) => void;
 }) {
-  const [loginMode, setLoginMode] = useState<'otp' | 'password' | 'register'>('otp');
+  const [loginMode, setLoginMode] = useState<'password' | 'register'>('password');
   const [target, setTarget] = useState('');
-  const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
   const [showServer, setShowServer] = useState(false);
@@ -27,12 +26,9 @@ export default function AuthModal({
   const [serverBusy, setServerBusy] = useState(false);
   const [serverMsg, setServerMsg] = useState('');
   const [serverErr, setServerErr] = useState('');
-  const [devCode, setDevCode] = useState('');
-  const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const codeRef = useRef<HTMLInputElement>(null);
 
   // 已登录：资料 / 密码表单
   const [displayName, setDisplayName] = useState(me?.user.display_name ?? '');
@@ -47,34 +43,8 @@ export default function AuthModal({
   const avatarRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (devCode) codeRef.current?.focus();
-  }, [devCode]);
-
-  useEffect(() => {
     setDisplayName(me?.user.display_name ?? '');
   }, [me?.user.display_name]);
-
-  const sendCode = async () => {
-    const t = target.trim();
-    if (!t || sending) return;
-    setSending(true);
-    setError('');
-    setNotice('');
-    try {
-      const r = await api.requestOtp(t);
-      if (r.dev_code) {
-        setDevCode(r.dev_code);
-        setCode(r.dev_code);
-        setNotice('开发模式：验证码已自动填入');
-      } else {
-        setNotice('验证码已发送，请查收');
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '发送失败');
-    } finally {
-      setSending(false);
-    }
-  };
 
   const finishLogin = async (r: { token: string; device_id: string }) => {
     setToken(r.token);
@@ -83,27 +53,6 @@ export default function AuthModal({
     const info = await api.me().catch(() => null);
     if (info) onChanged(info);
     onClose();
-  };
-
-  const verify = async () => {
-    const t = target.trim();
-    const c = code.trim();
-    if (!t || !c || verifying) return;
-    setVerifying(true);
-    setError('');
-    try {
-      const r = await api.verifyOtp({
-        target: t,
-        code: c,
-        device_name: '拾穗桌面端',
-        platform: detectPlatform(),
-      });
-      await finishLogin(r);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '登录失败');
-    } finally {
-      setVerifying(false);
-    }
   };
 
   const loginWithPassword = async () => {
@@ -117,6 +66,7 @@ export default function AuthModal({
         password,
         device_name: '拾穗桌面端',
         platform: detectPlatform(),
+        device_id: getDeviceId() ?? undefined,
       });
       await finishLogin(r);
     } catch (e) {
@@ -145,6 +95,7 @@ export default function AuthModal({
         password,
         device_name: '拾穗桌面端',
         platform: detectPlatform(),
+        device_id: getDeviceId() ?? undefined,
       });
       await finishLogin(r);
     } catch (e) {
@@ -340,7 +291,8 @@ export default function AuthModal({
   };
 
   const avatar = me?.user.avatar_url ?? '';
-  const accountLabel = me?.user.email || me?.user.phone || me?.user.display_name || me?.user.id || '';
+  const accountLabel =
+    me?.user.username || me?.user.email || me?.user.phone || me?.user.display_name || me?.user.id || '';
   const initial = (me?.user.display_name || accountLabel || '拾').slice(0, 1).toUpperCase();
 
   return (
@@ -504,16 +456,6 @@ export default function AuthModal({
           <div className="auth-body">
             <div className="auth-tabs">
               <span
-                className={loginMode === 'otp' ? 'on' : ''}
-                onClick={() => {
-                  setLoginMode('otp');
-                  setError('');
-                  setNotice('');
-                }}
-              >
-                验证码登录
-              </span>
-              <span
                 className={loginMode === 'password' ? 'on' : ''}
                 onClick={() => {
                   setLoginMode('password');
@@ -535,53 +477,26 @@ export default function AuthModal({
               </span>
             </div>
 
-            <label className="auth-label">邮箱或手机号</label>
+            <label className="auth-label">
+              {loginMode === 'register' ? '邮箱地址' : '邮箱、手机号或用户名'}
+            </label>
             <div className="auth-field">
               <input
                 autoFocus
-                placeholder="you@example.com 或 手机号"
+                placeholder={loginMode === 'register' ? 'you@example.com' : '邮箱 / 手机号 / 用户名'}
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
-                    if (loginMode === 'otp') void sendCode();
-                    else if (loginMode === 'password') void loginWithPassword();
+                    if (loginMode === 'password') void loginWithPassword();
                     else void registerWithPassword();
                   }
                   if (e.key === 'Escape') onClose();
                 }}
               />
-              {loginMode === 'otp' ? (
-                <button className="dk-btn" disabled={!target.trim() || sending} onClick={() => void sendCode()}>
-                  {sending ? '发送中…' : '获取验证码'}
-                </button>
-              ) : null}
             </div>
 
-            {loginMode === 'otp' ? (
-              <>
-                <label className="auth-label">验证码</label>
-                <div className="auth-field">
-                  <input
-                    ref={codeRef}
-                    placeholder="6 位验证码"
-                    value={code}
-                    onChange={(e) => setCode(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void verify();
-                      if (e.key === 'Escape') onClose();
-                    }}
-                  />
-                  <button
-                    className="dk-btn"
-                    disabled={!target.trim() || !code.trim() || verifying}
-                    onClick={() => void verify()}
-                  >
-                    {verifying ? '登录中…' : '登录'}
-                  </button>
-                </div>
-              </>
-            ) : loginMode === 'password' ? (
+            {loginMode === 'password' ? (
               <>
                 <label className="auth-label">密码</label>
                 <div className="auth-field">
@@ -642,6 +557,7 @@ export default function AuthModal({
                     {verifying ? '注册中…' : '注册并登录'}
                   </button>
                 </div>
+                <div className="auth-inline-hint">仅限管理员已在服务端加入白名单的账号注册，未在白名单中会注册失败。</div>
               </>
             )}
 
@@ -649,7 +565,7 @@ export default function AuthModal({
             {error && <div className="auth-note err">{error}</div>}
             {serverSection}
             <div className="auth-note">
-              登录后所有碎片、主题、报告、记忆与账户资料都按账号隔离；首次使用可直接注册账号，也可以先连接自己的服务器地址。
+              登录后所有碎片、主题、报告、记忆与账户资料都按账号隔离；忘记密码请在登录页使用邮箱验证码重置。
             </div>
           </div>
         )}

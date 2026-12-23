@@ -14,6 +14,7 @@
     "deploy:local": "./scripts/local.sh up",
     "local:down": "./scripts/local.sh down",
     "local:status": "./scripts/local.sh status",
-    "local:logs": "./scripts/local.sh logs"
+    "local:logs": "./scripts/local.sh logs",
+    "build:desktop:dmg": "./scripts/build-desktop-dmg.sh"
   }
 }

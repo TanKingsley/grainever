@@ -6,6 +6,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::auth::CurrentUser;
+use crate::crypto::{decrypt_fragment, encrypt_json, encrypt_text};
 use crate::error::{AppError, AppResult};
 use crate::models::{CreateFragment, Fragment, UpdateFragment};
 use crate::state::{AppState, SyncEvent};
@@ -42,7 +43,7 @@ async fn list_fragments(
     Query(params): Query<ListParams>,
 ) -> AppResult<Json<Vec<Fragment>>> {
     let limit = params.limit.unwrap_or(200).clamp(1, 1000);
-    let rows = if let Some(since) = params.since {
+    let mut rows = if let Some(since) = params.since {
         sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments
              WHERE user_id = $1 AND updated_at > $2
@@ -64,6 +65,9 @@ async fn list_fragments(
         .fetch_all(&state.pool)
         .await?
     };
+    for f in &mut rows {
+        decrypt_fragment(&state.cipher, f);
+    }
     Ok(Json(rows))
 }
 
@@ -99,7 +103,7 @@ async fn create_fragment(
     let mut effective_client_id = body.client_id.clone();
     let mut meta = body.meta.clone();
     if let Some(client_id) = &body.client_id {
-        if let Some(existing) = sqlx::query_as::<_, Fragment>(
+        if let Some(mut existing) = sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments WHERE user_id = $1 AND client_id = $2",
         )
         .bind(user_id)
@@ -107,6 +111,7 @@ async fn create_fragment(
         .fetch_optional(&state.pool)
         .await?
         {
+            decrypt_fragment(&state.cipher, &mut existing);
             if existing.content == body.content && existing.kind == body.kind && existing.deleted_at.is_none() {
                 return Ok(Json(existing));
             }
@@ -138,23 +143,59 @@ async fn create_fragment(
         tracing::info!("[隐私] 命中敏感词规则，自动设为私密 user={} keyword={}", user_id, kw);
     }
 
+    // 私密内容在入库前对敏感字段做字段级加密；返回给客户端前解密
+    let stored_raw = if is_private { encrypt_text(&state.cipher, &raw_text) } else { raw_text.clone() };
+    let stored_content = if is_private {
+        encrypt_text(&state.cipher, &body.content)
+    } else {
+        body.content.clone()
+    };
+    let stored_meta = if is_private {
+        encrypt_json(&state.cipher, &meta)
+    } else {
+        meta.clone()
+    };
+
+    // 用户通过 meta.override 显式指定的归属/主题，在落库时就先写入，避免异步加工完成前被当作未分类
+    let override_cat = meta
+        .get("override")
+        .and_then(|o| o.get("cat"))
+        .and_then(|v| v.as_str())
+        .and_then(|s| match s {
+            "proj" => Some(crate::models::Category::Proj),
+            "think" => Some(crate::models::Category::Think),
+            "know" => Some(crate::models::Category::Know),
+            "todo" => Some(crate::models::Category::Todo),
+            _ => None,
+        });
+    let override_topic = meta
+        .get("override")
+        .and_then(|o| o.get("topic"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     // 先瞬时落库（status=processing），AI 理解放到后台异步执行，不阻塞用户
-    let fragment = sqlx::query_as::<_, Fragment>(
+    let mut fragment = sqlx::query_as::<_, Fragment>(
         "INSERT INTO fragments
-            (user_id, kind, status, raw_text, content, source, meta, is_private, client_id)
-         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7, $8)
+            (user_id, kind, status, raw_text, content, source, meta, is_private, client_id, due_at, cat, topic)
+         VALUES ($1, $2, 'processing', $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *",
     )
     .bind(user_id)
     .bind(&body.kind)
-    .bind(&raw_text)
-    .bind(&body.content)
+    .bind(&stored_raw)
+    .bind(&stored_content)
     .bind(&body.source)
-    .bind(&meta)
+    .bind(&stored_meta)
     .bind(is_private)
     .bind(&effective_client_id)
+    .bind(body.due_at)
+    .bind(override_cat)
+    .bind(&override_topic)
     .fetch_one(&state.pool)
     .await?;
+    decrypt_fragment(&state.cipher, &mut fragment);
 
     tracing::info!(
         "[碎片] 已保存(待加工) user={} kind={} source={} id={}",
@@ -181,48 +222,128 @@ async fn update_fragment(
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFragment>,
 ) -> AppResult<Json<Fragment>> {
-    // 乐观锁冲突检测：服务端版本比客户端基于的版本新 → 409 并带回最新记录
-    if let Some(base) = body.base_updated_at {
-        if let Some(cur) = sqlx::query_as::<_, Fragment>(
-            "SELECT * FROM fragments WHERE id = $1 AND user_id = $2",
-        )
-        .bind(id)
-        .bind(user_id)
-        .fetch_optional(&state.pool)
-        .await?
-        {
-            if cur.deleted_at.is_some() {
-                return Err(AppError::NotFound);
-            }
-            if cur.updated_at > base {
-                return Err(AppError::Conflict(
-                    serde_json::to_value(&cur).unwrap_or(serde_json::Value::Null),
-                ));
-            }
-        }
-    }
-    let updated = sqlx::query_as::<_, Fragment>(
-        "UPDATE fragments SET
-            cat       = COALESCE($1, cat),
-            topic     = COALESCE($2, topic),
-            tags      = COALESCE($3, tags),
-            done      = COALESCE($4, done),
-            due_label = COALESCE($5, due_label),
-            is_private = COALESCE($6, is_private)
-         WHERE id = $7 AND user_id = $8 AND deleted_at IS NULL
-         RETURNING *",
+    let mut cur = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments WHERE id = $1 AND user_id = $2",
     )
-    .bind(body.cat)
-    .bind(body.topic)
-    .bind(body.tags)
-    .bind(body.done)
-    .bind(body.due_label)
-    .bind(body.is_private)
     .bind(id)
     .bind(user_id)
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
+    if cur.deleted_at.is_some() {
+        return Err(AppError::NotFound);
+    }
+    decrypt_fragment(&state.cipher, &mut cur);
+
+    // 乐观锁冲突检测：服务端版本比客户端基于的版本新 → 409 并带回最新记录
+    if let Some(base) = body.base_updated_at {
+        if cur.updated_at > base {
+            return Err(AppError::Conflict(
+                serde_json::to_value(&cur).unwrap_or(serde_json::Value::Null),
+            ));
+        }
+    }
+
+    let new_is_private = body.is_private.unwrap_or(cur.is_private);
+    let cat = body.cat.or(cur.cat);
+    let topic = body.topic.clone().or_else(|| cur.topic.clone());
+    let tags = body.tags.clone().unwrap_or_else(|| cur.tags.clone());
+    let done = body.done.unwrap_or(cur.done);
+    let due_label = body.due_label.clone().or_else(|| cur.due_label.clone());
+    let due_at = match body.due_at {
+        Some(v) => v,
+        None => cur.due_at,
+    };
+
+    // 正文编辑：content / raw_text 更新后清空旧摘要，后台重新生成摘要与标签
+    let mut new_content = cur.content.clone();
+    let mut new_raw = cur.raw_text.clone();
+    let editing_text = body.content.is_some() || body.raw_text.is_some();
+    if editing_text {
+        if let Some(c) = body.content.as_ref() {
+            let t = c.trim();
+            if t.is_empty() {
+                return Err(AppError::BadRequest("内容不能为空".into()));
+            }
+            new_content = t.to_string();
+            if body.raw_text.is_none() {
+                new_raw = new_content.clone();
+            }
+        }
+        if let Some(r) = body.raw_text.as_ref() {
+            let t = r.trim();
+            if t.is_empty() {
+                if body.content.is_none() {
+                    return Err(AppError::BadRequest("内容不能为空".into()));
+                }
+            } else {
+                new_raw = t.to_string();
+                if body.content.is_none() {
+                    new_content = new_raw.clone();
+                }
+            }
+        }
+    }
+    let text_changed = new_content != cur.content || new_raw != cur.raw_text;
+    let new_summary = if text_changed {
+        None
+    } else {
+        cur.summary.clone()
+    };
+
+    // 入库形态：私密切换为密文，取消私密切回明文
+    let (stored_content, stored_raw, stored_summary, stored_meta) = if new_is_private {
+        (
+            encrypt_text(&state.cipher, &new_content),
+            encrypt_text(&state.cipher, &new_raw),
+            new_summary
+                .as_ref()
+                .map(|s| encrypt_text(&state.cipher, s)),
+            encrypt_json(&state.cipher, &cur.meta),
+        )
+    } else {
+        (
+            new_content.clone(),
+            new_raw.clone(),
+            new_summary.clone(),
+            cur.meta.clone(),
+        )
+    };
+
+    let mut updated = sqlx::query_as::<_, Fragment>(
+        "UPDATE fragments SET
+            cat       = $1,
+            topic     = $2,
+            tags      = $3,
+            done      = $4,
+            due_label = $5,
+            due_at    = $6,
+            is_private = $7,
+            content   = $8,
+            raw_text  = $9,
+            summary   = $10,
+            meta      = $11,
+            updated_at = now()
+         WHERE id = $12 AND user_id = $13 AND deleted_at IS NULL
+         RETURNING *",
+    )
+    .bind(cat)
+    .bind(topic)
+    .bind(tags)
+    .bind(done)
+    .bind(due_label)
+    .bind(due_at)
+    .bind(new_is_private)
+    .bind(stored_content)
+    .bind(stored_raw)
+    .bind(stored_summary)
+    .bind(stored_meta)
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    decrypt_fragment(&state.cipher, &mut updated);
 
     // 事后开启私密：清理可能已经外泄到派生索引/缓存里的痕迹
     if body.is_private == Some(true) {
@@ -256,6 +377,12 @@ async fn update_fragment(
     }
 
     broadcast_fragment(&state, user_id, "upsert", &updated);
+    if text_changed {
+        let st = state.clone();
+        tokio::spawn(async move {
+            crate::processor::refresh_after_edit(st, id, user_id).await;
+        });
+    }
     Ok(Json(updated))
 }
 
@@ -264,7 +391,7 @@ async fn delete_fragment(
     CurrentUser(user_id): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Fragment>> {
-    let deleted = sqlx::query_as::<_, Fragment>(
+    let mut deleted = sqlx::query_as::<_, Fragment>(
         "UPDATE fragments SET deleted_at = now()
          WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL
          RETURNING *",
@@ -274,6 +401,7 @@ async fn delete_fragment(
     .fetch_optional(&state.pool)
     .await?
     .ok_or(AppError::NotFound)?;
+    decrypt_fragment(&state.cipher, &mut deleted);
 
     tracing::info!("[碎片] 删除 id={} user={}", id, user_id);
     broadcast_fragment(&state, user_id, "delete", &deleted);

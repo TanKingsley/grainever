@@ -293,3 +293,42 @@ option {
   color: var(--ink-primary);
   border-color: var(--hairline-strong);
 }
+
+/* 详情抽屉底部删除按钮：避免通用 .drawer-btn 主题覆盖 danger / confirm 状态 */
+.drawer-btn.danger {
+  background-color: var(--bg-surface-solid) !important;
+  border-color: color-mix(in srgb, var(--cat-todo) 35%, var(--hairline)) !important;
+  color: var(--cat-todo) !important;
+}
+.drawer-btn.danger:hover {
+  background-color: var(--cat-todo-soft) !important;
+  border-color: var(--cat-todo) !important;
+  color: var(--cat-todo) !important;
+}
+.drawer-btn.danger.confirm,
+.drawer-btn.danger.confirm:hover {
+  background-color: var(--cat-todo) !important;
+  border-color: var(--cat-todo) !important;
+  color: var(--on-accent, #fff) !important;
+  font-weight: 700;
+}
+.drawer-btn.danger.confirm:hover {
+  background-color: color-mix(in srgb, var(--cat-todo) 86%, var(--ink-primary)) !important;
+  border-color: color-mix(in srgb, var(--cat-todo) 86%, var(--ink-primary)) !important;
+}
+
+.drawer-btn.primary {
+  background-color: var(--pine) !important;
+  border-color: var(--pine) !important;
+  color: var(--on-accent, #fff) !important;
+  font-weight: 600;
+}
+.drawer-btn.primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--pine) 88%, var(--ink-primary)) !important;
+  border-color: color-mix(in srgb, var(--pine) 88%, var(--ink-primary)) !important;
+  color: var(--on-accent, #fff) !important;
+}
+.drawer-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

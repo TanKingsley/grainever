@@ -160,7 +160,20 @@ async fn send_email(map: &HashMap<String, String>, p: &ReportPush) -> Result<Str
     };
     let to_raw = g("push.email_to");
     if host.is_empty() || from.is_empty() || to_raw.is_empty() {
-        return Err("未配置完整的邮件推送（SMTP 主机 / 发件人 / 收件人）".into());
+        let mut missing = Vec::new();
+        if host.is_empty() {
+            missing.push("SMTP 主机");
+        }
+        if from.is_empty() {
+            missing.push("发件人（或账号）");
+        }
+        if to_raw.is_empty() {
+            missing.push("收件人");
+        }
+        return Err(format!(
+            "未配置完整的邮件推送，缺少：{}。请在「设置 → 推送源 → 邮箱」填写并保存（收件人不能为空）",
+            missing.join("、")
+        ));
     }
     let mut builder = Message::builder().from(from.parse().map_err(|e| format!("发件人地址无效: {e}"))?)
         .subject(p.title.clone());
@@ -190,7 +203,17 @@ async fn send_email(map: &HashMap<String, String>, p: &ReportPush) -> Result<Str
     }
     let mailer = transport.build();
     mailer.send(email).await.map_err(|e| format!("发送邮件失败: {e}"))?;
-    Ok("邮件已发送".into())
+    tracing::info!(
+        "[推送] 邮件已提交 SMTP host={} port={} from={} to={}",
+        host,
+        port,
+        from,
+        to_raw
+    );
+    Ok(format!(
+        "邮件已提交 SMTP 服务器（收件人：{}）；如未收到请检查垃圾邮件、全部邮件或发件箱退信",
+        to_raw
+    ))
 }
 
 pub async fn send_push(

@@ -1,5 +1,7 @@
 pub mod ask;
 pub mod auth_routes;
+pub mod briefing;
+pub mod calendar;
 pub mod capture;
 pub mod fragments;
 pub mod memory;
@@ -52,6 +54,8 @@ pub fn app(state: AppState) -> Router {
         .merge(auth_routes::me_router())
         .merge(review::router())
         .merge(wechat_mp::router())
+        .merge(calendar::router())
+        .merge(briefing::router())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             crate::auth::auth_middleware,

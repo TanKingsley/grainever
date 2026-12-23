@@ -1,9 +1,20 @@
-# syntax=docker/dockerfile:1
 FROM rust:1-bookworm AS builder
+ARG APT_MIRROR=mirrors.tencent.com
+ARG CARGO_MIRROR=sparse+https://rsproxy.cn/index/
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
 WORKDIR /app
-RUN apt-get update \
+
+# 国内网络下替换 Debian apt 源并配置 Cargo crates 镜像（可通过 --build-arg 覆盖）
+RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        if [ -f "$f" ]; then sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" "$f"; fi; \
+    done \
+    && apt-get update \
     && apt-get install -y --no-install-recommends pkg-config libssl-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /usr/local/cargo \
+    && printf '[source.crates-io]\nreplace-with = "mirror"\n[source.mirror]\nregistry = "%s"\n' "$CARGO_MIRROR" > /usr/local/cargo/config.toml
+
 COPY Cargo.toml Cargo.lock ./
 COPY apps/server ./apps/server
 # workspace 声明了桌面壳成员，构建服务端时也需要其 manifest 存在
@@ -15,9 +26,8 @@ RUN mkdir -p apps/desktop/src-tauri/src \
 RUN cargo build --release -p grainever-server
 
 FROM debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+# 直接复用构建阶段的根证书，运行镜像无需再 apt-get（避免基础镜像没有 CA 证书导致 apt 校验失败）
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /app/target/release/grainever-server /usr/local/bin/grainever-server
 ENV BIND_ADDR=0.0.0.0:8080
 EXPOSE 8080

@@ -277,6 +277,36 @@ fn place_pet_on_cursor_monitor(app: &AppHandle, pet: &tauri::WebviewWindow) -> b
     false
 }
 
+/// 显示宠物窗口（用于待办到点主动提醒）
+#[tauri::command]
+fn show_pet(app: AppHandle) {
+    let Some(pet) = app.get_webview_window("pet") else {
+        return;
+    };
+    place_pet_on_cursor_monitor(&app, &pet);
+    let _ = pet.set_visible_on_all_workspaces(true);
+    let _ = pet.set_ignore_cursor_events(false);
+    let _ = pet.show();
+    let _ = app.emit("pet-visibility", true);
+    #[cfg(target_os = "macos")]
+    configure_pet_floating(&pet, true);
+}
+
+/// 隐藏宠物窗口
+#[tauri::command]
+fn hide_pet(app: AppHandle) {
+    if let Some(pet) = app.get_webview_window("pet") {
+        let _ = pet.hide();
+        let _ = app.emit("pet-visibility", false);
+    }
+}
+
+/// 显示并聚焦主窗口（宠物提醒点击等场景）
+#[tauri::command]
+fn show_main_window(app: AppHandle) {
+    show_main(&app);
+}
+
 /// 切换桌面宠物窗口的显隐
 #[tauri::command]
 fn toggle_pet(app: AppHandle) {
@@ -335,6 +365,7 @@ fn set_pet_editing(app: AppHandle, editing: bool) {
             return;
         }
         let addr = ptr as usize;
+        let visible = pet.is_visible().unwrap_or(false);
         let _ = app.run_on_main_thread(move || unsafe {
             use objc2::runtime::AnyObject;
             let ns_win = addr as *mut AnyObject;
@@ -345,8 +376,11 @@ fn set_pet_editing(app: AppHandle, editing: bool) {
             let _: () = objc2::msg_send![ns_win, setLevel: level];
             let behavior: usize = 1 | 16 | 256;
             let _: () = objc2::msg_send![ns_win, setCollectionBehavior: behavior];
-            let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
-            eprintln!("[grainever] pet level={level} editing={editing}");
+            // 只有宠物当前可见时才置前；否则会把启动时默认隐藏的宠物窗口强行显示出来
+            if visible {
+                let _: () = objc2::msg_send![ns_win, orderFrontRegardless];
+            }
+            eprintln!("[grainever] pet level={level} editing={editing} visible={visible}");
         });
     }
     #[cfg(not(target_os = "macos"))]
@@ -614,7 +648,7 @@ fn export_report_pdf(path: String, html: String) -> Result<String, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // 单实例：只允许一个拾穗进程（避免出现两只宠物、快捷键被旧实例占用）
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main(app);
@@ -643,6 +677,9 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             toggle_pet,
+            show_pet,
+            hide_pet,
+            show_main_window,
             set_pet_click_through,
             write_note_markdown,
             default_storage_dir,
@@ -687,10 +724,16 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let Some(pet) = app.get_webview_window("pet") {
                 init_pet_panel(&pet);
+                // NSPanel 初始化后显式隐藏一次，避免首次启动宠物窗口自动显示
+                let _ = pet.hide();
+                eprintln!(
+                    "[grainever] pet initial visible={:?}",
+                    pet.is_visible().unwrap_or(false)
+                );
             }
-            // 调试：启动即显示宠物并置顶
             if let Some(pet) = app.get_webview_window("pet") {
                 place_pet_on_cursor_monitor(app.handle(), &pet);
+                let _ = pet.hide();
             }
             if std::env::args().any(|a| a == "--show-pet") {
                 if let Some(pet) = app.get_webview_window("pet") {
@@ -745,6 +788,28 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .on_window_event(|window, event| {
+            // macOS 关闭主窗口时不退出进程，改为隐藏；点击 Dock / 托盘 / 再次启动可恢复窗口
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
         .expect("启动拾穗桌面端失败");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        {
+            if let tauri::RunEvent::Reopen { .. } = event {
+                show_main(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }

@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::ai::llm::LlmClient;
 use crate::config::{apply_provider_map, Config, ProviderCfg};
+use crate::crypto::FieldCipher;
 use crate::storage::Storage;
 
 /// 同步事件：推给 WebSocket 订阅者
@@ -19,6 +20,8 @@ pub struct SyncEvent {
 pub struct AppState {
     pub pool: PgPool,
     pub config: Config,
+    /// 私密碎片字段加密器
+    pub cipher: FieldCipher,
     /// 每个用户自己的 AI 客户端缓存（设置页热更新后替换对应条目）
     pub llm_cache: Arc<RwLock<HashMap<Uuid, Option<Arc<LlmClient>>>>>,
     /// MinIO / S3 兼容存储；启动时连不上则为 None

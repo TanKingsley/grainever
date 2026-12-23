@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, detectPlatform, getApiBase, setApiBase, setDeviceId, setToken } from '../lib/api';
+import { api, detectPlatform, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken } from '../lib/api';
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 import { Logo } from './ui';
@@ -8,9 +8,49 @@ export interface AuthStatus {
   auth_required: boolean;
   email_otp_enabled: boolean;
   sms_otp_enabled: boolean;
+  dev_mode?: boolean;
 }
 
-type Mode = 'password' | 'register' | 'email';
+type Mode = 'password' | 'register' | 'reset';
+
+function PasswordInput({
+  value,
+  onChange,
+  placeholder,
+  autoComplete,
+  disabled,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  autoComplete: string;
+  disabled?: boolean;
+}) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="login-password">
+      <input
+        className="login-input login-input-password"
+        type={visible ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+      />
+      <button
+        type="button"
+        className="login-eye"
+        tabIndex={-1}
+        aria-label={visible ? '隐藏密码' : '显示密码'}
+        title={visible ? '隐藏密码' : '显示密码'}
+        onClick={() => setVisible((v) => !v)}
+      >
+        <Icon name={visible ? 'eye-off' : 'eye'} size={15} sw={1.7} />
+      </button>
+    </div>
+  );
+}
 
 /**
  * 公网模式下的全屏登录 / 欢迎页：
@@ -71,18 +111,18 @@ export default function LoginPage({
   const sendCode = async () => {
     const t = target.trim();
     if (!t || sending || cooldown > 0) return;
-    if (status && !status.email_otp_enabled) {
-      setErr('当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册');
+    if (status && !status.email_otp_enabled && !status.dev_mode) {
+      setErr('当前服务器尚未配置邮件发送（SMTP），暂无法通过邮箱重置密码');
       return;
     }
     setSending(true);
     setErr('');
     setNotice('');
     try {
-      const r = await api.requestOtp(t);
+      const r = await api.requestPasswordReset(t);
       if (r.dev_code) {
         setCode(r.dev_code);
-        setNotice('开发模式：验证码已自动填入');
+        setNotice('开发模式：重置验证码已自动填入');
       } else {
         setNotice('验证码已发送至邮箱，10 分钟内有效');
       }
@@ -99,26 +139,44 @@ export default function LoginPage({
     if (busy) return;
     const t = target.trim();
     if (!t) {
-      setErr(mode === 'email' ? '请输入邮箱地址' : '请输入邮箱或手机号');
+      setErr(
+        mode === 'register' || mode === 'reset'
+          ? '请输入邮箱地址'
+          : '请输入邮箱、手机号或用户名',
+      );
       return;
     }
     setBusy(true);
     setErr('');
     setNotice('');
     try {
-      if (mode === 'email') {
+      if (mode === 'reset') {
         if (!code.trim()) {
           setErr('请输入邮箱验证码');
           setBusy(false);
           return;
         }
-        const r = await api.verifyOtp({
+        if (password.length < 6) {
+          setErr('新密码至少 6 位');
+          setBusy(false);
+          return;
+        }
+        if (password !== confirmPw) {
+          setErr('两次输入的新密码不一致');
+          setBusy(false);
+          return;
+        }
+        await api.confirmPasswordReset({
           target: t,
           code: code.trim(),
-          device_name: '拾穗桌面端',
-          platform: detectPlatform(),
+          new_password: password,
         });
-        await finishLogin(r);
+        setMode('password');
+        setPassword('');
+        setConfirmPw('');
+        setCode('');
+        setCooldown(0);
+        setNotice('密码已重置，请使用新密码登录');
       } else if (mode === 'register') {
         if (password.length < 6) {
           setErr('密码至少 6 位');
@@ -135,6 +193,7 @@ export default function LoginPage({
           password,
           device_name: '拾穗桌面端',
           platform: detectPlatform(),
+          device_id: getDeviceId() ?? undefined,
         });
         await finishLogin(r);
       } else {
@@ -148,6 +207,7 @@ export default function LoginPage({
           password,
           device_name: '拾穗桌面端',
           platform: detectPlatform(),
+          device_id: getDeviceId() ?? undefined,
         });
         await finishLogin(r);
       }
@@ -184,9 +244,9 @@ export default function LoginPage({
     }
   };
 
-  const emailDisabled = !status?.email_otp_enabled;
+  const emailDisabled = !status?.email_otp_enabled && !status?.dev_mode;
   const title =
-    mode === 'register' ? '创建你的账号' : mode === 'email' ? '用邮箱验证码登录' : '登录拾穗';
+    mode === 'register' ? '创建你的账号' : mode === 'reset' ? '找回密码' : '登录拾穗';
 
   return (
     <div className="login-page">
@@ -230,41 +290,58 @@ export default function LoginPage({
             </span>
           </div>
 
-          <div className="login-tabs" role="tablist">
-            {(
-              [
-                ['password', '密码登录'],
-                ['register', '注册账号'],
-                ['email', '邮箱验证码'],
-              ] as const
-            ).map(([k, label]) => (
-              <button
-                key={k}
-                type="button"
-                role="tab"
-                aria-selected={mode === k}
-                className={'login-tab' + (mode === k ? ' on' : '')}
-                onClick={() => {
-                  setMode(k);
-                  setErr('');
-                  setNotice('');
-                }}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {mode === 'reset' ? (
+            <button
+              type="button"
+              className="login-back"
+              onClick={() => {
+                setMode('password');
+                setErr('');
+                setNotice('');
+                setCode('');
+                setCooldown(0);
+              }}
+            >
+              ← 返回密码登录
+            </button>
+          ) : (
+            <div className="login-tabs" role="tablist">
+              {(
+                [
+                  ['password', '密码登录'],
+                  ['register', '注册账号'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === k}
+                  className={'login-tab' + (mode === k ? ' on' : '')}
+                  onClick={() => {
+                    setMode(k);
+                    setErr('');
+                    setNotice('');
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
           <form className="login-form" onSubmit={(e) => void submit(e)}>
             <label className="login-label">
-              {mode === 'email' ? '邮箱地址' : '邮箱或手机号'}
+              {mode === 'reset' || mode === 'register'
+                ? '邮箱地址'
+                : '邮箱、手机号或用户名'}
             </label>
             <input
               className="login-input"
               autoFocus
               autoCapitalize="none"
               autoCorrect="off"
-              placeholder={mode === 'email' ? 'you@example.com' : 'you@example.com 或手机号'}
+              placeholder={mode === 'reset' || mode === 'register' ? 'you@example.com' : '邮箱 / 手机号 / 用户名'}
               value={target}
               onChange={(e) => setTarget(e.target.value)}
               disabled={busy}
@@ -273,44 +350,57 @@ export default function LoginPage({
             {mode === 'password' && (
               <>
                 <label className="login-label">密码</label>
-                <input
-                  className="login-input"
-                  type="password"
+                <PasswordInput
                   autoComplete="current-password"
                   placeholder="输入密码"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={setPassword}
                   disabled={busy}
                 />
+                <div className="login-forgot-row">
+                  <button
+                    type="button"
+                    className="login-forgot"
+                    onClick={() => {
+                      setMode('reset');
+                      setPassword('');
+                      setConfirmPw('');
+                      setCode('');
+                      setErr('');
+                      setNotice('');
+                    }}
+                  >
+                    忘记密码？
+                  </button>
+                </div>
               </>
             )}
 
             {mode === 'register' && (
               <>
                 <label className="login-label">设置密码</label>
-                <input
-                  className="login-input"
-                  type="password"
+                <PasswordInput
                   autoComplete="new-password"
                   placeholder="至少 6 位"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={setPassword}
                   disabled={busy}
                 />
                 <label className="login-label">确认密码</label>
-                <input
-                  className="login-input"
-                  type="password"
+                <PasswordInput
                   autoComplete="new-password"
                   placeholder="再次输入密码"
                   value={confirmPw}
-                  onChange={(e) => setConfirmPw(e.target.value)}
+                  onChange={setConfirmPw}
                   disabled={busy}
                 />
+                <div className="login-hint">
+                  仅限管理员已在服务端加入白名单的账号注册，未在白名单中会注册失败。
+                </div>
               </>
             )}
 
-            {mode === 'email' && (
+            {mode === 'reset' && (
               <>
                 <label className="login-label">邮箱验证码</label>
                 <div className="login-code-row">
@@ -333,9 +423,25 @@ export default function LoginPage({
                 </div>
                 {emailDisabled && (
                   <div className="login-hint">
-                    当前服务器尚未配置邮件发送（SMTP），请使用密码登录或注册。
+                    当前服务器尚未配置邮件发送（SMTP），暂无法通过邮箱找回密码，请联系管理员配置。
                   </div>
                 )}
+                <label className="login-label">新密码</label>
+                <PasswordInput
+                  autoComplete="new-password"
+                  placeholder="至少 6 位"
+                  value={password}
+                  onChange={setPassword}
+                  disabled={busy}
+                />
+                <label className="login-label">确认新密码</label>
+                <PasswordInput
+                  autoComplete="new-password"
+                  placeholder="再次输入新密码"
+                  value={confirmPw}
+                  onChange={setConfirmPw}
+                  disabled={busy}
+                />
               </>
             )}
 
@@ -346,10 +452,14 @@ export default function LoginPage({
               {busy
                 ? mode === 'register'
                   ? '注册中…'
-                  : '请稍候…'
+                  : mode === 'reset'
+                    ? '重置中…'
+                    : '请稍候…'
                 : mode === 'register'
                   ? '注册并进入'
-                  : '登录'}
+                  : mode === 'reset'
+                    ? '重置密码'
+                    : '登录'}
             </button>
           </form>
 

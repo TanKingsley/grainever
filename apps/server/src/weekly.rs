@@ -608,8 +608,16 @@ pub fn spawn_scheduler(state: AppState) {
         let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             ticker.tick().await;
-            let users: Result<Vec<(Uuid,)>, _> =
-                sqlx::query_as("SELECT id FROM users").fetch_all(&state.pool).await;
+            // 只处理有非私密碎片的用户，避免给空账号/种子账号每天生成空报告和刷日志
+            let users: Result<Vec<(Uuid,)>, _> = sqlx::query_as(
+                "SELECT u.id FROM users u
+                 WHERE EXISTS (
+                     SELECT 1 FROM fragments f
+                     WHERE f.user_id = u.id AND f.deleted_at IS NULL AND f.is_private = FALSE
+                 )",
+            )
+            .fetch_all(&state.pool)
+            .await;
             let users = match users {
                 Ok(u) => u,
                 Err(e) => {
@@ -690,6 +698,26 @@ pub fn spawn_scheduler(state: AppState) {
                         .await;
                     }
                 };
+
+                // ── 今日陪伴：按用户配置时间生成当天简报（默认 07:00）──
+                let briefing_time = map
+                    .get("briefing.time")
+                    .cloned()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "07:00".into());
+                let (bth, btm) = parse_hm(&briefing_time, 7, 0);
+                if reached(bth, btm) {
+                    let marker_value = today.to_string();
+                    if map.get("briefing.last_run").map(|s| s.as_str()) != Some(marker_value.as_str()) {
+                        match crate::briefing::generate_for_day(&state, uid, today, false).await {
+                            Ok(_) => {
+                                tracing::info!("已按计划生成今日陪伴 user={uid} day={today}");
+                                write_marker("briefing.last_run", &marker_value).await;
+                            }
+                            Err(e) => tracing::warn!("自动生成今日陪伴失败 user={uid}: {e}"),
+                        }
+                    }
+                }
 
                 // ── ① 平台内报告生成（日报 / 周报独立配置）────────────────
                 let daily_time = map

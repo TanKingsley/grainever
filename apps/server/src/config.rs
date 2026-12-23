@@ -55,6 +55,12 @@ pub struct Config {
     pub smtp_user: String,
     pub smtp_pass: String,
     pub smtp_from: String,
+    /// 私密字段加密密钥材料（建议独立配置 DATA_ENCRYPTION_KEY；留空时由 JWT_SECRET 派生）
+    pub data_encryption_key: String,
+    /// 部署后默认账号（用户名 + 密码 + 邮箱）；不存在时服务端启动自动创建
+    pub default_username: String,
+    pub default_password: String,
+    pub default_email: String,
 }
 
 impl Config {
@@ -176,6 +182,17 @@ impl Config {
                     from
                 }
             },
+            data_encryption_key: env::var("DATA_ENCRYPTION_KEY").unwrap_or_default(),
+            default_username: env::var("DEFAULT_ACCOUNT_USERNAME")
+                .unwrap_or_else(|_| "grainever".into())
+                .trim()
+                .to_lowercase(),
+            default_password: env::var("DEFAULT_ACCOUNT_PASSWORD")
+                .unwrap_or_else(|_| "granever2026".into()),
+            default_email: env::var("DEFAULT_ACCOUNT_EMAIL")
+                .unwrap_or_else(|_| "tankingsleiy8@gmail.com".into())
+                .trim()
+                .to_lowercase(),
         })
     }
 }
@@ -227,5 +244,9 @@ pub(crate) fn test_config() -> Config {
         smtp_user: String::new(),
         smtp_pass: String::new(),
         smtp_from: String::new(),
+        data_encryption_key: String::new(),
+        default_username: String::new(),
+        default_password: String::new(),
+        default_email: String::new(),
     }
 }

@@ -20,6 +20,8 @@ pub fn public_router() -> Router<AppState> {
         .route("/api/v1/auth/verify", post(verify_otp))
         .route("/api/v1/auth/password", post(login_password))
         .route("/api/v1/auth/register", post(register_password))
+        .route("/api/v1/auth/password/reset/request", post(request_password_reset))
+        .route("/api/v1/auth/password/reset/confirm", post(confirm_password_reset))
         .route("/api/v1/auth/status", get(auth_status))
 }
 
@@ -117,6 +119,7 @@ async fn auth_status(State(state): State<AppState>) -> Json<serde_json::Value> {
         "auth_required": state.config.auth_required,
         "email_otp_enabled": state.config.email_otp_ready(),
         "sms_otp_enabled": false,
+        "dev_mode": state.config.auth_dev_mode,
     }))
 }
 
@@ -178,7 +181,7 @@ async fn request_otp(
         .await?;
 
     let otp_id: Uuid = sqlx::query(
-        "INSERT INTO otp_codes (target, code_hash, expires_at) VALUES ($1, $2, $3) RETURNING id",
+        "INSERT INTO otp_codes (target, code_hash, expires_at, purpose) VALUES ($1, $2, $3, 'login') RETURNING id",
     )
     .bind(&target)
     .bind(&code_hash)
@@ -196,7 +199,7 @@ async fn request_otp(
     }
 
     if looks_email {
-        if let Err(e) = crate::notify::send_otp_code(&state.config, &target, &code).await {
+        if let Err(e) = crate::notify::send_otp_code(&state.config, &target, &code, "login").await {
             let _ = sqlx::query("DELETE FROM otp_codes WHERE id = $1")
                 .bind(otp_id)
                 .execute(&state.pool)
@@ -248,8 +251,8 @@ async fn verify_otp(
     }
 
     let row = sqlx::query(
-        "SELECT id, code_hash, expires_at FROM otp_codes
-         WHERE target = $1 AND consumed_at IS NULL
+        "SELECT id, code_hash, expires_at, attempts FROM otp_codes
+         WHERE target = $1 AND purpose = 'login' AND consumed_at IS NULL
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(&target)
@@ -257,15 +260,35 @@ async fn verify_otp(
     .await?
     .ok_or_else(|| AppError::BadRequest("请先获取验证码".into()))?;
 
+    let otp_id: Uuid = row.get("id");
     let expires_at: chrono::DateTime<Utc> = row.get("expires_at");
     if expires_at < Utc::now() {
+        let _ = sqlx::query("UPDATE otp_codes SET consumed_at = now() WHERE id = $1")
+            .bind(otp_id)
+            .execute(&state.pool)
+            .await;
         return Err(AppError::BadRequest("验证码已过期，请重新获取".into()));
     }
     let stored_hash: String = row.get("code_hash");
     if stored_hash != hash_code(&target, &code) {
+        let next: i32 = row.get::<i32, _>("attempts") + 1;
+        if next >= 10 {
+            sqlx::query("UPDATE otp_codes SET attempts = $1, consumed_at = now() WHERE id = $2")
+                .bind(next)
+                .bind(otp_id)
+                .execute(&state.pool)
+                .await?;
+            return Err(AppError::BadRequest(
+                "验证码错误次数过多，请重新获取验证码".into(),
+            ));
+        }
+        sqlx::query("UPDATE otp_codes SET attempts = $1 WHERE id = $2")
+            .bind(next)
+            .bind(otp_id)
+            .execute(&state.pool)
+            .await?;
         return Err(AppError::BadRequest("验证码不正确".into()));
     }
-    let otp_id: Uuid = row.get("id");
     sqlx::query("UPDATE otp_codes SET consumed_at = now() WHERE id = $1")
         .bind(otp_id)
         .execute(&state.pool)
@@ -324,7 +347,7 @@ async fn finish_login(
         "macos".into()
     };
     let device_name = device_name.unwrap_or_else(|| "拾穗桌面端".into());
-    let device_id: Uuid = if let Some(did) = device_id {
+    let mut device_id: Uuid = if let Some(did) = device_id {
         sqlx::query(
             "UPDATE devices SET last_seen_at = now(), name = $1, platform = $2
              WHERE id = $3 AND user_id = $4 RETURNING id",
@@ -340,6 +363,26 @@ async fn finish_login(
     } else {
         Uuid::nil()
     };
+    // 客户端没有带 device_id，或旧 device_id 已不存在时：按「用户+设备名+平台」复用已有设备，避免重复登记
+    if device_id.is_nil() {
+        if let Some(row) = sqlx::query(
+            "UPDATE devices SET last_seen_at = now()
+             WHERE id = (
+                 SELECT id FROM devices
+                 WHERE user_id = $1 AND name = $2 AND platform = $3
+                 ORDER BY last_seen_at DESC LIMIT 1
+             )
+             RETURNING id",
+        )
+        .bind(user_id)
+        .bind(&device_name)
+        .bind(&platform)
+        .fetch_optional(&state.pool)
+        .await?
+        {
+            device_id = row.get("id");
+        }
+    }
     let device_id = if device_id.is_nil() {
         let row = sqlx::query(
             "INSERT INTO devices (user_id, name, platform) VALUES ($1, $2, $3) RETURNING id",
@@ -375,6 +418,39 @@ struct PasswordLoginReq {
     device_id: Option<Uuid>,
 }
 
+async fn record_login_failure(pool: &sqlx::PgPool, target: &str) -> AppResult<bool> {
+    let row = sqlx::query(
+        "INSERT INTO login_attempts (target, failed_count, updated_at) VALUES ($1, 1, now())
+         ON CONFLICT (target) DO UPDATE
+         SET failed_count = login_attempts.failed_count + 1, updated_at = now()
+         RETURNING failed_count",
+    )
+    .bind(target)
+    .fetch_one(pool)
+    .await?;
+    let count: i32 = row.get("failed_count");
+    if count >= 10 {
+        sqlx::query(
+            "UPDATE login_attempts
+             SET failed_count = 0, locked_until = now() + interval '15 minutes', updated_at = now()
+             WHERE target = $1",
+        )
+        .bind(target)
+        .execute(pool)
+        .await?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+async fn clear_login_failures(pool: &sqlx::PgPool, target: &str) {
+    let _ = sqlx::query("DELETE FROM login_attempts WHERE target = $1")
+        .bind(target)
+        .execute(pool)
+        .await;
+}
+
 async fn login_password(
     State(state): State<AppState>,
     Json(req): Json<PasswordLoginReq>,
@@ -383,27 +459,61 @@ async fn login_password(
     if target.is_empty() || req.password.is_empty() {
         return Err(AppError::BadRequest("请输入账号和密码".into()));
     }
+    if let Some(row) = sqlx::query("SELECT locked_until FROM login_attempts WHERE target = $1")
+        .bind(&target)
+        .fetch_optional(&state.pool)
+        .await?
+    {
+        if let Some(until) = row.get::<Option<chrono::DateTime<Utc>>, _>("locked_until") {
+            if until > Utc::now() {
+                return Err(AppError::BadRequest(
+                    "登录失败次数过多，请 15 分钟后再试".into(),
+                ));
+            }
+        }
+    }
     let row = sqlx::query(
-        "SELECT id, password_hash FROM users WHERE email = $1 OR phone = $1 LIMIT 1",
+        "SELECT id, password_hash FROM users
+         WHERE email = $1 OR phone = $1 OR lower(username) = $1
+         LIMIT 1",
     )
     .bind(&target)
     .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::BadRequest("账号或密码不正确".into()))?;
+    .await?;
+    let Some(row) = row else {
+        let locked = record_login_failure(&state.pool, &target).await.unwrap_or(false);
+        if locked {
+            return Err(AppError::BadRequest(
+                "登录失败次数过多，已临时锁定 15 分钟".into(),
+            ));
+        }
+        return Err(AppError::BadRequest("账号或密码不正确".into()));
+    };
     let user_id: Uuid = row.get("id");
     let stored: Option<String> = row.get("password_hash");
     let Some(stored) = stored else {
-        return Err(AppError::BadRequest(
-            "该账号尚未设置密码，请先使用验证码登录并在账户中设置密码".into(),
-        ));
+        let locked = record_login_failure(&state.pool, &target).await.unwrap_or(false);
+        if locked {
+            return Err(AppError::BadRequest(
+                "登录失败次数过多，已临时锁定 15 分钟".into(),
+            ));
+        }
+        return Err(AppError::BadRequest("账号或密码不正确".into()));
     };
     let password = req.password.clone();
     let ok = tokio::task::spawn_blocking(move || verify_password(&password, &stored))
         .await
         .unwrap_or(false);
     if !ok {
+        let locked = record_login_failure(&state.pool, &target).await.unwrap_or(false);
+        if locked {
+            return Err(AppError::BadRequest(
+                "登录失败次数过多，已临时锁定 15 分钟".into(),
+            ));
+        }
         return Err(AppError::BadRequest("账号或密码不正确".into()));
     }
+    clear_login_failures(&state.pool, &target).await;
     finish_login(
         &state,
         user_id,
@@ -445,6 +555,22 @@ async fn register_password(
 ) -> AppResult<Json<VerifyResp>> {
     let target = normalize_target(&req.target);
     let is_email = validate_account_target(&target)?;
+    if !is_email {
+        return Err(AppError::BadRequest(
+            "注册仅支持邮箱地址，请输入邮箱".into(),
+        ));
+    }
+    let allowed = sqlx::query_scalar::<_, String>(
+        "SELECT target FROM registration_allowlist WHERE lower(target) = $1 LIMIT 1",
+    )
+    .bind(&target)
+    .fetch_optional(&state.pool)
+    .await?;
+    if allowed.is_none() {
+        return Err(AppError::Forbidden(
+            "该账号不在注册白名单中，请联系管理员在服务器端添加白名单".into(),
+        ));
+    }
     let pw = req.password;
     let len = pw.chars().count();
     if len < 6 {
@@ -512,9 +638,184 @@ async fn register_password(
     .await
 }
 
+#[derive(Deserialize)]
+struct ResetPasswordRequestReq {
+    target: String,
+}
+
+#[derive(Deserialize)]
+struct ResetPasswordConfirmReq {
+    target: String,
+    code: String,
+    new_password: String,
+}
+
+/// 忘记密码：向已注册邮箱发送重置密码验证码
+async fn request_password_reset(
+    State(state): State<AppState>,
+    Json(req): Json<ResetPasswordRequestReq>,
+) -> AppResult<Json<RequestOtpResp>> {
+    let target = normalize_target(&req.target);
+    let looks_email = validate_account_target(&target)?;
+    if !looks_email {
+        return Err(AppError::BadRequest("找回密码仅支持邮箱地址".into()));
+    }
+    if !state.config.auth_dev_mode && !state.config.email_otp_ready() {
+        return Err(AppError::BadRequest(
+            "服务端尚未配置邮件发送（SMTP），暂无法通过邮箱找回密码".into(),
+        ));
+    }
+    let user_exists = sqlx::query("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(&target)
+        .fetch_optional(&state.pool)
+        .await?
+        .is_some();
+    if !user_exists {
+        return Err(AppError::BadRequest("该邮箱尚未注册".into()));
+    }
+
+    // 频率限制：同目标 60 秒内只发送一次
+    let recent: Option<chrono::DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT created_at FROM otp_codes WHERE target = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&target)
+    .fetch_optional(&state.pool)
+    .await?;
+    if let Some(t) = recent {
+        if Utc::now() - t < Duration::seconds(60) {
+            return Err(AppError::BadRequest("发送过于频繁，请 60 秒后再试".into()));
+        }
+    }
+
+    let u = Uuid::new_v4();
+    let code = format!("{:06}", (u.as_u128() % 1_000_000) as u32);
+    let code_hash = hash_code(&target, &code);
+    let expires_at = Utc::now() + Duration::minutes(10);
+    sqlx::query(
+        "UPDATE otp_codes SET consumed_at = now()
+         WHERE target = $1 AND purpose = 'reset' AND consumed_at IS NULL",
+    )
+    .bind(&target)
+    .execute(&state.pool)
+    .await?;
+    let otp_id: Uuid = sqlx::query(
+        "INSERT INTO otp_codes (target, code_hash, expires_at, purpose)
+         VALUES ($1, $2, $3, 'reset') RETURNING id",
+    )
+    .bind(&target)
+    .bind(&code_hash)
+    .bind(expires_at)
+    .fetch_one(&state.pool)
+    .await?
+    .get("id");
+
+    if state.config.auth_dev_mode {
+        tracing::info!("[开发模式] 给 {target} 的重置密码验证码：{code}");
+        return Ok(Json(RequestOtpResp {
+            ok: true,
+            dev_code: Some(code),
+        }));
+    }
+    if let Err(e) = crate::notify::send_otp_code(&state.config, &target, &code, "reset").await {
+        let _ = sqlx::query("DELETE FROM otp_codes WHERE id = $1")
+            .bind(otp_id)
+            .execute(&state.pool)
+            .await;
+        tracing::warn!("[验证码] 发送重置密码邮件失败 to={}: {}", target, e);
+        return Err(AppError::BadRequest(
+            "验证码邮件发送失败，请稍后重试".into(),
+        ));
+    }
+    tracing::info!("[验证码] 已发送重置密码验证码 to={}", target);
+    Ok(Json(RequestOtpResp {
+        ok: true,
+        dev_code: None,
+    }))
+}
+
+/// 忘记密码：校验邮箱验证码并设置新密码
+async fn confirm_password_reset(
+    State(state): State<AppState>,
+    Json(req): Json<ResetPasswordConfirmReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let target = normalize_target(&req.target);
+    let code = req.code.trim().to_string();
+    if target.is_empty() || code.is_empty() {
+        return Err(AppError::BadRequest("请输入邮箱和验证码".into()));
+    }
+    let len = req.new_password.chars().count();
+    if len < 6 {
+        return Err(AppError::BadRequest("新密码至少 6 位".into()));
+    }
+    if len > 128 {
+        return Err(AppError::BadRequest("新密码不能超过 128 位".into()));
+    }
+    let row = sqlx::query(
+        "SELECT id, code_hash, expires_at, attempts FROM otp_codes
+         WHERE target = $1 AND purpose = 'reset' AND consumed_at IS NULL
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(&target)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::BadRequest("请先获取邮箱验证码".into()))?;
+    let otp_id: Uuid = row.get("id");
+    let expires_at: chrono::DateTime<Utc> = row.get("expires_at");
+    if expires_at < Utc::now() {
+        let _ = sqlx::query("UPDATE otp_codes SET consumed_at = now() WHERE id = $1")
+            .bind(otp_id)
+            .execute(&state.pool)
+            .await;
+        return Err(AppError::BadRequest("验证码已过期，请重新获取".into()));
+    }
+    let stored_hash: String = row.get("code_hash");
+    if stored_hash != hash_code(&target, &code) {
+        let next: i32 = row.get::<i32, _>("attempts") + 1;
+        if next >= 10 {
+            sqlx::query("UPDATE otp_codes SET attempts = $1, consumed_at = now() WHERE id = $2")
+                .bind(next)
+                .bind(otp_id)
+                .execute(&state.pool)
+                .await?;
+            return Err(AppError::BadRequest(
+                "验证码错误次数过多，请重新获取验证码".into(),
+            ));
+        }
+        sqlx::query("UPDATE otp_codes SET attempts = $1 WHERE id = $2")
+            .bind(next)
+            .bind(otp_id)
+            .execute(&state.pool)
+            .await?;
+        return Err(AppError::BadRequest("验证码不正确".into()));
+    }
+    sqlx::query("UPDATE otp_codes SET consumed_at = now() WHERE id = $1")
+        .bind(otp_id)
+        .execute(&state.pool)
+        .await?;
+
+    let user = sqlx::query("SELECT id FROM users WHERE email = $1 LIMIT 1")
+        .bind(&target)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("该邮箱尚未注册".into()))?;
+    let user_id: Uuid = user.get("id");
+    let new_pw = req.new_password;
+    let hash = tokio::task::spawn_blocking(move || hash_password(&new_pw))
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+    sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        .bind(&hash)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
+    clear_login_failures(&state.pool, &target).await;
+    tracing::info!("[账户] 用户通过邮箱验证码重置密码 user={}", user_id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn build_me(state: &AppState, user_id: Uuid) -> AppResult<Json<serde_json::Value>> {
     let user = sqlx::query(
-        "SELECT id, email, phone, display_name, avatar_url, password_hash, created_at FROM users WHERE id = $1",
+        "SELECT id, email, phone, username, display_name, avatar_url, password_hash, created_at FROM users WHERE id = $1",
     )
     .bind(user_id)
     .fetch_optional(&state.pool)
@@ -532,6 +833,7 @@ async fn build_me(state: &AppState, user_id: Uuid) -> AppResult<Json<serde_json:
             "id": user.get::<Uuid, _>("id"),
             "email": user.get::<Option<String>, _>("email"),
             "phone": user.get::<Option<String>, _>("phone"),
+            "username": user.get::<Option<String>, _>("username"),
             "display_name": user.get::<Option<String>, _>("display_name"),
             "avatar_url": user.get::<Option<String>, _>("avatar_url"),
         },
@@ -739,6 +1041,100 @@ async fn verify_privacy_lock(
         return Err(AppError::BadRequest("隐私密码不正确".into()));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// 部署后默认账号：不存在时自动创建（用户名 + 密码登录），并补绑默认邮箱
+pub async fn ensure_default_account(
+    pool: &sqlx::PgPool,
+    username: &str,
+    password: &str,
+    email: &str,
+) -> anyhow::Result<()> {
+    let username = username.trim().to_lowercase();
+    let email = email.trim().to_lowercase();
+    if username.is_empty() || username.chars().count() < 3 {
+        return Ok(());
+    }
+    if password.chars().count() < 6 {
+        anyhow::bail!("默认账号密码至少 6 位");
+    }
+
+    if let Some(row) = sqlx::query("SELECT id, email FROM users WHERE lower(username) = $1 LIMIT 1")
+        .bind(&username)
+        .fetch_optional(pool)
+        .await?
+    {
+        // 已存在：不覆盖用户名/密码/已有邮箱；仅当账号还没有邮箱时补绑默认邮箱
+        if !email.is_empty() {
+            let current_email: Option<String> = row.get("email");
+            if current_email.as_deref().unwrap_or("").trim().is_empty() {
+                let user_id: Uuid = row.get("id");
+                let used_by_other: Option<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM users WHERE lower(email) = $1 AND id <> $2 LIMIT 1",
+                )
+                .bind(&email)
+                .bind(user_id)
+                .fetch_optional(pool)
+                .await?;
+                if used_by_other.is_none() {
+                    sqlx::query("UPDATE users SET email = $1 WHERE id = $2 AND email IS NULL")
+                        .bind(&email)
+                        .bind(user_id)
+                        .execute(pool)
+                        .await?;
+                    tracing::info!("[账户] 已为默认账号 {} 绑定邮箱 {}", username, email);
+                } else {
+                    tracing::warn!(
+                        "[账户] 默认账号 {} 绑定邮箱 {} 失败：该邮箱已被其他账号使用",
+                        username,
+                        email
+                    );
+                }
+            }
+        }
+        return Ok(());
+    }
+
+    let email_in_use = if email.is_empty() {
+        false
+    } else {
+        sqlx::query("SELECT 1 FROM users WHERE lower(email) = $1 LIMIT 1")
+            .bind(&email)
+            .fetch_optional(pool)
+            .await?
+            .is_some()
+    };
+    let email_to_use = if email_in_use {
+        tracing::warn!("[账户] 默认邮箱 {} 已被其他账号使用，默认账号将不绑定邮箱", email);
+        None
+    } else if email.is_empty() {
+        None
+    } else {
+        Some(email.clone())
+    };
+
+    let pw = password.to_string();
+    let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let inserted = sqlx::query(
+        "INSERT INTO users (username, display_name, email, password_hash) VALUES ($1, $2, $3, $4)
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(&username)
+    .bind(&username)
+    .bind(&email_to_use)
+    .bind(&hash)
+    .fetch_optional(pool)
+    .await?;
+    if inserted.is_some() {
+        tracing::info!(
+            "[账户] 已创建默认账号 {}（邮箱 {}，请登录后尽快修改默认密码）",
+            username,
+            email_to_use.as_deref().unwrap_or("未绑定")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

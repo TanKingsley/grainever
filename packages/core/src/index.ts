@@ -45,14 +45,19 @@ export interface CreateFragmentInput {
   meta?: Record<string, unknown>;
   /** 私密内容：跳过 AI 加工、向量化，不进入检索/报告/重温 */
   is_private?: boolean;
+  /** 创建时直接指定结构化到期/提醒时间 */
+  due_at?: string | null;
 }
 
 export interface UpdateFragmentInput {
+  content?: string;
+  raw_text?: string;
   cat?: Category;
   topic?: string;
   tags?: string[];
   done?: boolean;
   due_label?: string | null;
+  due_at?: string | null;
   is_private?: boolean;
   /** 乐观锁：本次修改基于的 updated_at */
   base_updated_at?: string | null;

@@ -1,7 +1,10 @@
 import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
 
 const API_BASE_KEY = 'grainever-api-base';
-export const DEFAULT_API_BASE = (import.meta.env.VITE_API_BASE ?? 'http://127.0.0.1:8080').replace(/\/+$/, '');
+export const DEFAULT_API_BASE = (
+  import.meta.env.VITE_API_BASE ??
+  (import.meta.env.PROD ? 'https://grainever.huggingbe.cn' : 'http://127.0.0.1:8080')
+).replace(/\/+$/, '');
 
 const TOKEN_KEY = 'grainever-token';
 const DEVICE_KEY = 'grainever-device-id';
@@ -210,6 +213,7 @@ export interface PushSettings {
   push_daily_time?: string;
   push_weekly_time?: string;
   review_time?: string;
+  briefing_time?: string;
   feishu: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
   dingtalk: { webhook: string; enabled: boolean; secret_set: boolean; secret_masked: string };
   wecom: { webhook: string; enabled: boolean };
@@ -224,6 +228,7 @@ export interface SavePushInput {
   push_daily_time?: string;
   push_weekly_time?: string;
   review_time?: string;
+  briefing_time?: string;
   feishu?: { webhook?: string; secret?: string; enabled?: boolean };
   dingtalk?: { webhook?: string; secret?: string; enabled?: boolean };
   wecom?: { webhook?: string; enabled?: boolean };
@@ -295,6 +300,7 @@ export interface MeResponse {
     id: string;
     email: string | null;
     phone: string | null;
+    username?: string | null;
     display_name: string | null;
     avatar_url?: string | null;
   };
@@ -342,9 +348,85 @@ export interface TestAiSettingsInput extends SaveAiSettingsInput {
 }
 
 export interface SyncMessage {
-  type: 'fragment';
-  action: 'upsert' | 'delete';
-  fragment: Fragment;
+  type: 'fragment' | 'calendar_event';
+  action: 'upsert' | 'delete' | 'reload';
+  fragment?: Fragment;
+  id?: string | null;
+}
+
+export interface Calendar {
+  id: string;
+  user_id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CalendarEventOccurrence {
+  id: string;
+  calendar_id: string;
+  title: string;
+  description: string;
+  location: string;
+  start_at: string;
+  end_at: string;
+  base_start_at: string;
+  base_end_at: string;
+  all_day: boolean;
+  recurrence: string;
+  recurrence_until: string | null;
+  reminder_minutes: number;
+  source_fragment_id: string | null;
+  color: string | null;
+  is_recurring: boolean;
+  occurrence_start: string;
+  occurrence_end: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CalendarEventInput {
+  calendar_id?: string;
+  title: string;
+  description?: string;
+  location?: string;
+  start_at: string;
+  end_at: string;
+  all_day?: boolean;
+  recurrence?: string;
+  recurrence_until?: string | null;
+  reminder_minutes?: number;
+  source_fragment_id?: string | null;
+  color?: string | null;
+}
+
+export interface DailyBriefingFollowup {
+  question: string;
+  hint: string;
+  topic: string;
+}
+
+export interface DailyBriefingContent {
+  generated_by: 'llm' | 'rule' | string;
+  overview: string;
+  followups: DailyBriefingFollowup[];
+  tips: string[];
+  warm_message: string;
+  stats?: {
+    recent_fragments?: number;
+    recent_events?: number;
+    today_events?: number;
+    today_todos?: number;
+    overdue_todos?: number;
+  };
+}
+
+export interface DailyBriefing {
+  day: string;
+  content: DailyBriefingContent;
+  generated_at: string;
 }
 
 export const api = {
@@ -520,6 +602,18 @@ export const api = {
       '/api/v1/auth/status',
     );
   },
+  requestPasswordReset(target: string) {
+    return request<{ ok: boolean; dev_code?: string }>('/api/v1/auth/password/reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+  },
+  confirmPasswordReset(input: { target: string; code: string; new_password: string }) {
+    return request<{ ok: boolean }>('/api/v1/auth/password/reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
   registerPassword(input: {
     target: string;
     password: string;
@@ -544,6 +638,50 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(input),
     });
+  },
+  listCalendars() {
+    return request<Calendar[]>('/api/v1/calendars');
+  },
+  createCalendar(input: { name: string; color?: string }) {
+    return request<Calendar>('/api/v1/calendars', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateCalendar(id: string, input: { name?: string; color?: string; sort_order?: number }) {
+    return request<Calendar>(`/api/v1/calendars/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteCalendar(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/calendars/${id}`, { method: 'DELETE' });
+  },
+  listEvents(from: string, to: string) {
+    const qs = `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
+    return request<CalendarEventOccurrence[]>(`/api/v1/events${qs}`);
+  },
+  createEvent(input: CalendarEventInput) {
+    return request<CalendarEventOccurrence>('/api/v1/events', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateEvent(id: string, input: CalendarEventInput) {
+    return request<CalendarEventOccurrence>(`/api/v1/events/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteEvent(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/events/${id}`, { method: 'DELETE' });
+  },
+  getDailyBriefing(date?: string, refresh?: boolean) {
+    const params = new URLSearchParams();
+    if (date) params.set('date', date);
+    if (refresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return request<DailyBriefing>(`/api/v1/briefing/daily${qs ? `?${qs}` : ''}`);
   },
   privacyLockStatus() {
     return request<{ configured: boolean }>('/api/v1/privacy/lock');
@@ -627,7 +765,7 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as SyncMessage;
-        if (msg?.type === 'fragment') onMessage(msg);
+        if (msg && (msg.type === 'fragment' || msg.type === 'calendar_event')) onMessage(msg);
       } catch {
         /* 忽略非 JSON 消息 */
       }

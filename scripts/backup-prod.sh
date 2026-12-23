@@ -19,4 +19,14 @@ docker run --rm \
   -v "$BACKUP_DIR":/backup \
   alpine:3.20 tar czf "/backup/minio-$STAMP.tar.gz" -C /data .
 
+# 同时备份环境变量文件（含 JWT_SECRET / DATA_ENCRYPTION_KEY / 数据库密码等密钥）
+if [ -f "$ENV_FILE" ]; then
+  ENV_BACKUP="$BACKUP_DIR/env-$STAMP.backup"
+  cp "$ENV_FILE" "$ENV_BACKUP"
+  chmod 600 "$ENV_BACKUP"
+  echo "[backup] 环境变量与加密密钥 -> $ENV_BACKUP（权限 600，请妥善保存）"
+else
+  echo "[backup] 未找到 ENV_FILE=$ENV_FILE，跳过密钥备份" >&2
+fi
+
 echo "[backup] 完成。恢复参考 deploy/README.md"

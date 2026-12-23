@@ -66,12 +66,34 @@ function devicePlatform() {
 }
 
 const TOKEN_KEY = 'grainever-token';
+const DEVICE_KEY = 'grainever-device-id';
 
 let tokenCache: string | null = null;
+let deviceCache: string | null = null;
 
 export async function loadToken() {
   tokenCache = await AsyncStorage.getItem(TOKEN_KEY);
   return tokenCache;
+}
+
+async function loadDeviceId(): Promise<string | undefined> {
+  if (deviceCache) return deviceCache;
+  try {
+    deviceCache = await AsyncStorage.getItem(DEVICE_KEY);
+  } catch {
+    deviceCache = null;
+  }
+  return deviceCache ?? undefined;
+}
+
+async function saveDeviceId(id: string | undefined) {
+  if (!id) return;
+  deviceCache = id;
+  try {
+    await AsyncStorage.setItem(DEVICE_KEY, id);
+  } catch {
+    /* 忽略 */
+  }
 }
 
 export async function setToken(token: string | null) {
@@ -200,41 +222,62 @@ export const api = {
   requestOtp(target: string): Promise<{ ok: boolean; dev_code?: string }> {
     return request('/api/v1/auth/request-otp', { method: 'POST', body: JSON.stringify({ target }) });
   },
-  verifyOtp(target: string, code: string): Promise<{ token: string; user_id: string; device_id: string }> {
-    return request('/api/v1/auth/verify', {
+  async verifyOtp(target: string, code: string): Promise<{ token: string; user_id: string; device_id: string }> {
+    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/verify', {
       method: 'POST',
       body: JSON.stringify({
         target,
         code,
         device_name: '拾穗手机端',
         platform: devicePlatform(),
+        device_id: await loadDeviceId(),
       }),
     });
+    await saveDeviceId(r.device_id);
+    return r;
   },
-  loginPassword(target: string, password: string): Promise<{ token: string; user_id: string; device_id: string }> {
-    return request('/api/v1/auth/password', {
+  async loginPassword(target: string, password: string): Promise<{ token: string; user_id: string; device_id: string }> {
+    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/password', {
       method: 'POST',
       body: JSON.stringify({
         target,
         password,
         device_name: '拾穗手机端',
         platform: devicePlatform(),
+        device_id: await loadDeviceId(),
       }),
     });
+    await saveDeviceId(r.device_id);
+    return r;
   },
-  registerPassword(input: {
+  requestPasswordReset(target: string) {
+    return request<{ ok: boolean; dev_code?: string }>('/api/v1/auth/password/reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ target }),
+    });
+  },
+  confirmPasswordReset(input: { target: string; code: string; new_password: string }) {
+    return request<{ ok: boolean }>('/api/v1/auth/password/reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  async registerPassword(input: {
     target: string;
     password: string;
     display_name?: string;
   }): Promise<{ token: string; user_id: string; device_id: string }> {
-    return request('/api/v1/auth/register', {
+    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify({
         ...input,
         device_name: '拾穗手机端',
         platform: devicePlatform(),
+        device_id: await loadDeviceId(),
       }),
     });
+    await saveDeviceId(r.device_id);
+    return r;
   },
 };
 

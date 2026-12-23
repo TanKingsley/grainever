@@ -1,0 +1,15 @@
+# 已有 Nginx 占用了 80/443 时使用：
+# docker compose --env-file deploy/.env.prod \
+#   -f deploy/docker-compose.prod.yml \
+#   -f deploy/docker-compose.existing-nginx.yml \
+#   up -d
+#
+# 该 override 会：
+# 1. 把 server 暴露到宿主机回环地址 127.0.0.1:8080（仅供本机 Nginx 反代，不对外网开放）
+# 2. 给 caddy 加上 profiles，默认不启动；需要恢复 Caddy 时加 --profile caddy
+services:
+  server:
+    ports:
+      - "127.0.0.1:8080:8080"
+  caddy:
+    profiles: ["caddy"]

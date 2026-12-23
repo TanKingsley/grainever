@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { invoke } from '@tauri-apps/api/core';
 import { currentMonitor, getCurrentWindow, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
-import { listen } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { api, fileUrl } from '../lib/api';
 import { parseCommandInput, overrideMeta, detectSensitiveKeywords } from '../lib/commands';
 import {
@@ -67,6 +67,20 @@ export default function Pet() {
   const [loadError, setLoadError] = useState('');
   const [say, setSay] = useState('');
   const sayTimerRef = useRef<number | undefined>(undefined);
+  type PetReminder = {
+    key: string;
+    kind: 'event' | 'todo';
+    refId: string;
+    date: string;
+    text: string;
+    sub?: string;
+    autoHide?: boolean;
+    startAt?: number;
+  };
+  const [remind, setRemind] = useState<PetReminder | null>(null);
+  const remindRef = useRef<PetReminder | null>(null);
+  const remindQueueRef = useRef<PetReminder[]>([]);
+  const remindTimerRef = useRef<number | undefined>(undefined);
 
   type PetAttachment =
     | { kind: 'image'; url: string; key: string; name: string }
@@ -101,8 +115,45 @@ export default function Pet() {
     e.keyCode === 229 ||
     performance.now() - compEndRef.current < 40;
 
+  const clearRemindTimer = () => {
+    if (remindTimerRef.current !== undefined) {
+      window.clearTimeout(remindTimerRef.current);
+      remindTimerRef.current = undefined;
+    }
+  };
+  const armRemindTimer = (payload: PetReminder) => {
+    clearRemindTimer();
+    remindTimerRef.current = window.setTimeout(() => finishRemind(payload), 12000);
+  };
+  const finishRemind = (finished?: PetReminder) => {
+    clearRemindTimer();
+    const next = remindQueueRef.current.shift() ?? null;
+    if (next) {
+      remindRef.current = next;
+      setRemind(next);
+      armRemindTimer(next);
+      return;
+    }
+    remindRef.current = null;
+    setRemind(null);
+    const cur = finished;
+    if (cur?.autoHide && !openRef.current && !dragRef.current) {
+      void invoke('hide_pet').catch(() => undefined);
+    }
+  };
+  const enqueueRemind = (payload: PetReminder) => {
+    if (remindRef.current) {
+      remindQueueRef.current.push(payload);
+      return;
+    }
+    remindRef.current = payload;
+    setRemind(payload);
+    armRemindTimer(payload);
+  };
+
   useEffect(() => {
     return () => {
+      clearRemindTimer();
       window.clearInterval(recTimerRef.current);
       streamRef.current?.getTracks().forEach((t) => t.stop());
     };
@@ -188,6 +239,34 @@ export default function Pet() {
   const openRef = useRef(open);
   openRef.current = open;
   const lastClickRef = useRef(0);
+
+  // 日程 / 待办提醒气泡
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    listen<PetReminder>('pet-remind', (e) => {
+      if (e.payload) enqueueRemind(e.payload);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  // 打开输入气泡时收起提醒
+  useEffect(() => {
+    if (open && remindRef.current) {
+      clearRemindTimer();
+      remindQueueRef.current = [];
+      remindRef.current = null;
+      setRemind(null);
+    }
+  }, [open]);
 
   // ---------- 对外事件绑定（提醒 / 状态联动后续接这里） ----------
   // 其他窗口或 Rust 侧可执行：emit('pet-action', { anim: 'attack' | 'dead' | 'walk' | 'idle', say?: '...' , text?: '...' })
@@ -590,7 +669,7 @@ export default function Pet() {
       polling = true;
       try {
         // 气泡打开或正在拖动时整窗可交互
-        if (openRef.current || dragRef.current || pointerDownRef.current) {
+        if (openRef.current || remindRef.current || dragRef.current || pointerDownRef.current) {
           setIgnore(false);
           return;
         }
@@ -1002,7 +1081,40 @@ export default function Pet() {
 
   return (
     <div className="pet-win">
-      {say && !open && <div className="pet-say">{say}</div>}
+      {remind && !open && (
+        <div
+          className="pet-remind"
+          onMouseEnter={() => clearRemindTimer()}
+          onMouseLeave={() => {
+            if (remindRef.current) armRemindTimer(remindRef.current);
+          }}
+        >
+          <button
+            className="pet-remind-x"
+            title="关闭提醒"
+            onClick={(e) => {
+              e.stopPropagation();
+              finishRemind(remindRef.current ?? undefined);
+            }}
+          >
+            ×
+          </button>
+          <button
+            className="pet-remind-body"
+            onClick={(e) => {
+              e.stopPropagation();
+              const cur = remindRef.current;
+              if (cur) void emit('pet-remind-activate', cur).catch(() => undefined);
+              void invoke('show_main_window').catch(() => undefined);
+              finishRemind(cur ?? undefined);
+            }}
+          >
+            <b>{remind.text}</b>
+            {remind.sub && <span>{remind.sub}</span>}
+          </button>
+        </div>
+      )}
+      {say && !open && !remind && <div className="pet-say">{say}</div>}
       {open && (
         <div className="pet-bubble">
           <input
