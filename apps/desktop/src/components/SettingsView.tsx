@@ -16,6 +16,19 @@ import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { disable as disableAutostart, enable as enableAutostart, isEnabled as isAutostartEnabled } from '@tauri-apps/plugin-autostart';
 import { Icon, type IconName } from './Icon';
 import { MiniSelect } from './MiniSelect';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  SHORTCUT_ACTIONS,
+  defaultShortcuts,
+  eventToShortcut,
+  loadShortcuts,
+  saveShortcuts,
+  shortcutTokens,
+  toTauriShortcut,
+  validateShortcut,
+  type ShortcutId,
+  type ShortcutMap,
+} from '../lib/shortcuts';
 import { THEMES, applyTheme, getSavedTheme } from '../lib/themes';
 import {
   getAutoExport,
@@ -23,11 +36,16 @@ import {
   getExportPrivate,
   getStorageDir,
   loadExportedIds,
+  buildDiaryMarkdown,
+  buildReportMarkdown,
+  diaryFilename,
   notifyStorageChanged,
+  reportFilename,
   saveExportedIds,
   setAutoExport,
   setExportPrivate,
   setStorageDir,
+  writeExportFile,
   writeNoteToDir,
 } from '../lib/notesStorage';
 
@@ -328,6 +346,12 @@ export default function SettingsView({
   const [diaryMsg, setDiaryMsg] = useState('');
   const [diaryErr, setDiaryErr] = useState('');
 
+  // ---- Shortcuts ----
+  const [shortcutMap, setShortcutMap] = useState<ShortcutMap>(() => loadShortcuts());
+  const [recordingShortcut, setRecordingShortcut] = useState<ShortcutId | null>(null);
+  const [shortcutMsg, setShortcutMsg] = useState('');
+  const [shortcutErr, setShortcutErr] = useState('');
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -335,6 +359,64 @@ export default function SettingsView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  useEffect(() => {
+    if (!recordingShortcut) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingShortcut(null);
+        setShortcutErr('');
+        return;
+      }
+      const combo = eventToShortcut(e);
+      if (!combo) return;
+      const errMsg = validateShortcut(recordingShortcut, combo, shortcutMap);
+      if (errMsg) {
+        setShortcutErr(errMsg);
+        return;
+      }
+      const id = recordingShortcut;
+      void (async () => {
+        if (id === 'pet') {
+          try {
+            await invoke('set_pet_global_shortcut', { shortcut: toTauriShortcut(combo) });
+          } catch (e) {
+            setShortcutErr(e instanceof Error ? e.message : '全局快捷键注册失败');
+            return;
+          }
+        }
+        const next = { ...shortcutMap, [id]: combo };
+        saveShortcuts(next);
+        setShortcutMap(next);
+        setRecordingShortcut(null);
+        setShortcutErr('');
+        setShortcutMsg('快捷键已更新');
+      })();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [recordingShortcut, shortcutMap]);
+
+  const resetShortcut = async (id: ShortcutId) => {
+    setShortcutErr('');
+    setShortcutMsg('');
+    const def = defaultShortcuts()[id];
+    if (id === 'pet') {
+      try {
+        await invoke('set_pet_global_shortcut', { shortcut: toTauriShortcut(def) });
+      } catch (e) {
+        setShortcutErr(e instanceof Error ? e.message : '全局快捷键恢复失败');
+        return;
+      }
+    }
+    const next = { ...shortcutMap, [id]: def };
+    saveShortcuts(next);
+    setShortcutMap(next);
+    setRecordingShortcut(null);
+    setShortcutMsg('已恢复默认快捷键');
+  };
 
   const applyAi = (s: AiSettings) => {
     const f: AiForm = { ...emptyAiForm };
@@ -530,6 +612,7 @@ export default function SettingsView({
       const res = await api.saveDiarySettings({ calendar_entry: enabled });
       setDiaryEntry(res.calendar_entry);
       setDiaryMsg('日记设置已保存');
+      onSaved();
     } catch (e) {
       setDiaryEntry(!enabled);
       setDiaryErr(e instanceof Error ? e.message : '保存失败');
@@ -676,19 +759,70 @@ export default function SettingsView({
         (f) => !f.deleted_at && f.status === 'done' && (exportPrivate || !f.is_private),
       );
       const exported = loadExportedIds();
-      let ok = 0;
+      let fragOk = 0;
+      let diaryOk = 0;
+      let reportOk = 0;
       for (const f of list) {
         try {
           await writeNoteToDir(effectiveStorageDir, f);
           exported.add(f.id);
-          ok++;
+          fragOk++;
         } catch (e) {
-          setStorageErr(`第 ${ok + 1} 条导出失败：${e instanceof Error ? e.message : String(e)}`);
-          break;
+          setStorageErr(
+            `随记导出失败（已导出 ${fragOk} 条）：${e instanceof Error ? e.message : String(e)}`,
+          );
+          saveExportedIds(exported);
+          setStorageMsg(`已导出 ${fragOk} 条随记`);
+          return;
         }
       }
       saveExportedIds(exported);
-      setStorageMsg(`已导出 ${ok} / ${list.length} 条随记到「${effectiveStorageDir}」`);
+
+      // 日记：属于私密内容，开启“同时导出私密内容”时才导出
+      if (exportPrivate) {
+        try {
+          const diaries = await api.listDiaries('2000-01-01', '2100-12-31');
+          const diaryList = diaries.filter(
+            (d) => !!(d.title.trim() || d.content.trim() || d.mood),
+          );
+          for (const d of diaryList) {
+            await writeExportFile(
+              effectiveStorageDir,
+              diaryFilename(d.day),
+              buildDiaryMarkdown(d),
+            );
+            diaryOk++;
+          }
+        } catch (e) {
+          setStorageErr(`日记导出失败：${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+
+      // 报告：日报 + 周报
+      try {
+        const [daily, weekly] = await Promise.all([
+          api.listReports('daily'),
+          api.listReports('weekly'),
+        ]);
+        const reports = [...daily, ...weekly].sort(
+          (a, b) => +new Date(b.generated_at) - +new Date(a.generated_at),
+        );
+        for (const r of reports) {
+          await writeExportFile(
+            effectiveStorageDir,
+            reportFilename(r),
+            buildReportMarkdown(r),
+          );
+          reportOk++;
+        }
+      } catch (e) {
+        setStorageErr(`报告导出失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+
+      const skippedDiary = !exportPrivate ? '（日记属于私密内容，已跳过）' : '';
+      setStorageMsg(
+        `已导出 ${fragOk} 条随记、${diaryOk} 篇日记、${reportOk} 份报告到「${effectiveStorageDir}」${skippedDiary}`,
+      );
     } finally {
       setExporting(false);
     }
@@ -1468,16 +1602,16 @@ export default function SettingsView({
                   <div>
                     <div className="sm-pane-title">存储</div>
                     <div className="sm-pane-sub">
-                      指定随记在本地电脑上的保存位置：开启自动保存后，每条碎片会以 Markdown 文件写入该目录。
+                      管理本地 Markdown 导出目录、导出方式与系统启动，并查看各类数据实际存放位置。
                     </div>
                   </div>
                 </div>
                 {storageErr && <div className="dk-error" style={{ marginBottom: 10 }}>{storageErr}</div>}
 
-                <div className="sm-storage-card">
+                <div className="sm-storage-card storage-block">
                   <div className="sm-storage-h">
                     <Icon name="folder" size={15} sw={1.8} color="var(--pine)" />
-                    随记保存位置
+                    本地 Markdown 导出
                     <span className={'sm-storage-badge' + (storageDir ? ' custom' : '')}>
                       {storageDir ? '自定义目录' : '默认目录'}
                     </span>
@@ -1494,60 +1628,73 @@ export default function SettingsView({
                         恢复默认
                       </button>
                     )}
+                    <span className="storage-tree-note">目录结构：根目录随记 · 日记/ · 报告/</span>
                   </div>
 
-                  <label className="sm-auto-row" style={{ marginTop: 12, marginBottom: 8 }}>
-                    <input
-                      type="checkbox"
-                      checked={autoExport}
-                      onChange={(e) => toggleAutoExport(e.target.checked)}
-                    />
-                    <span>
-                      <b>新碎片自动保存为 Markdown</b>
-                      <i>开启后，新记录（包括手机 / 宠物同步进来的）会自动写入上面的目录，已导出的不会重复写</i>
-                    </span>
-                  </label>
-                  <label className="sm-auto-row" style={{ marginTop: 0, marginBottom: 0 }}>
-                    <input
-                      type="checkbox"
-                      checked={exportPrivate}
-                      onChange={(e) => toggleExportPrivate(e.target.checked)}
-                    />
-                    <span>
-                      <b>同时导出私密内容</b>
-                      <i>默认关闭：自动导出和「导出全部」会跳过私密碎片；开启后会把私密碎片也写成明文 Markdown 文件到本地目录，请注意本机文件安全</i>
-                    </span>
-                  </label>
-                </div>
-
-                <div className="sm-storage-card">
-                  <div className="sm-storage-h">
-                    <Icon name="inbox" size={15} sw={1.8} color="var(--ink-2)" />
-                    导出全部随记
+                  <div className="storage-divider" />
+                  <div className="storage-subh">自动导出</div>
+                  <div className="storage-options">
+                    <label className="sm-auto-row storage-opt">
+                      <input
+                        type="checkbox"
+                        checked={autoExport}
+                        onChange={(e) => toggleAutoExport(e.target.checked)}
+                      />
+                      <span>
+                        <b>新碎片自动保存为 Markdown</b>
+                        <i>新碎片（含手机 / 宠物同步）会自动写入上面的目录，已导出的不会重复写；日记与报告请用下方手动导出</i>
+                      </span>
+                    </label>
+                    <label className="sm-auto-row storage-opt">
+                      <input
+                        type="checkbox"
+                        checked={exportPrivate}
+                        onChange={(e) => toggleExportPrivate(e.target.checked)}
+                      />
+                      <span>
+                        <b>同时导出私密内容</b>
+                        <i>默认关闭：自动导出和手动导出都会跳过私密碎片与日记；开启后会写成明文 Markdown，请注意本机文件安全</i>
+                      </span>
+                    </label>
                   </div>
-                  <p className="sf-note" style={{ margin: '0 0 10px' }}>
-                    把现有的{' '}
-                    {
-                      fragments.filter(
-                        (f) => !f.deleted_at && f.status === 'done' && (exportPrivate || !f.is_private),
-                      ).length
-                    }{' '}
-                    条碎片全部导出为 Markdown{exportPrivate ? '（包含私密碎片）' : '（不含私密碎片）'}
-                    文件（带 frontmatter：归属、主题、标签、来源、时间），文件名按时间 + id 命名，重复导出会覆盖同名文件。
-                  </p>
-                  <div className="sm-storage-actions">
-                    <button className="dk-btn" disabled={exporting} onClick={() => void exportAllNotes()}>
+
+                  <div className="storage-divider" />
+                  <div className="storage-export-row">
+                    <div>
+                      <div className="storage-subh">手动导出全部</div>
+                      <p className="sf-note" style={{ margin: '4px 0 0' }}>
+                        当前将导出{' '}
+                        <b className="num-mono">
+                          {
+                            fragments.filter(
+                              (f) =>
+                                !f.deleted_at &&
+                                f.status === 'done' &&
+                                (exportPrivate || !f.is_private),
+                            ).length
+                          }
+                        </b>{' '}
+                        条碎片，以及日记与已生成的日报 / 周报
+                        {exportPrivate ? '（包含私密碎片与日记）' : '（不含私密碎片与日记）'}；重复导出会覆盖同名文件。
+                      </p>
+                    </div>
+                    <button
+                      className="dk-btn"
+                      disabled={exporting}
+                      onClick={() => void exportAllNotes()}
+                    >
                       {exporting ? '导出中…' : '导出全部到该目录'}
                     </button>
                   </div>
+                  {storageMsg && <div className="sf-ok" style={{ marginTop: 2 }}>{storageMsg}</div>}
                 </div>
 
-                <div className="sm-storage-card">
+                <div className="sm-storage-card storage-block">
                   <div className="sm-storage-h">
                     <Icon name="spark" size={15} sw={1.8} color="var(--ink-2)" />
                     系统启动
                   </div>
-                  <label className="sm-auto-row" style={{ marginBottom: 0 }}>
+                  <label className="sm-auto-row storage-opt" style={{ margin: 0 }}>
                     <input
                       type="checkbox"
                       checked={autostart}
@@ -1555,20 +1702,31 @@ export default function SettingsView({
                     />
                     <span>
                       <b>开机自启</b>
-                      <i>登录 macOS 后在后台驻留托盘；不会自动弹出主窗口，按 Alt+Space 可随时唤出宠物</i>
+                      <i>登录系统后在后台驻留托盘，不自动弹出主窗口；可按全局快捷键唤出宠物</i>
                     </span>
                   </label>
                 </div>
 
-                {storageMsg && <div className="sf-ok" style={{ margin: '8px 2px 0' }}>{storageMsg}</div>}
-
-                <div className="sm-storage-note">
-                  <b>其他数据存在哪：</b>
-                  <ul>
-                    <li>离线缓存（用于断网浏览的 SQLite）在系统应用数据目录中</li>
-                    <li>图片、语音等原文件保存在服务端的对象存储（MinIO / S3）</li>
-                    <li>碎片、报告、长期记忆等结构化数据保存在服务端 PostgreSQL</li>
-                  </ul>
+                <div className="sm-storage-note storage-where">
+                  <b>数据存放位置</b>
+                  <div className="storage-where-grid">
+                    <div>
+                      <span>本地导出</span>
+                      <em>{effectiveStorageDir || '未设置'}</em>
+                    </div>
+                    <div>
+                      <span>离线缓存</span>
+                      <em>系统应用数据目录中的 SQLite 缓存，用于断网浏览</em>
+                    </div>
+                    <div>
+                      <span>结构化数据</span>
+                      <em>服务端 PostgreSQL：碎片、日记、项目、日历、报告、长期记忆</em>
+                    </div>
+                    <div>
+                      <span>附件文件</span>
+                      <em>服务端对象存储 MinIO / S3：图片、语音等原文件</em>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -1652,15 +1810,73 @@ export default function SettingsView({
                   <div className="sm-storage-h">
                     <Icon name="keyboard" size={15} sw={1.8} color="var(--ink-2)" />
                     键盘快捷键
+                    <span className="shortcut-edit-hint">点击「修改」后按下新组合键，Esc 取消</span>
                   </div>
+                  {shortcutErr && <div className="dk-error" style={{ marginBottom: 8 }}>{shortcutErr}</div>}
+                  {shortcutMsg && <div className="sf-ok" style={{ marginBottom: 8 }}>{shortcutMsg}</div>}
                   <div className="shortcut-list">
+                    {SHORTCUT_ACTIONS.map((action) => {
+                      const isRecording = recordingShortcut === action.id;
+                      const tokens = shortcutTokens(shortcutMap[action.id], modKey);
+                      return (
+                        <div className="shortcut-row" key={action.id}>
+                          <span className="shortcut-keys">
+                            {isRecording ? (
+                              <span className="shortcut-recording">请按下新快捷键…</span>
+                            ) : (
+                              tokens.map((k, i) => (
+                                <span key={k + i}>
+                                  {i > 0 && <em className="shortcut-plus">+</em>}
+                                  <kbd>{k}</kbd>
+                                </span>
+                              ))
+                            )}
+                          </span>
+                          <span className="shortcut-desc">
+                            {action.label}
+                            <i>{action.desc}</i>
+                          </span>
+                          <span className="shortcut-edit-actions">
+                            {isRecording ? (
+                              <button
+                                type="button"
+                                className="shortcut-edit-btn"
+                                onClick={() => {
+                                  setRecordingShortcut(null);
+                                  setShortcutErr('');
+                                }}
+                              >
+                                取消
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="shortcut-edit-btn"
+                                onClick={() => {
+                                  setRecordingShortcut(action.id);
+                                  setShortcutErr('');
+                                  setShortcutMsg('');
+                                }}
+                              >
+                                修改
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="shortcut-edit-btn ghost"
+                              onClick={() => void resetShortcut(action.id)}
+                            >
+                              默认
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
                     {[
-                      { keys: ['Alt', 'Space'], desc: '唤出 / 隐藏桌面宠物（全局快捷键，在其他应用里也能用）' },
-                      { keys: [modKey, 'K'], desc: '打开命令面板：搜索、跳转页面、快捷操作' },
-                      { keys: ['Enter'], desc: '在录入栏发送碎片；Shift + Enter 换行' },
-                      { keys: ['Esc'], desc: '关闭弹窗、设置、详情抽屉或命令面板' },
+                      { keys: ['Enter'], desc: '在录入栏发送碎片；Shift + Enter 换行（固定）' },
+                      { keys: ['Esc'], desc: '关闭弹窗、设置、详情抽屉或命令面板（固定）' },
                     ].map((row) => (
-                      <div className="shortcut-row" key={row.desc}>
+                      <div className="shortcut-row fixed" key={row.desc}>
                         <span className="shortcut-keys">
                           {row.keys.map((k, i) => (
                             <span key={k + i}>
@@ -1682,8 +1898,9 @@ export default function SettingsView({
                   </div>
                   <div className="shortcut-list">
                     {[
-                      { keys: ['/todo', '/proj', '/know', '/think'], desc: '指定碎片归属：待办 / 项目 / 知识 / 随想' },
-                      { keys: ['/privacy', '/private', '/priv'], desc: '标记为私密内容，不调用 AI，归入隐私空间' },
+                      { keys: ['/todo', '/proj', '/know', '/think'], desc: '指定碎片归属分类：待办 / 项目 / 知识 / 随想' },
+                      { keys: ['/项目名'], desc: '直接归属到某个具体项目，例如 /GrainEver 今天的想法…；项目不存在会自动创建' },
+                      { keys: ['/privacy', '/private', '/priv'], desc: '标记为私密内容，不调用 AI，归入隐私' },
                       { keys: ['#topic'], desc: '直接指定主题，例如 #读书笔记' },
                     ].map((row) => (
                       <div className="shortcut-row" key={row.desc}>
@@ -1700,7 +1917,8 @@ export default function SettingsView({
                     ))}
                   </div>
                   <p className="sf-note" style={{ margin: '10px 0 0' }}>
-                    行内指令写在碎片开头即可，例如：<code>/todo 明天下午三点给客户回电话</code>；敏感词规则命中时也会自动按私密处理。
+                    行内指令写在碎片开头即可，例如：<code>/todo 明天下午三点给客户回电话</code> 或{' '}
+                    <code>/GrainEver 今天关于同步架构的想法</code>；项目名不能与 todo、proj、think、private 等系统指令同词，敏感词规则命中时也会自动按私密处理。
                   </p>
                 </div>
               </div>
@@ -1775,7 +1993,7 @@ export default function SettingsView({
                   <div>
                     <div className="sm-pane-title">日记</div>
                     <div className="sm-pane-sub">
-                      日记按天保存，默认使用隐私密码保护；私密日记还会额外加密内容。
+                      日记按天保存，使用隐私密码保护，标题和正文都会在服务端加密保存。
                     </div>
                   </div>
                   <div className="sm-pane-actions">
@@ -1799,7 +2017,7 @@ export default function SettingsView({
                 <div className="sm-storage-note" style={{ marginTop: 16 }}>
                   <b>日记隐私保护：</b>
                   <ul>
-                    <li>每次进入「日记」页都需要验证隐私密码，与隐私空间共用同一密码；</li>
+                    <li>进入隐私（日记 / 私密碎片）时验证一次隐私密码，切换两者无需重复验证；</li>
                     <li>
                       {diaryPrivacyReady === false
                         ? '当前还没有设置隐私密码，首次进入日记页时会引导设置。'
@@ -1807,7 +2025,7 @@ export default function SettingsView({
                           ? '当前已设置隐私密码。'
                           : '正在检查隐私密码状态…'}
                     </li>
-                    <li>开启「私密日记」后，日记标题和正文会在服务端加密保存。</li>
+                    <li>所有日记标题和正文都会在服务端加密保存；离开隐私或重启应用后自动重新锁定。</li>
                   </ul>
                 </div>
               </div>

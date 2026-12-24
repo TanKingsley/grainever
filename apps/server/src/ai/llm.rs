@@ -287,6 +287,87 @@ impl LlmClient {
         Ok(v)
     }
 
+    /// 日记写作辅助：整理正文 / 起标题 / 续写一句 / 反问一句
+    pub async fn diary_assist(
+        &self,
+        action: &str,
+        day_label: &str,
+        title: &str,
+        content: &str,
+    ) -> anyhow::Result<Value> {
+        match action {
+            "title" => {
+                let sys = r#"你是日记编辑。根据给定日记内容，给出 3 个简短中文标题（每个 4-12 字），自然、克制、不煽情，不要书名号，不要解释。只输出 JSON 字符串数组，例如 ["雨天散步","慢慢整理的一天","一个小决定"]。"#;
+                let raw = self
+                    .chat_completion(
+                        &self.chat,
+                        json!([
+                            {"role": "system", "content": sys},
+                            {"role": "user", "content": format!("日期：{day_label}\n标题：{title}\n正文：\n{}", content.chars().take(4000).collect::<String>())}
+                        ]),
+                    )
+                    .await?;
+                let cleaned = clean_json_array(&raw);
+                let arr: Vec<String> = serde_json::from_str::<Vec<String>>(&cleaned)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|t: String| -> String {
+                        t.trim()
+                            .trim_matches(['《', '》', '"', '「', '」'])
+                            .chars()
+                            .take(24)
+                            .collect::<String>()
+                    })
+                    .filter(|t: &String| !t.is_empty())
+                    .take(3)
+                    .collect();
+                if arr.is_empty() {
+                    anyhow::bail!("模型没有返回可用标题");
+                }
+                Ok(json!({ "options": arr }))
+            }
+            "organize" => {
+                let sys = r#"你是日记编辑。把用户这篇日记草稿整理得更顺畅、清爽：保留第一人称、原意和具体细节，不要编造，不要添加鸡汤，不要 markdown 标题/加粗/列表符号，直接输出整理后的日记正文。"#;
+                let raw = self
+                    .chat_completion(
+                        &self.chat,
+                        json!([
+                            {"role": "system", "content": sys},
+                            {"role": "user", "content": format!("日期：{day_label}\n标题：{title}\n正文：\n{}", content.chars().take(6000).collect::<String>())}
+                        ]),
+                    )
+                    .await?;
+                Ok(json!({ "text": raw.trim() }))
+            }
+            "continue" => {
+                let sys = r#"你是日记写作陪伴者。基于用户已经写的日记，续写一句自然衔接的话（30 字内），不要编造新的事实，不要口号和鸡汤，直接输出续写内容，不要引号。"#;
+                let raw = self
+                    .chat_completion(
+                        &self.chat,
+                        json!([
+                            {"role": "system", "content": sys},
+                            {"role": "user", "content": format!("日期：{day_label}\n标题：{title}\n已写内容：\n{}", content.chars().take(4000).collect::<String>())}
+                        ]),
+                    )
+                    .await?;
+                Ok(json!({ "text": raw.trim().chars().take(80).collect::<String>() }))
+            }
+            _ => {
+                let sys = r#"你是日记写作陪伴者。根据用户的日记内容，提出一个温和、具体的自我追问（25 字内），帮助继续回想或思考；不要质问，不要空泛，直接输出问题本身，不要引号。"#;
+                let raw = self
+                    .chat_completion(
+                        &self.chat,
+                        json!([
+                            {"role": "system", "content": sys},
+                            {"role": "user", "content": format!("日期：{day_label}\n标题：{title}\n日记：\n{}", content.chars().take(4000).collect::<String>())}
+                        ]),
+                    )
+                    .await?;
+                Ok(json!({ "text": raw.trim().chars().take(80).collect::<String>() }))
+            }
+        }
+    }
+
     /// 日记草稿：根据某一天的碎片、日程与待办写一篇第一人称日记草稿
     pub async fn write_diary_draft(&self, day_label: &str, context: &str) -> anyhow::Result<String> {
         let sys = r#"你是用户的私人日记助手。根据用户这一天留下的非私密碎片、日程和待办，写一篇第一人称日记草稿。

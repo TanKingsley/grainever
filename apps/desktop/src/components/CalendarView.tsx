@@ -14,6 +14,7 @@ import { lunarOf } from '../lib/lunar';
 import { Icon } from './Icon';
 import { TimePicker } from './TimePicker';
 import { MiniSelect } from './MiniSelect';
+import { loadShortcuts, matchesShortcut, shortcutLabel, type ShortcutMap } from '../lib/shortcuts';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const EVENT_COLORS = [
@@ -235,6 +236,17 @@ export default function CalendarView({
   const [calendars, setCalendars] = useState<Calendar[]>([]);
   const [events, setEvents] = useState<CalendarEventOccurrence[]>([]);
   const [diaryDays, setDiaryDays] = useState<Set<string>>(new Set());
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
+
+  useEffect(() => {
+    const sync = () => setShortcuts(loadShortcuts());
+    window.addEventListener('grainever-shortcuts-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('grainever-shortcuts-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState('');
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
@@ -423,7 +435,7 @@ export default function CalendarView({
       const el = e.target as HTMLElement | null;
       const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
       if (typing || drawer || quickOpen) return;
-      if (e.key.toLowerCase() === 'n') {
+      if (matchesShortcut(e, shortcuts.calendarNew)) {
         e.preventDefault();
         openQuickAdd();
       } else if (e.key === '[') {
@@ -432,7 +444,7 @@ export default function CalendarView({
       } else if (e.key === ']') {
         if (viewMode === 'week') setWeekStart((w) => addDays(w, 7));
         else setCursor((c) => new Date(c.getFullYear(), c.getMonth() + 1, 1));
-      } else if (e.key.toLowerCase() === 't') {
+      } else if (matchesShortcut(e, shortcuts.calendarToday)) {
         setCursor(new Date(today.getFullYear(), today.getMonth(), 1));
         setWeekStart(startOfWeek(today));
         setSelected(new Date(today));
@@ -440,7 +452,7 @@ export default function CalendarView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawer, quickOpen, today, viewMode]);
+  }, [drawer, quickOpen, today, viewMode, shortcuts.calendarNew, shortcuts.calendarToday]);
 
   useEffect(() => {
     if (!ctxMenu) return;
@@ -1501,6 +1513,7 @@ export default function CalendarView({
           </button>
           <button
             className="cal-today-btn"
+            title={`回到今天（${shortcutLabel(shortcuts.calendarToday)}）`}
             onClick={() => {
               setCursor(new Date(today.getFullYear(), today.getMonth(), 1));
               setWeekStart(startOfWeek(today));
@@ -1615,7 +1628,7 @@ export default function CalendarView({
               </div>
             )}
           </div>
-          <button className="cal-new-btn" onClick={openQuickAdd} title="新建日程（N）">
+          <button className="cal-new-btn" onClick={openQuickAdd} title={`新建日程（${shortcutLabel(shortcuts.calendarNew)}）`}>
             <Icon name="plus" size={14} sw={2} />
             新建
           </button>

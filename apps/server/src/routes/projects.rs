@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use uuid::Uuid;
+use sqlx::Row;
 
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
@@ -35,6 +36,10 @@ pub fn router() -> Router<AppState> {
             patch(update_project).delete(delete_project),
         )
         .route("/api/v1/projects/{id}/summary", get(get_project_summary))
+        .route(
+            "/api/v1/projects/{id}/chat",
+            get(list_project_chat).delete(clear_project_chat),
+        )
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]
@@ -587,4 +592,70 @@ async fn get_project_summary(
         "generated_at": generated_at,
         "stale": false,
     })))
+}
+
+
+async fn list_project_chat(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    let rows = sqlx::query(
+        "SELECT id, role, content, sources, answer_source, created_at
+         FROM project_chat_messages
+         WHERE user_id = $1 AND project_id = $2
+         ORDER BY created_at ASC
+         LIMIT 200",
+    )
+    .bind(user_id)
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let list: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "role": r.get::<String, _>("role"),
+                "content": r.get::<String, _>("content"),
+                "sources": r.get::<serde_json::Value, _>("sources"),
+                "answer_source": r.get::<Option<String>, _>("answer_source"),
+                "created_at": r.get::<DateTime<Utc>, _>("created_at"),
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::Value::Array(list)))
+}
+
+async fn clear_project_chat(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<serde_json::Value>> {
+    let exists: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if exists.is_none() {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("DELETE FROM project_chat_messages WHERE user_id = $1 AND project_id = $2")
+        .bind(user_id)
+        .bind(id)
+        .execute(&state.pool)
+        .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }

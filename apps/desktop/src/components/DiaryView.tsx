@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Fragment } from '@grainever/core';
-import { api, type Diary, type DiaryInput } from '../lib/api';
+import { api, type CalendarEventOccurrence, type Diary, type DiaryInput, type DiaryAssistResult } from '../lib/api';
 import { Icon } from './Icon';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
+const PROMPTS = [
+  '今天最值得记住的一件小事是什么？',
+  '今天推进了什么，又在什么地方卡住了？',
+  '明天想先完成的一件小事是什么？',
+  '今天的心情，用一个词形容会是什么？',
+  '今天有哪一句话或一个瞬间，让你停下来想了想？',
+  '如果给今天起一个小标题，会是什么？',
+];
+
 const MOODS = [
   { k: '平静', icon: '🌿' },
   { k: '开心', icon: '☀️' },
@@ -43,10 +52,12 @@ export default function DiaryView({
   fragments,
   initialDay,
   onOpenFragment,
+  unlocked,
 }: {
   fragments: Fragment[];
   initialDay?: string | null;
   onOpenFragment?: (f: Fragment) => void;
+  unlocked?: boolean;
 }) {
   const today = useMemo(() => startOfDay(new Date()), []);
   const [selected, setSelected] = useState<Date>(() =>
@@ -59,7 +70,6 @@ export default function DiaryView({
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [mood, setMood] = useState('');
-  const [isPrivate, setIsPrivate] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -70,11 +80,33 @@ export default function DiaryView({
   const [draftInfo, setDraftInfo] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pastDiaries, setPastDiaries] = useState<Diary[]>([]);
-  const [lockPhase, setLockPhase] = useState<'loading' | 'setup' | 'locked' | 'unlocked' | 'error'>('loading');
+  const [lockPhase, setLockPhase] = useState<'loading' | 'setup' | 'locked' | 'unlocked' | 'error'>(() =>
+    unlocked ? 'unlocked' : 'loading',
+  );
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [lockErr, setLockErr] = useState('');
   const [lockBusy, setLockBusy] = useState(false);
+  const [dayEvents, setDayEvents] = useState<CalendarEventOccurrence[]>([]);
+  const [assistBusy, setAssistBusy] = useState<string | null>(null);
+  const [assistResult, setAssistResult] = useState<{
+    action: string;
+    text?: string;
+    options?: string[];
+  } | null>(null);
+  const [focusMode, setFocusMode] = useState(false);
+  const [recSec, setRecSec] = useState<number | null>(null);
+  const [recBusy, setRecBusy] = useState(false);
+  const [promptIdx, setPromptIdx] = useState(() => new Date().getDate() % PROMPTS.length);
+  const [diarySearch, setDiarySearch] = useState('');
+  const [searchEntries, setSearchEntries] = useState<Diary[]>([]);
+  const [searchingDiaries, setSearchingDiaries] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+  const mediaRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+  const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef(false);
 
   const selectedKey = dateKey(selected);
@@ -100,8 +132,12 @@ export default function DiaryView({
   };
 
   useEffect(() => {
+    if (unlocked) {
+      setLockPhase('unlocked');
+      return;
+    }
     checkLockStatus();
-  }, []);
+  }, [unlocked]);
 
   // 加载当前月份日记标记
   useEffect(() => {
@@ -139,14 +175,12 @@ export default function DiaryView({
           setTitle(d.title);
           setContent(d.content);
           setMood(d.mood);
-          setIsPrivate(d.is_private);
           setSavedAt(d.updated_at);
           setEntries((prev) => ({ ...prev, [d.day]: d }));
         } else {
           setTitle('');
           setContent('');
           setMood('');
-          setIsPrivate(false);
           setSavedAt(null);
         }
         setDirty(false);
@@ -191,6 +225,64 @@ export default function DiaryView({
     };
   }, [selected, lockPhase]);
 
+  // 当天日程（用于左侧素材区）
+  useEffect(() => {
+    if (lockPhase !== 'unlocked') return;
+    let cancelled = false;
+    const start = startOfDay(selected);
+    const end = addDays(start, 1);
+    api
+      .listEvents(start.toISOString(), end.toISOString())
+      .then((list) => {
+        if (!cancelled) setDayEvents(list);
+      })
+      .catch(() => {
+        if (!cancelled) setDayEvents([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedKey, lockPhase]);
+
+  useEffect(() => {
+    const q = diarySearch.trim().toLowerCase();
+    if (lockPhase !== 'unlocked' || !q) {
+      setSearchEntries([]);
+      setSearchingDiaries(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingDiaries(true);
+    api
+      .listDiaries('2000-01-01', '2100-12-31')
+      .then((list) => {
+        if (cancelled) return;
+        setSearchEntries(
+          list.filter((d) =>
+            `${d.title}\n${d.content}\n${d.mood}`.toLowerCase().includes(q),
+          ),
+        );
+      })
+      .catch(() => {
+        if (!cancelled) setSearchEntries([]);
+      })
+      .finally(() => {
+        if (!cancelled) setSearchingDiaries(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [diarySearch, lockPhase]);
+
+  // 离开页面时停止录音
+  useEffect(
+    () => () => {
+      if (timerRef.current) window.clearInterval(timerRef.current);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    },
+    [],
+  );
+
   const pastFragments = useMemo(
     () =>
       fragments
@@ -232,7 +324,6 @@ export default function DiaryView({
     content,
     mood,
     tags: [],
-    is_private: isPrivate,
   });
 
   // 自动保存
@@ -249,12 +340,11 @@ export default function DiaryView({
         content,
         mood,
         tags: [],
-        is_private: isPrivate,
       });
     }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, loading, lockPhase, selectedKey, title, content, mood, isPrivate]);
+  }, [dirty, loading, lockPhase, selectedKey, title, content, mood]);
 
   // 离开页面时兜底保存
   const latestRef = useRef({ day: selectedKey, payload: currentPayload(), dirty: false });
@@ -326,7 +416,6 @@ export default function DiaryView({
       setTitle('');
       setContent('');
       setMood('');
-      setIsPrivate(false);
       setDirty(false);
       setSavedAt(null);
       setConfirmDelete(false);
@@ -378,6 +467,24 @@ export default function DiaryView({
     }
   };
 
+  const copyDiary = async () => {
+    const text = [
+      title.trim() ? `# ${title.trim()}` : '',
+      mood ? `心情：${mood}` : '',
+      content,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    if (!text.trim()) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      setErr('复制失败，请检查剪贴板权限');
+    }
+  };
+
   const dayFragments = useMemo(
     () =>
       fragments
@@ -385,6 +492,138 @@ export default function DiaryView({
         .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at)),
     [fragments, selectedKey],
   );
+
+  const dayDueTodos = useMemo(
+    () =>
+      fragments
+        .filter(
+          (f) =>
+            !f.is_private &&
+            !f.deleted_at &&
+            f.cat === 'todo' &&
+            !!f.due_at &&
+            dateKey(new Date(f.due_at)) === selectedKey,
+        )
+        .sort((a, b) => +new Date(a.due_at!) - +new Date(b.due_at!)),
+    [fragments, selectedKey],
+  );
+
+  const insertText = (rawSnippet: string, replaceAll = false) => {
+    const snippet = rawSnippet.trim();
+    if (!snippet) return;
+    if (replaceAll) {
+      setContent(snippet);
+      setDirty(true);
+      setDraftInfo('');
+      return;
+    }
+    const ta = taRef.current;
+    const base = content;
+    const start = ta?.selectionStart ?? base.length;
+    const end = ta?.selectionEnd ?? base.length;
+    const before = base.slice(0, start);
+    const after = base.slice(end);
+    const lead = before && !before.endsWith('\n') ? '\n' : '';
+    const tail = after && !after.startsWith('\n') ? '\n' : '';
+    const insertion = `${lead}${snippet}${tail}`;
+    setContent(before + insertion + after);
+    setDirty(true);
+    setDraftInfo('');
+    const caret = (before + insertion).length;
+    window.requestAnimationFrame(() => {
+      ta?.focus();
+      ta?.setSelectionRange(caret, caret);
+    });
+  };
+
+  const runAssist = async (action: 'title' | 'organize' | 'continue' | 'question') => {
+    if (assistBusy) return;
+    if (!content.trim() && !title.trim()) {
+      setErr('先写一点内容再让我帮忙');
+      return;
+    }
+    setAssistBusy(action);
+    setErr('');
+    try {
+      const res: DiaryAssistResult = await api.assistDiary({
+        action,
+        day: selectedKey,
+        title,
+        content,
+      });
+      setAssistResult({ action, text: res.text, options: res.options });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '写作辅助失败');
+    } finally {
+      setAssistBusy(null);
+    }
+  };
+
+  const startRec = async () => {
+    if (recSec !== null || recBusy) return;
+    setErr('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const candidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const mime = candidates.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      chunksRef.current = [];
+      mr.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunksRef.current.push(ev.data);
+      };
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+        void transcribeRec(mr.mimeType || mime);
+      };
+      mediaRef.current = mr;
+      mr.start();
+      setRecSec(0);
+      timerRef.current = window.setInterval(() => {
+        setRecSec((s) => (s === null ? null : s + 1));
+      }, 1000);
+    } catch (e) {
+      setErr(
+        '无法访问麦克风：' + (e instanceof Error ? e.message : String(e)),
+      );
+    }
+  };
+
+  const stopRec = () => {
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    mediaRef.current?.stop();
+    mediaRef.current = null;
+  };
+
+  const transcribeRec = async (mime: string) => {
+    setRecSec(null);
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    if (!chunks.length) return;
+    setRecBusy(true);
+    try {
+      const type = mime || 'audio/webm';
+      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+      const blob = new Blob(chunks, { type });
+      const up = await api.uploadFile(blob, `diary-voice.${ext}`);
+      const res = await api.transcribeAudio(up.key);
+      if (res.configured && res.text) {
+        insertText(res.text);
+      } else {
+        setErr('还没有配置语音识别模型，请先到 设置 → AI 模型 配置 ASR');
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '语音转写失败');
+    } finally {
+      setRecBusy(false);
+    }
+  };
 
   const monthWrittenCount = useMemo(
     () =>
@@ -447,7 +686,7 @@ export default function DiaryView({
                 </button>
               </form>
               <p className="privacy-lock-note">
-                隐私密码与隐私空间共用；离开日记页后重新进入会再次验证。
+                隐私密码与隐私共用；离开日记页后重新进入会再次验证。
               </p>
             </>
           )}
@@ -459,7 +698,7 @@ export default function DiaryView({
   const hasCurrentDiary = !!entries[selectedKey];
 
   return (
-    <div className="diary-page">
+    <div className={'diary-page' + (focusMode ? ' focus-mode' : '')}>
       <div className="diary-top">
         <div>
           <div className="cal-kicker">日记 · JOURNAL</div>
@@ -484,6 +723,13 @@ export default function DiaryView({
             onClick={() => void goToDay(addDays(selected, 1))}
           >
             <Icon name="back" size={14} sw={2} style={{ transform: 'rotate(180deg)' }} />
+          </button>
+          <button
+            type="button"
+            className={'diary-focus-btn' + (focusMode ? ' on' : '')}
+            onClick={() => setFocusMode((v) => !v)}
+          >
+            {focusMode ? '退出专注' : '专注写作'}
           </button>
           <button
             type="button"
@@ -552,26 +798,120 @@ export default function DiaryView({
           </div>
           <div className="diary-month-stat">本月已写 {monthWrittenCount} 天</div>
 
+          <div className="diary-search">
+            <input
+              value={diarySearch}
+              placeholder="搜索日记…"
+              onChange={(e) => setDiarySearch(e.target.value)}
+            />
+            {diarySearch.trim() && (
+              <div className="diary-search-results">
+                {searchingDiaries ? (
+                  <div className="diary-context-empty">搜索中…</div>
+                ) : searchEntries.length === 0 ? (
+                  <div className="diary-context-empty">没有匹配的日记</div>
+                ) : (
+                  searchEntries.slice(0, 20).map((d) => (
+                    <button
+                      type="button"
+                      key={d.day}
+                      className="diary-search-item"
+                      onClick={() => {
+                        setDiarySearch('');
+                        void goToDay(parseKey(d.day));
+                      }}
+                    >
+                      <b>
+                        {d.day.slice(5)} · {d.title.trim() || '未命名日记'}
+                      </b>
+                      <span>{shortPreview(d)}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="diary-day-context">
             <div className="diary-context-h">
-              当天碎片
-              <span>{dayFragments.length}</span>
+              当天素材
+              <span>{dayFragments.length + dayEvents.length + dayDueTodos.length}</span>
             </div>
-            {dayFragments.length === 0 ? (
-              <div className="diary-context-empty">这一天没有碎片记录</div>
+            {dayFragments.length === 0 && dayEvents.length === 0 && dayDueTodos.length === 0 ? (
+              <div className="diary-context-empty">这一天没有可参考的素材</div>
             ) : (
-              dayFragments.slice(0, 8).map((f) => (
-                <button
-                  type="button"
-                  key={f.id}
-                  className="diary-frag"
-                  onClick={() => onOpenFragment?.(f)}
-                  title="查看碎片详情"
-                >
-                  <span className="time">{fmtShortTime(f.created_at)}</span>
-                  <span className="text">{f.summary || f.content}</span>
-                </button>
-              ))
+              <>
+                {dayFragments.slice(0, 8).map((f) => (
+                  <div className="diary-frag-row" key={f.id}>
+                    <button
+                      type="button"
+                      className="diary-frag"
+                      onClick={() => onOpenFragment?.(f)}
+                      title="查看碎片详情"
+                    >
+                      <span className="time">{fmtShortTime(f.created_at)}</span>
+                      <span className="text">{f.summary || f.content}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="diary-frag-add"
+                      title="引用到正文"
+                      onClick={() =>
+                        insertText(`> ${fmtShortTime(f.created_at)} ${f.summary || f.content}`)
+                      }
+                    >
+                      +
+                    </button>
+                  </div>
+                ))}
+                {dayEvents.map((ev) => {
+                  const text = `${ev.all_day ? '全天' : fmtShortTime(ev.start_at)} 日程 · ${
+                    ev.title
+                  }${ev.location ? `（${ev.location}）` : ''}`;
+                  return (
+                    <div className="diary-frag-row" key={`ev-${ev.id}-${ev.start_at}`}>
+                      <button
+                        type="button"
+                        className="diary-frag"
+                        onClick={() => insertText(`> ${text}`)}
+                        title="引用日程到正文"
+                      >
+                        <span className="time">{ev.all_day ? '全天' : fmtShortTime(ev.start_at)}</span>
+                        <span className="text">{ev.title}{ev.location ? ` · ${ev.location}` : ''}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="diary-frag-add"
+                        title="引用到正文"
+                        onClick={() => insertText(`> ${text}`)}
+                      >
+                        +
+                      </button>
+                    </div>
+                  );
+                })}
+                {dayDueTodos.map((t) => (
+                  <div className="diary-frag-row" key={`todo-${t.id}`}>
+                    <button
+                      type="button"
+                      className="diary-frag"
+                      onClick={() => insertText(`- [${t.done ? 'x' : ' '}] ${t.content}`)}
+                      title="引用待办到正文"
+                    >
+                      <span className="time">{fmtShortTime(t.due_at!)}</span>
+                      <span className="text">{t.content}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="diary-frag-add"
+                      title="引用到正文"
+                      onClick={() => insertText(`- [${t.done ? 'x' : ' '}] ${t.content}`)}
+                    >
+                      +
+                    </button>
+                  </div>
+                ))}
+              </>
             )}
           </div>
 
@@ -646,21 +986,126 @@ export default function DiaryView({
                 {m.k}
               </button>
             ))}
-            <label className="diary-private-toggle" title="私密日记标题和正文会加密保存">
-              <input
-                type="checkbox"
-                checked={isPrivate}
-                onChange={(e) => {
-                  setIsPrivate(e.target.checked);
-                  setDirty(true);
-                }}
-              />
-              <Icon name="lock" size={12} sw={1.8} />
-              私密日记
-            </label>
+            <span className="diary-encrypted-note" title="日记标题与正文在服务端加密保存">
+              <Icon name="lock" size={11} sw={1.8} />
+              已加密保护
+            </span>
           </div>
 
+          <div className="diary-prompt-row">
+            <span className="diary-prompt-label">今日一问</span>
+            <button
+              type="button"
+              className="diary-prompt-chip"
+              onClick={() => insertText(`【${PROMPTS[promptIdx]}】\n`)}
+              title="点击插入到正文"
+            >
+              {PROMPTS[promptIdx]}
+            </button>
+            <button
+              type="button"
+              className="diary-prompt-refresh"
+              onClick={() => setPromptIdx((i) => (i + 1) % PROMPTS.length)}
+            >
+              换一个
+            </button>
+          </div>
+
+          <div className="diary-toolbar">
+            <div className="diary-assist-btns">
+              {([
+                ['organize', '帮我理一理'],
+                ['title', '起个标题'],
+                ['continue', '续写一句'],
+                ['question', '反问一句'],
+              ] as const).map(([action, label]) => (
+                <button
+                  type="button"
+                  key={action}
+                  className="diary-tool-btn"
+                  disabled={!!assistBusy}
+                  onClick={() => void runAssist(action)}
+                >
+                  <Icon name="spark" size={11} sw={1.7} />
+                  {assistBusy === action ? '处理中…' : label}
+                </button>
+              ))}
+            </div>
+            <div className="diary-tool-right">
+              <button
+                type="button"
+                className={'diary-tool-btn' + (recSec !== null ? ' recording' : '')}
+                disabled={recBusy}
+                title="语音输入到正文（需要配置 ASR 模型）"
+                onClick={() => (recSec !== null ? stopRec() : void startRec())}
+              >
+                <Icon name="mic" size={12} sw={1.7} />
+                {recBusy
+                  ? '转写中…'
+                  : recSec !== null
+                    ? `停止录音 ${recSec}s`
+                    : '语音输入'}
+              </button>
+            </div>
+          </div>
+
+          {assistResult && (
+            <div className="diary-assist-panel">
+              <div className="diary-assist-h">
+                <Icon name="spark" size={12} sw={1.7} />
+                {assistResult.action === 'title'
+                  ? '可选标题'
+                  : assistResult.action === 'organize'
+                    ? '整理后的版本'
+                    : assistResult.action === 'continue'
+                      ? '续写建议'
+                      : '一个追问'}
+              </div>
+              {assistResult.options ? (
+                <div className="diary-assist-options">
+                  {assistResult.options.map((opt) => (
+                    <button
+                      type="button"
+                      key={opt}
+                      onClick={() => {
+                        setTitle(opt);
+                        setDirty(true);
+                        setAssistResult(null);
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="diary-assist-text">{assistResult.text}</div>
+              )}
+              <div className="diary-assist-actions">
+                {!assistResult.options && (
+                  <button
+                    type="button"
+                    className="primary"
+                    onClick={() => {
+                      if (assistResult.action === 'organize') {
+                        insertText(assistResult.text || '', true);
+                      } else {
+                        insertText(assistResult.text || '');
+                      }
+                      setAssistResult(null);
+                    }}
+                  >
+                    {assistResult.action === 'organize' ? '替换正文' : '插入正文'}
+                  </button>
+                )}
+                <button type="button" onClick={() => setAssistResult(null)}>
+                  放弃
+                </button>
+              </div>
+            </div>
+          )}
+
           <textarea
+            ref={taRef}
             className="diary-textarea"
             value={content}
             placeholder="今天过得怎么样？写下想留下的一点…"
@@ -668,6 +1113,21 @@ export default function DiaryView({
               setContent(e.target.value);
               setDirty(true);
               setDraftInfo('');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Tab' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                e.preventDefault();
+                const ta = e.currentTarget;
+                const start = ta.selectionStart;
+                const end = ta.selectionEnd;
+                const next = content.slice(0, start) + '  ' + content.slice(end);
+                setContent(next);
+                setDirty(true);
+                setDraftInfo('');
+                window.requestAnimationFrame(() => {
+                  ta.selectionStart = ta.selectionEnd = start + 2;
+                });
+              }
             }}
           />
 
@@ -678,6 +1138,14 @@ export default function DiaryView({
             </span>
             {err && <span className="diary-err">{err}</span>}
             <div className="diary-foot-actions">
+              <button
+                type="button"
+                className="diary-copy-btn"
+                disabled={!content.trim() && !title.trim()}
+                onClick={() => void copyDiary()}
+              >
+                {copied ? '已复制' : '复制日记'}
+              </button>
               {hasCurrentDiary && (
                 <button
                   type="button"

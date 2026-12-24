@@ -454,17 +454,21 @@ pub async fn generate_for_day(
     Ok(items.len())
 }
 
-/// 读取最近一期已生成的「昨日重温」（由定时任务生成，不在打开页面时即时选品）
+/// 读取昨天已生成的「昨日重温」（由定时任务生成，不在打开页面时即时选品）；
+/// 如果昨天还没生成或昨天没有可重温内容，返回空，不拿更早的旧重温冒充“昨日”。
 async fn daily_review(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
 ) -> AppResult<Json<serde_json::Value>> {
-    let latest: Option<NaiveDate> =
-        sqlx::query_scalar("SELECT max(day) FROM daily_reviews WHERE user_id = $1")
-            .bind(user_id)
-            .fetch_one(&state.pool)
-            .await?;
-    let Some(day) = latest else {
+    let target_day = Local::now().date_naive() - Duration::days(1);
+    let exists: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT day FROM daily_reviews WHERE user_id = $1 AND day = $2 LIMIT 1",
+    )
+    .bind(user_id)
+    .bind(target_day)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(day) = exists else {
         return Ok(Json(json!({
             "day": null,
             "period_kind": "daily",

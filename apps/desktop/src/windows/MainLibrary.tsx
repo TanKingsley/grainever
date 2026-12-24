@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { api, ApiError, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type Project, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { api, ApiError, clearPrivacyToken, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type Project, type ProjectSearchHit, type CalendarEventSearchHit, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
@@ -29,16 +29,16 @@ import ReviewCard from '../components/ReviewCard';
 import { MiniSelect } from '../components/MiniSelect';
 import ProjectManager from '../components/ProjectManager';
 import DiaryView from '../components/DiaryView';
+import PrivacyLockGate from '../components/PrivacyLockGate';
+import { defaultShortcuts, loadShortcuts, matchesShortcut, shortcutLabel, toTauriShortcut, type ShortcutMap } from '../lib/shortcuts';
 
 type View = 'timeline' | 'search' | 'topics' | 'diary' | 'calendar' | 'weekly' | 'privacy';
 
 const PRIMARY_NAV: { k: View; icon: IconName; t: string }[] = [
   { k: 'timeline', icon: 'fragments', t: '碎片' },
-  { k: 'topics', icon: 'tag', t: '主题' },
-  { k: 'diary', icon: 'book', t: '日记' },
   { k: 'calendar', icon: 'calendar', t: '日历' },
+  { k: 'topics', icon: 'tag', t: '主题' },
   { k: 'weekly', icon: 'chart', t: '报告' },
-  { k: 'privacy', icon: 'lock', t: '隐私' },
 ];
 
 const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
@@ -165,6 +165,15 @@ export default function MainLibrary() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectFilter, setProjectFilter] = useState<string | null>(null);
   const [diaryFocusDay, setDiaryFocusDay] = useState<string | null>(null);
+  const [privacyUnlocked, setPrivacyUnlocked] = useState(false);
+  const [privacyNavOpen, setPrivacyNavOpen] = useState(() => {
+    try {
+      return localStorage.getItem('grainever-privacy-nav-open-v2') === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(() => loadShortcuts());
   const [diaryEntryEnabled, setDiaryEntryEnabled] = useState(true);
   const [projectSummary, setProjectSummary] = useState<ProjectSummary | null>(null);
   const [projectSummaryLoading, setProjectSummaryLoading] = useState(false);
@@ -180,12 +189,16 @@ export default function MainLibrary() {
   const [projectChatBusy, setProjectChatBusy] = useState(false);
   const [projectChatErr, setProjectChatErr] = useState('');
   const [projectChatCollapsed, setProjectChatCollapsed] = useState(false);
+  const [projectChatLoading, setProjectChatLoading] = useState(false);
+  const [projectChatClearConfirm, setProjectChatClearConfirm] = useState(false);
   const projectChatEndRef = useRef<HTMLDivElement>(null);
   const [topicFilter, setTopicFilter] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [submitted, setSubmitted] = useState('');
   const [hits, setHits] = useState<Fragment[]>([]);
+  const [projectHits, setProjectHits] = useState<ProjectSearchHit[]>([]);
+  const [eventHits, setEventHits] = useState<CalendarEventSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [hitCat, setHitCat] = useState<Category | 'all'>('all');
   const [answer, setAnswer] = useState<{ text: string; source: string; semantic: boolean; memories?: number } | null>(null);
@@ -258,7 +271,7 @@ export default function MainLibrary() {
       const list = await api.listFragments();
       applyList(list);
       setError('');
-      void cacheReplaceFragments(list);
+      void cacheReplaceFragments(list.filter((f) => !f.is_private));
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载失败，请确认服务端已启动');
     } finally {
@@ -501,17 +514,17 @@ export default function MainLibrary() {
     }, 60);
   };
 
-  // ⌘K / Ctrl+K：打开命令面板（搜索 / 跳转 / 快捷操作）
+  // 打开命令面板（默认 ⌘K / Ctrl+K，可在设置中自定义）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (matchesShortcut(e, shortcuts.commandPalette)) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [shortcuts.commandPalette]);
 
   // 托盘菜单「记一条碎片」→ 回到时间线并聚焦底部悬浮输入栏
   useEffect(() => {
@@ -713,14 +726,20 @@ export default function MainLibrary() {
     setHitRange('all');
     setSearching(true);
     setAnswer(null);
+    setProjectHits([]);
+    setEventHits([]);
     try {
       const res = await api.ask(text);
       setHits(res.hits);
+      setProjectHits(res.projects ?? []);
+      setEventHits(res.events ?? []);
       setAnswer({ text: res.answer, source: res.answer_source, semantic: res.semantic, memories: res.memories_used ?? 0 });
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : '检索失败');
       setHits([]);
+      setProjectHits([]);
+      setEventHits([]);
       setAnswer({ text: '检索失败，请确认服务端已启动。', source: 'template', semantic: false });
     } finally {
       setSearching(false);
@@ -1343,7 +1362,55 @@ export default function MainLibrary() {
     setProjectChatInput('');
     setProjectChatErr('');
     setProjectChatCollapsed(false);
+    setProjectChatClearConfirm(false);
   }, [projectFilter]);
+
+  useEffect(() => {
+    if (!projectFilter) {
+      setProjectChatLoading(false);
+      return;
+    }
+    const pid = projectFilter;
+    let cancelled = false;
+    setProjectChatLoading(true);
+    api
+      .listProjectChat(pid)
+      .then((rows) => {
+        if (cancelled) return;
+        const messages: ProjectChatMessage[] = rows.map((r) => ({
+          role: r.role === 'assistant' ? 'assistant' : 'user',
+          text: r.content,
+          sources: Array.isArray(r.sources) ? r.sources : [],
+          source: r.answer_source ?? undefined,
+        }));
+        setProjectChats((prev) => ({ ...prev, [pid]: messages }));
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setProjectChatLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectFilter]);
+
+  const clearProjectChat = async () => {
+    const pid = projectFilter;
+    if (!pid || projectChatBusy) return;
+    if (!projectChatClearConfirm) {
+      setProjectChatClearConfirm(true);
+      window.setTimeout(() => setProjectChatClearConfirm(false), 3000);
+      return;
+    }
+    try {
+      await api.clearProjectChat(pid);
+      setProjectChats((prev) => ({ ...prev, [pid]: [] }));
+      setProjectChatClearConfirm(false);
+      setProjectChatErr('');
+    } catch (e) {
+      setProjectChatErr(e instanceof Error ? e.message : '清空历史失败');
+    }
+  };
 
   useEffect(() => {
     projectChatEndRef.current?.scrollIntoView({ block: 'end' });
@@ -1352,7 +1419,7 @@ export default function MainLibrary() {
   const sendProjectQuestion = async (preset?: string) => {
     const pid = projectFilter;
     const q = (preset ?? projectChatInput).trim();
-    if (!pid || !q || projectChatBusy) return;
+    if (!pid || !q || projectChatBusy || projectChatLoading) return;
     setProjectChatInput('');
     setProjectChatErr('');
     setProjectChatBusy(true);
@@ -1483,7 +1550,7 @@ export default function MainLibrary() {
             <span className="en">GET STARTED</span>
           </div>
           <ol className="inspector-guide">
-            <li>点顶部「记一条」或按 Alt+Space 让宠物帮你记</li>
+            <li>点顶部「记一条」或按 {shortcutLabel(shortcuts.pet)} 让宠物帮你记</li>
             <li>AI 会自动生成摘要、归属、标签与待办</li>
             <li>记录多了之后，这里会出现主题索引，左下角会显示记录热力</li>
           </ol>
@@ -1683,10 +1750,11 @@ export default function MainLibrary() {
     { id: 'todo', icon: 'check', label: '查看待办', run: () => { setView('timeline'); setCatFilter('todo'); setTopicFilter(null); } },
     { id: 'topics', icon: 'tag', label: '打开主题', run: () => setView('topics') },
     { id: 'calendar', icon: 'calendar', label: '打开日历', run: () => setView('calendar') },
+    { id: 'diary', icon: 'book', label: '打开日记', run: () => setView('diary') },
     { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
     { id: 'privacy', icon: 'lock', label: '打开隐私', run: () => setView('privacy') },
     { id: 'settings', icon: 'settings', label: '打开设置', run: () => setSettingsOpen(true) },
-    { id: 'pet', icon: 'spark', label: '唤出 / 隐藏桌面宠物', hint: 'Alt+Space', run: () => togglePet() },
+    { id: 'pet', icon: 'spark', label: '唤出 / 隐藏桌面宠物', hint: shortcutLabel(shortcuts.pet), run: () => togglePet() },
   ];
 
   const handleCaptureCreate = (f: Fragment) => {
@@ -1702,6 +1770,56 @@ export default function MainLibrary() {
       setView('timeline');
     }
     window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
+  };
+
+  useEffect(() => {
+    if (view === 'diary' || view === 'privacy') return;
+    if (privacyUnlocked) {
+      setPrivacyUnlocked(false);
+      clearPrivacyToken();
+      void reload();
+    }
+  }, [view, privacyUnlocked]);
+
+  useEffect(() => {
+    if (privacyUnlocked) void reload();
+  }, [privacyUnlocked]);
+
+  const lockPrivacySession = () => {
+    setPrivacyUnlocked(false);
+    clearPrivacyToken();
+    void reload();
+  };
+  useEffect(() => {
+    const sync = () => setShortcuts(loadShortcuts());
+    window.addEventListener('grainever-shortcuts-changed', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('grainever-shortcuts-changed', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    const saved = loadShortcuts();
+    if (saved.pet !== defaultShortcuts().pet) {
+      void invoke('set_pet_global_shortcut', { shortcut: toTauriShortcut(saved.pet) }).catch(
+        () => undefined,
+      );
+    }
+  }, []);
+
+
+  const togglePrivacyNav = () => {
+    setPrivacyNavOpen((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem('grainever-privacy-nav-open-v2', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
   };
 
   const showInspector =
@@ -1741,11 +1859,46 @@ export default function MainLibrary() {
             >
               <Icon name={it.icon} size={16} sw={1.6} />
               {it.t}
-              {it.k === 'privacy' && privateFrags.length ? <span className="n">{privateFrags.length}</span> : null}
             </span>
           ))}
 
+          <div className={'dk-nav-group' + (privacyNavOpen ? ' open' : '')}>
+            <button type="button" className="dk-nav-parent" onClick={togglePrivacyNav}>
+              <Icon name="lock" size={16} sw={1.6} />
+              隐私
+              <span className="chev">
+                <Icon name="chev" size={12} sw={2} />
+              </span>
+            </button>
+            {privacyNavOpen && (
+              <div className="dk-nav-children">
+                <span
+                  className={'it' + (view === 'privacy' ? ' on' : '')}
+                  onClick={() => setView('privacy')}
+                >
+                  <Icon name="fragments" size={15} sw={1.6} />
+                  碎片
+                  {privateFrags.length ? <span className="n">{privateFrags.length}</span> : null}
+                </span>
+                <span
+                  className={'it' + (view === 'diary' ? ' on' : '')}
+                  onClick={() => setView('diary')}
+                >
+                  <Icon name="book" size={15} sw={1.6} />
+                  日记
+                </span>
+              </div>
+            )}
+          </div>
         </nav>
+
+        <span
+          className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Icon name="settings" size={15} sw={1.6} />
+          设置
+        </span>
 
         <div className="dk-side-sep" />
         <div className="dk-side-h">分类</div>
@@ -1817,14 +1970,6 @@ export default function MainLibrary() {
           </button>
         )}
 
-        <span
-          className={'dk-settings-link' + (settingsOpen ? ' on' : '')}
-          onClick={() => setSettingsOpen(true)}
-        >
-          <Icon name="settings" size={15} sw={1.6} />
-          设置
-        </span>
-
         <div className="dk-streak">
           <div className="t">
             <Icon name="chart" size={14} />
@@ -1885,10 +2030,10 @@ export default function MainLibrary() {
                     }
                   }}
                 />
-                <span className="kbd-hint">⌘K</span>
+                <span className="kbd-hint">{shortcutLabel(shortcuts.commandPalette)}</span>
               </div>
               <div className="topbar-actions">
-                <button className="dk-icon-btn" title="唤出宠物（Alt+Space）" onClick={togglePet}>
+                <button className="dk-icon-btn" title={`唤出宠物（${shortcutLabel(shortcuts.pet)}）`} onClick={togglePet}>
                   <Icon name="spark" size={15} sw={1.6} />
                 </button>
                 <button
@@ -2199,14 +2344,28 @@ export default function MainLibrary() {
                           <span className="dot" style={{ background: proj?.color ?? 'var(--pine)' }} />
                           项目问答
                         </div>
-                        <button
-                          type="button"
-                          className="pc-collapse-btn"
-                          title="收起项目问答"
-                          onClick={() => setProjectChatCollapsed(true)}
-                        >
-                          收起
-                        </button>
+                        <span className="pc-head-actions">
+                          {projectChatMessages.length > 0 && (
+                            <button
+                              type="button"
+                              className={
+                                'pc-clear-btn' + (projectChatClearConfirm ? ' confirm' : '')
+                              }
+                              title="清空项目问答历史"
+                              onClick={() => void clearProjectChat()}
+                            >
+                              {projectChatClearConfirm ? '确认清空？' : '清空'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="pc-collapse-btn"
+                            title="收起项目问答"
+                            onClick={() => setProjectChatCollapsed(true)}
+                          >
+                            收起
+                          </button>
+                        </span>
                       </div>
                       <div className="pc-sub">{proj?.name ?? '项目'}</div>
                     </div>
@@ -2215,7 +2374,7 @@ export default function MainLibrary() {
                         <button
                           key={q}
                           type="button"
-                          disabled={projectChatBusy}
+                          disabled={projectChatBusy || projectChatLoading}
                           onClick={() => void sendProjectQuestion(q)}
                         >
                           {q}
@@ -2223,7 +2382,12 @@ export default function MainLibrary() {
                       ))}
                     </div>
                     <div className="pc-messages">
-                      {projectChatMessages.length === 0 ? (
+                      {projectChatLoading ? (
+                        <div className="pc-empty">
+                          <Icon name="spark" size={18} sw={1.6} />
+                          <b>正在加载项目问答历史…</b>
+                        </div>
+                      ) : projectChatMessages.length === 0 ? (
                         <div className="pc-empty">
                           <Icon name="spark" size={18} sw={1.6} />
                           <b>问问关于「{proj?.name ?? '项目'}」的事</b>
@@ -2267,6 +2431,7 @@ export default function MainLibrary() {
                       <textarea
                         rows={1}
                         value={projectChatInput}
+                        disabled={projectChatLoading}
                         placeholder="针对这个项目提问，例如：总结一下目前的结论…"
                         onChange={(e) => setProjectChatInput(e.target.value)}
                         onKeyDown={(e) => {
@@ -2280,7 +2445,7 @@ export default function MainLibrary() {
                       <button
                         type="button"
                         className="cal-primary-btn"
-                        disabled={!projectChatInput.trim() || projectChatBusy}
+                        disabled={!projectChatInput.trim() || projectChatBusy || projectChatLoading}
                         onClick={() => void sendProjectQuestion()}
                       >
                         {projectChatBusy ? '思考中…' : '发送'}
@@ -2367,6 +2532,67 @@ export default function MainLibrary() {
                       <p>{answer ? answer.text : searching ? '正在翻找你的碎片…' : ''}</p>
                     </div>
 
+                    {projectHits.length > 0 && (
+                      <div className="dk-search-section">
+                        <div className="dk-hits-h">相关项目 · {projectHits.length} 个</div>
+                        <div className="dk-search-projects">
+                          {projectHits.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              className="dk-search-project"
+                              onClick={() => {
+                                setProjectFilter(p.id);
+                                setCatFilter(null);
+                                setTopicFilter(null);
+                                setKindFilter('all');
+                                setView('timeline');
+                              }}
+                            >
+                              <span className="dot" style={{ background: p.color }} />
+                              <span className="name">{p.name}</span>
+                              <span className="cnt num-mono">{p.fragment_count} 条</span>
+                              {p.description && <span className="desc">{p.description}</span>}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {eventHits.length > 0 && (
+                      <div className="dk-search-section">
+                        <div className="dk-hits-h">相关日程 · {eventHits.length} 项</div>
+                        <div className="dk-search-events">
+                          {eventHits.map((e) => {
+                            const d = new Date(e.start_at);
+                            const p = (n: number) => String(n).padStart(2, '0');
+                            const dayKey = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+                            return (
+                              <button
+                                key={e.id}
+                                type="button"
+                                className="dk-search-event"
+                                onClick={() => {
+                                  setCalendarFocus({
+                                    date: dayKey,
+                                    eventId: e.id,
+                                    nonce: Date.now(),
+                                  });
+                                  setView('calendar');
+                                }}
+                              >
+                                <span className="when num-mono">
+                                  {e.all_day ? '全天' : `${fmtDate(e.start_at)} ${fmtTime(e.start_at)}`}
+                                </span>
+                                <span className="title">{e.title}</span>
+                                {e.location && <span className="loc">{e.location}</span>}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="dk-hits-h">
                       命中碎片 · {filteredHits.length} 条
                     </div>
@@ -2436,13 +2662,17 @@ export default function MainLibrary() {
           <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
         )}
 
-        {view === 'diary' && (
-          <DiaryView
-            fragments={normal}
-            initialDay={diaryFocusDay}
-            onOpenFragment={(f) => setDetailId(f.id)}
-          />
-        )}
+        {view === 'diary' &&
+          (privacyUnlocked ? (
+            <DiaryView
+              fragments={normal}
+              initialDay={diaryFocusDay}
+              onOpenFragment={(f) => setDetailId(f.id)}
+              unlocked
+            />
+          ) : (
+            <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+          ))}
 
         {view === 'calendar' && (
           <CalendarView
@@ -2479,15 +2709,21 @@ export default function MainLibrary() {
 
         {view === 'privacy' && (
           <>
-            {pageTop('隐私', '敏感内容只留在这里：不进入碎片、AI 与报告')}
-            <PrivacyView
-              fragments={active}
-              onOpen={(f) => {
-                setDetailReview(null);
-                setDetailId(f.id);
-              }}
-              onChanged={() => void reload()}
-            />
+            {pageTop('碎片', '隐私 · 私密内容只留在这里：不进入公开碎片、AI 与报告')}
+            {privacyUnlocked ? (
+              <PrivacyView
+                fragments={active}
+                onOpen={(f) => {
+                  setDetailReview(null);
+                  setDetailId(f.id);
+                }}
+                onChanged={() => void reload()}
+                unlocked
+                onLockNow={lockPrivacySession}
+              />
+            ) : (
+              <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+            )}
           </>
         )}
 

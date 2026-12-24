@@ -1,4 +1,5 @@
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
@@ -6,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::auth::CurrentUser;
+use crate::auth::{require_privacy, CurrentUser};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -18,6 +19,7 @@ pub fn router() -> Router<AppState> {
             get(get_diary).put(save_diary).delete(delete_diary),
         )
         .route("/api/v1/diaries/{day}/generate-draft", post(generate_draft))
+        .route("/api/v1/diary-assist", post(diary_assist))
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -40,8 +42,11 @@ fn parse_day(day: &str) -> AppResult<NaiveDate> {
 }
 
 fn decrypt_row(state: &AppState, row: &mut DiaryRow) {
-    if row.is_private {
+    // 所有日记标题和正文都加密保存；decrypt_str 对历史明文记录会原样返回
+    if !row.title.is_empty() {
         row.title = state.cipher.decrypt_str(&row.title);
+    }
+    if !row.content.is_empty() {
         row.content = state.cipher.decrypt_str(&row.content);
     }
 }
@@ -68,8 +73,10 @@ struct DiaryListQuery {
 async fn list_diaries(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Query(q): Query<DiaryListQuery>,
 ) -> AppResult<Json<Vec<DiaryRow>>> {
+    require_privacy(&state, user_id, &headers).await?;
     let today = Local::now().date_naive();
     let from = match q.from.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(s) => parse_day(s)?,
@@ -98,8 +105,10 @@ async fn list_diaries(
 async fn get_diary(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(day): Path<String>,
 ) -> AppResult<Json<Option<DiaryRow>>> {
+    require_privacy(&state, user_id, &headers).await?;
     let day = parse_day(&day)?;
     let mut row = sqlx::query_as::<_, DiaryRow>(
         "SELECT * FROM diaries WHERE user_id = $1 AND day = $2",
@@ -131,9 +140,11 @@ struct DiaryInput {
 async fn save_diary(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(day): Path<String>,
     Json(body): Json<DiaryInput>,
 ) -> AppResult<Json<DiaryRow>> {
+    require_privacy(&state, user_id, &headers).await?;
     let day = parse_day(&day)?;
     let mut existing = sqlx::query_as::<_, DiaryRow>(
         "SELECT * FROM diaries WHERE user_id = $1 AND day = $2",
@@ -178,19 +189,13 @@ async fn save_diary(
         .filter(|t| !t.is_empty())
         .take(8)
         .collect();
-    let is_private = body
-        .is_private
-        .or_else(|| existing.as_ref().map(|r| r.is_private))
-        .unwrap_or(false);
-
-    let (stored_title, stored_content) = if is_private {
-        (
-            state.cipher.encrypt_str(&title),
-            state.cipher.encrypt_str(&content),
-        )
-    } else {
-        (title, content)
-    };
+    // 日记整体属于隐私内容：无论客户端是否传 is_private，都强制加密存储
+    let _ = body.is_private;
+    let is_private = true;
+    let (stored_title, stored_content) = (
+        state.cipher.encrypt_str(&title),
+        state.cipher.encrypt_str(&content),
+    );
 
     let mut row = sqlx::query_as::<_, DiaryRow>(
         "INSERT INTO diaries (user_id, day, title, content, mood, tags, is_private)
@@ -220,8 +225,10 @@ async fn save_diary(
 async fn delete_diary(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(day): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    require_privacy(&state, user_id, &headers).await?;
     let day = parse_day(&day)?;
     let res = sqlx::query("DELETE FROM diaries WHERE user_id = $1 AND day = $2")
         .bind(user_id)
@@ -237,8 +244,10 @@ async fn delete_diary(
 async fn generate_draft(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(day): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    require_privacy(&state, user_id, &headers).await?;
     let day = parse_day(&day)?;
     let (start, end) = local_day_bounds(day)?;
 
@@ -388,4 +397,75 @@ async fn generate_draft(
             "todos": due_todo_rows.len(),
         }
     })))
+}
+
+
+#[derive(Deserialize)]
+struct DiaryAssistReq {
+    action: String,
+    #[serde(default)]
+    day: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+async fn diary_assist(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
+    Json(body): Json<DiaryAssistReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    require_privacy(&state, user_id, &headers).await?;
+    let action = body.action.trim();
+    if !["title", "organize", "continue", "question"].contains(&action) {
+        return Err(AppError::BadRequest("不支持的日记辅助操作".into()));
+    }
+    let title = body.title.unwrap_or_default().trim().to_string();
+    let content = body.content.unwrap_or_default().trim().to_string();
+    if content.is_empty() && title.is_empty() {
+        return Err(AppError::BadRequest("先写一点内容再让我帮忙".into()));
+    }
+    let day = body
+        .day
+        .as_deref()
+        .and_then(|d| parse_day(d).ok());
+    let day_label = match day {
+        Some(d) => format!("{}年{}月{}日", d.year(), d.month(), d.day()),
+        None => format!("{}年{}月{}日", Local::now().year(), Local::now().month(), Local::now().day()),
+    };
+    let llm_arc = state.llm_for(user_id).await;
+    if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
+        match llm.diary_assist(action, &day_label, &title, &content).await {
+            Ok(v) => {
+                tracing::info!("[日记辅助] action={action} 完成");
+                return Ok(Json(v));
+            }
+            Err(e) => tracing::warn!("[日记辅助] 模型调用失败，使用兜底: {e}"),
+        }
+    }
+    // 无模型 / 调用失败时兜底
+    let base = content
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(&title)
+        .trim()
+        .chars()
+        .take(12)
+        .collect::<String>();
+    let base = if base.is_empty() { "今天".to_string() } else { base };
+    let out = match action {
+        "title" => serde_json::json!({
+            "options": [
+                base.clone(),
+                format!("{base} · 随记"),
+                format!("{}月{}日的小记", Local::now().month(), Local::now().day()),
+            ]
+        }),
+        "organize" => serde_json::json!({ "text": content }),
+        "continue" => serde_json::json!({ "text": "写到这里，也想把此刻的心情再留一会儿。" }),
+        _ => serde_json::json!({ "text": "今天最想记住的是哪一个瞬间？" }),
+    };
+    Ok(Json(out))
 }

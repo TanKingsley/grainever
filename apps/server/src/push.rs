@@ -20,8 +20,12 @@ pub async fn load_settings_map(
     pool: &sqlx::PgPool,
     user_id: Uuid,
 ) -> anyhow::Result<HashMap<String, String>> {
+    // 调度器与报告计划同时读取 push / report / review / briefing 相关配置和运行标记
     let rows = sqlx::query(
-        "SELECT key, value FROM user_settings WHERE user_id = $1 AND key LIKE 'push.%'",
+        "SELECT key, value FROM user_settings
+         WHERE user_id = $1
+           AND (key LIKE 'push.%' OR key LIKE 'report.%'
+                OR key LIKE 'review.%' OR key LIKE 'briefing.%')",
     )
     .bind(user_id)
     .fetch_all(pool)

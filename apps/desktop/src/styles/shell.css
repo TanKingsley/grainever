@@ -3487,3 +3487,472 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* 侧栏：隐私空间分组 */
+.dk-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dk-nav-parent {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+}
+.dk-nav-parent:hover {
+  background: rgba(253, 253, 251, 0.7);
+}
+.dk-nav-parent .chev {
+  margin-left: auto;
+  display: inline-flex;
+  color: var(--ink-muted);
+  transition: transform 0.15s ease;
+}
+.dk-nav-group.open .dk-nav-parent .chev {
+  transform: rotate(90deg);
+}
+.dk-nav-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 15px;
+  padding-left: 8px;
+  border-left: 1px solid var(--hairline);
+}
+.dk-nav-children .it {
+  padding: 7px 10px;
+  font-size: 12.5px;
+  gap: 8px;
+}
+.dk-nav-children .it .n {
+  margin-left: auto;
+}
+.diary-encrypted-note {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
+
+/* 隐私空间折叠标题：暗色主题下避免白色 hover 背景 */
+.dk-nav-parent:hover,
+.dk-nav-parent:focus-visible {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+  outline: none;
+}
+.dk-nav-parent:active {
+  background: var(--pine-soft);
+  color: var(--pine);
+}
+
+/* 设置入口移到隐私空间下方，并适配主题 hover */
+.dk-nav + .dk-settings-link {
+  margin-top: 6px;
+}
+.dk-settings-link:hover,
+.dk-settings-link.on {
+  background: var(--bg-hover) !important;
+  color: var(--pine);
+}
+
+/* 项目问答：历史记录操作 */
+.pc-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pc-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 2px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.pc-clear-btn:hover {
+  color: var(--cat-todo);
+  background: var(--cat-todo-soft);
+}
+.pc-clear-btn.confirm {
+  color: var(--on-accent, #fff);
+  background: var(--cat-todo);
+  font-weight: 600;
+}
+
+/* 智能检索：项目与日程结果分组 */
+.dk-search-section {
+  margin-top: 14px;
+}
+.dk-search-projects,
+.dk-search-events {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dk-search-project,
+.dk-search-event {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.dk-search-project:hover,
+.dk-search-event:hover {
+  border-color: var(--pine);
+  background: var(--bg-hover);
+}
+.dk-search-project .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dk-search-project .name,
+.dk-search-event .title {
+  font-weight: 600;
+  color: var(--ink-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dk-search-project .cnt {
+  font-size: 10px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.dk-search-project .desc,
+.dk-search-event .loc {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.dk-search-event .when {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--pine);
+}
+
+/* 日记编辑增强：工具栏 / 素材插入 / 专注模式 */
+.diary-focus-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.diary-focus-btn:hover,
+.diary-focus-btn.on {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-frag-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+}
+.diary-frag-row .diary-frag {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.diary-frag-add {
+  width: 22px;
+  height: 22px;
+  margin-top: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.diary-frag-add:hover {
+  color: var(--pine);
+  border-color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.diary-assist-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.diary-tool-right {
+  margin-left: auto;
+}
+.diary-tool-btn {
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.diary-tool-btn:hover:not(:disabled) {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-tool-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.diary-tool-btn.recording {
+  border-color: var(--cat-todo);
+  color: var(--cat-todo);
+  background: var(--cat-todo-soft);
+}
+.diary-assist-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--bg-hover);
+}
+.diary-assist-h {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--pine);
+}
+.diary-assist-text {
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.diary-assist-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.diary-assist-options button {
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  border-radius: 999px;
+  background: var(--bg-surface-solid, var(--card));
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+.diary-assist-options button:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-assist-actions {
+  display: flex;
+  gap: 6px;
+}
+.diary-assist-actions button {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.diary-assist-actions button.primary {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: var(--on-accent, #fff);
+  font-weight: 600;
+}
+.diary-assist-actions button:hover:not(.primary) {
+  color: var(--ink-primary);
+  background: var(--bg-hover);
+}
+.diary-page.focus-mode .diary-side {
+  display: none;
+}
+.diary-page.focus-mode .diary-layout {
+  justify-content: center;
+}
+.diary-page.focus-mode .diary-editor {
+  max-width: 900px;
+  width: 100%;
+  margin: 0 auto;
+}
+.diary-page.focus-mode .diary-textarea {
+  font-size: 15.5px;
+  line-height: 2.1;
+}
+
+/* 日记：今日一问 / 搜索 / 复制 */
+.diary-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.diary-prompt-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  letter-spacing: 0.04em;
+}
+.diary-prompt-chip {
+  border: 1px dashed var(--hairline-strong, var(--hairline));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  padding: 3px 9px;
+  cursor: pointer;
+  max-width: 100%;
+  text-align: left;
+}
+.diary-prompt-chip:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-prompt-refresh {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.diary-prompt-refresh:hover {
+  color: var(--pine);
+}
+.diary-search {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 0 2px;
+}
+.diary-search input {
+  width: 100%;
+  height: 28px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 0 8px;
+  outline: none;
+}
+.diary-search input:focus {
+  border-color: var(--pine);
+}
+.diary-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 160px;
+  overflow-y: auto;
+}
+.diary-search-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 5px;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+.diary-search-item:hover {
+  background: var(--bg-hover);
+}
+.diary-search-item b {
+  font-size: 10px;
+  color: var(--pine);
+  font-weight: 600;
+}
+.diary-search-item span {
+  font-size: 10px;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diary-copy-btn {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.diary-copy-btn:hover:not(:disabled) {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.diary-copy-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}

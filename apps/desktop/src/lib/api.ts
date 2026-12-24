@@ -9,6 +9,17 @@ export const DEFAULT_API_BASE = (
 const TOKEN_KEY = 'grainever-token';
 const DEVICE_KEY = 'grainever-device-id';
 
+// 隐私会话令牌：仅保存在内存中，离开隐私区域或重启应用即失效
+let privacyToken: string | null = null;
+
+export function setPrivacyToken(token: string | null) {
+  privacyToken = token;
+}
+
+export function clearPrivacyToken() {
+  privacyToken = null;
+}
+
 function readApiBase(): string {
   try {
     const saved = localStorage.getItem(API_BASE_KEY);
@@ -84,8 +95,11 @@ export function setDeviceId(id: string | null) {
 }
 
 function authHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
   const t = getToken();
-  return t ? { Authorization: `Bearer ${t}` } : {};
+  if (t) headers.Authorization = `Bearer ${t}`;
+  if (privacyToken) headers['X-Privacy-Token'] = privacyToken;
+  return headers;
 }
 
 export function fileUrl(relPath: string): string {
@@ -157,6 +171,28 @@ export interface AskResponse {
   terms: string[];
   hits: Fragment[];
   memories_used?: number;
+  projects?: ProjectSearchHit[];
+  events?: CalendarEventSearchHit[];
+}
+
+export interface ProjectSearchHit {
+  id: string;
+  name: string;
+  color: string;
+  description: string;
+  aliases: string[];
+  fragment_count: number;
+}
+
+export interface CalendarEventSearchHit {
+  id: string;
+  calendar_id: string;
+  title: string;
+  description: string;
+  location: string;
+  start_at: string;
+  end_at: string;
+  all_day: boolean;
 }
 
 export type MemoryKind = 'preference' | 'project' | 'convention' | 'fact';
@@ -458,11 +494,32 @@ export interface DiaryInput {
   is_private?: boolean;
 }
 
+export interface DiaryAssistInput {
+  action: 'title' | 'organize' | 'continue' | 'question';
+  day?: string;
+  title?: string;
+  content?: string;
+}
+
+export interface DiaryAssistResult {
+  text?: string;
+  options?: string[];
+}
+
 export interface DiaryDraft {
   day: string;
   content: string;
   generated_by: string;
   context?: { fragments: number; events: number; todos: number };
+}
+
+export interface ProjectChatRecord {
+  id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  sources: Fragment[];
+  answer_source: string | null;
+  created_at: string;
 }
 
 export interface DailyBriefingFollowup {
@@ -769,6 +826,14 @@ export const api = {
       `/api/v1/projects/${id}/summary${refresh ? '?refresh=1' : ''}`,
     );
   },
+  listProjectChat(projectId: string) {
+    return request<ProjectChatRecord[]>(`/api/v1/projects/${projectId}/chat`);
+  },
+  clearProjectChat(projectId: string) {
+    return request<{ ok: boolean }>(`/api/v1/projects/${projectId}/chat`, {
+      method: 'DELETE',
+    });
+  },
   dismissProjectSuggestion(fragmentId: string) {
     return request<Fragment>(`/api/v1/fragments/${fragmentId}/dismiss-project-suggestion`, {
       method: 'POST',
@@ -804,6 +869,12 @@ export const api = {
       method: 'DELETE',
     });
   },
+  assistDiary(input: DiaryAssistInput) {
+    return request<DiaryAssistResult>('/api/v1/diary-assist', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
   generateDiaryDraft(day: string) {
     return request<DiaryDraft>(`/api/v1/diaries/${encodeURIComponent(day)}/generate-draft`, {
       method: 'POST',
@@ -813,13 +884,13 @@ export const api = {
     return request<{ configured: boolean }>('/api/v1/privacy/lock');
   },
   setupPrivacyLock(input: { current_password?: string; new_password: string }) {
-    return request<{ ok: boolean }>('/api/v1/privacy/lock', {
+    return request<{ ok: boolean; privacy_token?: string }>('/api/v1/privacy/lock', {
       method: 'PUT',
       body: JSON.stringify(input),
     });
   },
   verifyPrivacyLock(password: string) {
-    return request<{ ok: boolean }>('/api/v1/privacy/lock/verify', {
+    return request<{ ok: boolean; privacy_token?: string }>('/api/v1/privacy/lock/verify', {
       method: 'POST',
       body: JSON.stringify({ password }),
     });

@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::Html;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -180,6 +180,8 @@ struct AskResp {
     terms: Vec<String>,
     hits: Vec<Fragment>,
     memories_used: usize,
+    projects: Vec<serde_json::Value>,
+    events: Vec<serde_json::Value>,
 }
 
 async fn ask(
@@ -268,11 +270,15 @@ async fn ask(
         }
     }
 
+    let projects = search_projects(&state, user_id, &q).await;
+    let events = search_events(&state, user_id, &q).await;
     tracing::info!(
-        "[问答] q=「{}」 关键词={:?} 命中={} 语义={} 记忆={} 回答来源={} 耗时={}ms",
+        "[问答] q=「{}」 关键词={:?} 命中={} 项目={} 日程={} 语义={} 记忆={} 回答来源={} 耗时={}ms",
         q,
         terms,
         hits.len(),
+        projects.len(),
+        events.len(),
         semantic,
         memories_used,
         answer_source,
@@ -285,7 +291,81 @@ async fn ask(
         terms,
         hits,
         memories_used,
+        projects,
+        events,
     }))
+}
+
+async fn search_projects(
+    state: &AppState,
+    user_id: Uuid,
+    q: &str,
+) -> Vec<serde_json::Value> {
+    let pattern = format!("%{}%", q.trim());
+    let rows = sqlx::query(
+        "SELECT p.id, p.name, p.color, p.description, p.aliases,
+                (SELECT count(*) FROM fragments f
+                 WHERE f.project_id = p.id AND f.user_id = p.user_id
+                   AND f.deleted_at IS NULL AND f.is_private = FALSE) AS fragment_count
+         FROM projects p
+         WHERE p.user_id = $1 AND p.archived_at IS NULL
+           AND (p.name ILIKE $2 OR p.description ILIKE $2
+                OR EXISTS (SELECT 1 FROM unnest(p.aliases) a WHERE a ILIKE $2))
+         ORDER BY p.updated_at DESC
+         LIMIT 8",
+    )
+    .bind(user_id)
+    .bind(&pattern)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<Uuid, _>("id"),
+                "name": r.get::<String, _>("name"),
+                "color": r.get::<String, _>("color"),
+                "description": r.get::<String, _>("description"),
+                "aliases": r.get::<Vec<String>, _>("aliases"),
+                "fragment_count": r.get::<i64, _>("fragment_count"),
+            })
+        })
+        .collect()
+}
+
+async fn search_events(
+    state: &AppState,
+    user_id: Uuid,
+    q: &str,
+) -> Vec<serde_json::Value> {
+    let pattern = format!("%{}%", q.trim());
+    let rows = sqlx::query(
+        "SELECT id, calendar_id, title, description, location, start_at, end_at, all_day
+         FROM calendar_events
+         WHERE user_id = $1
+           AND (title ILIKE $2 OR description ILIKE $2 OR location ILIKE $2)
+         ORDER BY start_at DESC
+         LIMIT 8",
+    )
+    .bind(user_id)
+    .bind(&pattern)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+    rows.into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<Uuid, _>("id"),
+                "calendar_id": r.get::<Uuid, _>("calendar_id"),
+                "title": r.get::<String, _>("title"),
+                "description": r.get::<String, _>("description"),
+                "location": r.get::<String, _>("location"),
+                "start_at": r.get::<DateTime<Utc>, _>("start_at"),
+                "end_at": r.get::<DateTime<Utc>, _>("end_at"),
+                "all_day": r.get::<bool, _>("all_day"),
+            })
+        })
+        .collect()
 }
 
 async fn ask_project(
@@ -391,6 +471,40 @@ async fn ask_project(
         hits.len(),
         answer_source
     );
+    let source_snapshot: Vec<serde_json::Value> = hits
+        .iter()
+        .take(8)
+        .map(|f| {
+            serde_json::json!({
+                "id": f.id,
+                "content": f.content,
+                "summary": f.summary,
+                "topic": f.topic,
+                "cat": f.cat,
+                "created_at": f.created_at,
+            })
+        })
+        .collect();
+    let _ = sqlx::query(
+        "INSERT INTO project_chat_messages (user_id, project_id, role, content)
+         VALUES ($1, $2, 'user', $3)",
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .bind(q)
+    .execute(&state.pool)
+    .await;
+    let _ = sqlx::query(
+        "INSERT INTO project_chat_messages (user_id, project_id, role, content, sources, answer_source)
+         VALUES ($1, $2, 'assistant', $3, $4, $5)",
+    )
+    .bind(user_id)
+    .bind(project_id)
+    .bind(&answer)
+    .bind(serde_json::Value::Array(source_snapshot))
+    .bind(&answer_source)
+    .execute(&state.pool)
+    .await;
     Ok(Json(AskResp {
         answer,
         answer_source,
@@ -398,6 +512,8 @@ async fn ask_project(
         terms: vec![],
         hits: hits.into_iter().take(8).collect(),
         memories_used: 0,
+        projects: vec![],
+        events: vec![],
     }))
 }
 

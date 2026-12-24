@@ -589,3 +589,155 @@
 html[data-theme='dark'] .shortcut-row kbd {
   background: var(--bg-rail-right);
 }
+
+/* 快捷键自定义录制 */
+.shortcut-edit-hint {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  letter-spacing: 0;
+}
+.shortcut-row {
+  align-items: center;
+}
+.shortcut-desc i {
+  display: block;
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ink-muted);
+  margin-top: 1px;
+}
+.shortcut-edit-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.shortcut-edit-btn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.shortcut-edit-btn:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.shortcut-edit-btn.ghost {
+  border-color: transparent;
+  color: var(--ink-muted);
+}
+.shortcut-recording {
+  color: var(--pine);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border: 1px dashed var(--pine);
+  border-radius: 6px;
+  background: var(--pine-soft);
+}
+.shortcut-row.fixed {
+  opacity: 0.72;
+}
+
+/* 存储页结构优化 */
+.storage-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.storage-divider {
+  height: 1px;
+  background: var(--hairline);
+  margin: 2px 0;
+}
+.storage-subh {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: 0.02em;
+}
+.storage-tree-note {
+  font-size: 10px;
+  color: var(--ink-muted);
+  margin-left: auto;
+}
+.storage-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.storage-options .storage-opt,
+.storage-block > .storage-opt {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--bg-hover);
+  border: 1px solid var(--hairline);
+}
+.storage-export-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.storage-export-row .sf-note {
+  line-height: 1.65;
+}
+.storage-export-row .dk-btn {
+  flex-shrink: 0;
+}
+.storage-where {
+  margin-top: 2px;
+}
+.storage-where > b {
+  display: block;
+  margin-bottom: 2px;
+}
+.storage-where-grid {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+.storage-where-grid > div {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--hairline);
+  font-size: 11px;
+  line-height: 1.6;
+}
+.storage-where-grid > div:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+.storage-where-grid span {
+  width: 76px;
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.storage-where-grid em {
+  flex: 1;
+  min-width: 0;
+  font-style: normal;
+  color: var(--ink-secondary);
+  word-break: break-word;
+}
+@media (max-width: 680px) {
+  .storage-export-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .storage-tree-note {
+    width: 100%;
+    margin-left: 0;
+  }
+}

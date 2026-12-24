@@ -1017,7 +1017,9 @@ async fn set_privacy_lock(
     .bind(&hash)
     .execute(&state.pool)
     .await?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let token = crate::auth::issue_privacy_token(&state.config.jwt_secret, user_id, &hash)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "ok": true, "privacy_token": token })))
 }
 
 #[derive(Deserialize)]
@@ -1034,13 +1036,16 @@ async fn verify_privacy_lock(
         .await?
         .ok_or_else(|| AppError::BadRequest("尚未设置隐私密码".into()))?;
     let password = req.password;
-    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &stored))
+    let stored_check = stored.clone();
+    let ok = tokio::task::spawn_blocking(move || verify_password(&password, &stored_check))
         .await
         .unwrap_or(false);
     if !ok {
         return Err(AppError::BadRequest("隐私密码不正确".into()));
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let token = crate::auth::issue_privacy_token(&state.config.jwt_secret, user_id, &stored)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "ok": true, "privacy_token": token })))
 }
 
 /// 部署后默认账号：不存在时自动创建（用户名 + 密码登录），并补绑默认邮箱

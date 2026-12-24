@@ -135,3 +135,123 @@ export async function writeNoteToDir(dir: string, f: Fragment): Promise<string> 
     content: buildMarkdownNote(f),
   });
 }
+
+import type { Diary, WeeklyReport } from './api';
+
+export async function writeExportFile(
+  dir: string,
+  relativePath: string,
+  content: string,
+): Promise<string> {
+  return invoke<string>('write_export_file', { dir, relativePath, content });
+}
+
+const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
+
+export function diaryFilename(day: string): string {
+  return `日记/${day}.md`;
+}
+
+export function buildDiaryMarkdown(d: Diary): string {
+  const date = new Date(`${d.day}T00:00:00`);
+  const weekday = Number.isNaN(date.getTime()) ? '' : `周${WEEKDAYS[date.getDay()]}`;
+  const lines: string[] = [
+    '---',
+    `type: diary`,
+    `day: ${d.day}`,
+    `title: ${d.title}`,
+    ...(d.mood ? [`mood: ${d.mood}`] : []),
+    ...(d.tags?.length ? [`tags: [${d.tags.join(', ')}]`] : []),
+    `created: ${d.created_at}`,
+    `updated: ${d.updated_at}`,
+    '---',
+    '',
+    `# ${d.title || `${d.day}${weekday ? ' · ' + weekday : ''}`}`,
+    '',
+  ];
+  if (d.mood) lines.push(`> 心情：${d.mood}`, '');
+  lines.push(d.content || '', '');
+  return lines.join('\n');
+}
+
+export function reportFilename(r: WeeklyReport): string {
+  const weekly = r.period_type === 'weekly';
+  if (weekly) return `报告/周报_${r.week_start}_${r.week_end}.md`;
+  return `报告/日报_${r.week_start}.md`;
+}
+
+function stripHtml(html: string): string {
+  return html
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<\/(p|div|li|h[1-6]|tr|section)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function cleanText(s: unknown): string {
+  return typeof s === 'string' ? s.trim() : '';
+}
+
+export function buildReportMarkdown(r: WeeklyReport): string {
+  const weekly = r.period_type === 'weekly';
+  const title = weekly ? '每周沉淀报告' : '每日沉淀报告';
+  const period = weekly ? `${r.week_start} ~ ${r.week_end}` : r.week_start;
+  const s = r.summary ?? {};
+  const digest = s.digest && typeof s.digest === 'object' ? s.digest : null;
+  const lines: string[] = [
+    '---',
+    `type: ${weekly ? 'weekly_report' : 'daily_report'}`,
+    `period_start: ${r.week_start}`,
+    ...(weekly ? [`period_end: ${r.week_end}`] : []),
+    `generated_at: ${r.generated_at}`,
+    '---',
+    '',
+    `# ${title} · ${period}`,
+    '',
+  ];
+  if (digest) {
+    const lead = cleanText(digest.lead);
+    const paragraphs = Array.isArray(digest.paragraphs) ? digest.paragraphs : [];
+    const actions = Array.isArray(digest.actions) ? digest.actions : [];
+    if (lead) lines.push(`> ${lead}`, '');
+    if (paragraphs.length) {
+      lines.push('## 综述', '');
+      for (const p of paragraphs) lines.push(String(p), '');
+    }
+    if (actions.length) {
+      lines.push('## 下一步', '');
+      for (const a of actions) lines.push(`- ${a}`);
+      lines.push('');
+    }
+  } else if (cleanText(s.summary)) {
+    lines.push(cleanText(s.summary), '');
+  }
+  const themes = Array.isArray(s.themes) ? s.themes : [];
+  if (themes.length) {
+    lines.push('## 主题', '');
+    for (const t of themes) {
+      if (typeof t === 'string') lines.push(`- #${t}`);
+      else lines.push(`- #${t.topic ?? t.name ?? ''}${t.count != null ? ` ×${t.count}` : ''}`);
+    }
+    lines.push('');
+  }
+  const todos = Array.isArray(s.todos) ? s.todos : [];
+  if (todos.length) {
+    lines.push('## 待办', '');
+    for (const t of todos) {
+      lines.push(`- [${t.done ? 'x' : ' '}] ${t.content ?? ''}${t.due_label ? `（${t.due_label}）` : ''}`);
+    }
+    lines.push('');
+  }
+  if (!digest && !cleanText(s.summary) && cleanText(s.html)) {
+    lines.push(stripHtml(cleanText(s.html)), '');
+  }
+  return lines.join('\n');
+}

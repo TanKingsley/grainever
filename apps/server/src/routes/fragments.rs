@@ -1,11 +1,12 @@
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::auth::CurrentUser;
+use crate::auth::{privacy_authorized, require_privacy, CurrentUser};
 use crate::crypto::{decrypt_fragment, encrypt_json, encrypt_text};
 use crate::error::{AppError, AppResult};
 use crate::models::{CreateFragment, Fragment, UpdateFragment};
@@ -44,28 +45,34 @@ pub struct ListParams {
 async fn list_fragments(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Query(params): Query<ListParams>,
 ) -> AppResult<Json<Vec<Fragment>>> {
     let limit = params.limit.unwrap_or(200).clamp(1, 1000);
+    let privacy_ok = privacy_authorized(&state, user_id, &headers).await;
     let mut rows = if let Some(since) = params.since {
         sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments
              WHERE user_id = $1 AND updated_at > $2
+               AND ($4 OR is_private = FALSE)
              ORDER BY updated_at ASC LIMIT $3",
         )
         .bind(user_id)
         .bind(since)
         .bind(limit)
+        .bind(privacy_ok)
         .fetch_all(&state.pool)
         .await?
     } else {
         sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments
              WHERE user_id = $1 AND deleted_at IS NULL
+               AND ($3 OR is_private = FALSE)
              ORDER BY created_at DESC LIMIT $2",
         )
         .bind(user_id)
         .bind(limit)
+        .bind(privacy_ok)
         .fetch_all(&state.pool)
         .await?
     };
@@ -241,6 +248,7 @@ async fn create_fragment(
 async fn update_fragment(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
     Json(body): Json<UpdateFragment>,
 ) -> AppResult<Json<Fragment>> {
@@ -256,6 +264,9 @@ async fn update_fragment(
         return Err(AppError::NotFound);
     }
     decrypt_fragment(&state.cipher, &mut cur);
+    if cur.is_private {
+        require_privacy(&state, user_id, &headers).await?;
+    }
 
     // 乐观锁冲突检测：服务端版本比客户端基于的版本新 → 409 并带回最新记录
     if let Some(base) = body.base_updated_at {
@@ -466,8 +477,22 @@ async fn dismiss_project_suggestion(
 async fn delete_fragment(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Fragment>> {
+    let private: Option<bool> = sqlx::query_scalar(
+        "SELECT is_private FROM fragments WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(is_private) = private else {
+        return Err(AppError::NotFound);
+    };
+    if is_private {
+        require_privacy(&state, user_id, &headers).await?;
+    }
     let mut deleted = sqlx::query_as::<_, Fragment>(
         "UPDATE fragments SET deleted_at = now()
          WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL

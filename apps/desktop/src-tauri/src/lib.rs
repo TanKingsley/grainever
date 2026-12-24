@@ -339,6 +339,24 @@ fn toggle_pet(app: AppHandle) {
 
 /// 只让宠物像素区域可点击：由前端做射线命中测试，透明区域设置鼠标穿透
 #[tauri::command]
+fn set_pet_global_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
+    let next = shortcut.trim();
+    if next.is_empty() {
+        return Err("快捷键不能为空".into());
+    }
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| format!("取消旧快捷键失败: {e}"))?;
+    if let Err(e) = app.global_shortcut().register(next) {
+        // 注册失败时尽量恢复默认全局快捷键，避免彻底丢失唤宠入口
+        let _ = app.global_shortcut().register("Alt+Space");
+        return Err(format!("注册快捷键失败: {e}"));
+    }
+    eprintln!("[grainever] global pet shortcut updated to {next}");
+    Ok(())
+}
+
+#[tauri::command]
 fn set_pet_click_through(app: AppHandle, ignore: bool) {
     if let Some(pet) = app.get_webview_window("pet") {
         match pet.set_ignore_cursor_events(ignore) {
@@ -543,6 +561,31 @@ fn write_note_markdown(dir: String, filename: String, content: String) -> Result
     Ok(file.to_string_lossy().to_string())
 }
 
+/// 导出文件到保存目录下的相对路径（支持日记/、报告/ 等子目录；禁止绝对路径和 .. 越界）
+#[tauri::command]
+fn write_export_file(dir: String, relative_path: String, content: String) -> Result<String, String> {
+    use std::path::Component;
+    let rel = std::path::Path::new(&relative_path);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Err("非法的导出路径".into());
+    }
+    let base = std::path::Path::new(&dir);
+    std::fs::create_dir_all(base).map_err(|e| e.to_string())?;
+    let file = base.join(rel);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&file, content).map_err(|e| e.to_string())?;
+    Ok(file.to_string_lossy().to_string())
+}
+
 /// 默认的随记保存目录：~/Documents/拾穗随记
 #[tauri::command]
 fn default_storage_dir(app: AppHandle) -> Result<String, String> {
@@ -677,11 +720,13 @@ pub fn run() {
         )
         .invoke_handler(tauri::generate_handler![
             toggle_pet,
+            set_pet_global_shortcut,
             show_pet,
             hide_pet,
             show_main_window,
             set_pet_click_through,
             write_note_markdown,
+            write_export_file,
             default_storage_dir,
             save_png_file,
             export_report_pdf,

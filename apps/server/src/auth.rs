@@ -1,5 +1,5 @@
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::header::AUTHORIZATION;
+use axum::http::header::{HeaderMap, AUTHORIZATION};
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
@@ -36,6 +36,104 @@ pub fn issue_token(secret: &str, user_id: Uuid, device_id: Option<Uuid>) -> anyh
         &EncodingKey::from_secret(secret.as_bytes()),
     )?;
     Ok(token)
+}
+
+const PRIVACY_TOKEN_TTL_SECS: usize = 30 * 60;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PrivacyClaims {
+    pub sub: String,
+    pub purpose: String,
+    pub iat: usize,
+    pub exp: usize,
+}
+
+fn privacy_key(secret: &str, privacy_hash: &str) -> Vec<u8> {
+    format!("{secret}:privacy:{privacy_hash}").into_bytes()
+}
+
+pub fn issue_privacy_token(
+    secret: &str,
+    user_id: Uuid,
+    privacy_hash: &str,
+) -> anyhow::Result<String> {
+    let now = chrono::Utc::now().timestamp() as usize;
+    let claims = PrivacyClaims {
+        sub: user_id.to_string(),
+        purpose: "privacy".into(),
+        iat: now,
+        exp: now + PRIVACY_TOKEN_TTL_SECS,
+    };
+    let key = privacy_key(secret, privacy_hash);
+    let token = encode(&Header::default(), &claims, &EncodingKey::from_secret(&key))?;
+    Ok(token)
+}
+
+pub fn decode_privacy_token(
+    secret: &str,
+    privacy_hash: &str,
+    token: &str,
+) -> Option<PrivacyClaims> {
+    let key = privacy_key(secret, privacy_hash);
+    decode::<PrivacyClaims>(
+        token,
+        &DecodingKey::from_secret(&key),
+        &Validation::default(),
+    )
+    .ok()
+    .map(|d| d.claims)
+    .filter(|c| c.purpose == "privacy")
+}
+
+pub async fn privacy_hash_for(pool: &sqlx::PgPool, user_id: Uuid) -> Option<String> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT value FROM user_settings WHERE user_id = $1 AND key = 'privacy_password_hash'",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+}
+
+pub fn privacy_token_from_headers(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-privacy-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// 检查当前请求是否携带有效的隐私会话令牌
+pub async fn privacy_authorized(
+    state: &AppState,
+    user_id: Uuid,
+    headers: &HeaderMap,
+) -> bool {
+    let Some(token) = privacy_token_from_headers(headers) else {
+        return false;
+    };
+    let Some(hash) = privacy_hash_for(&state.pool, user_id).await else {
+        return false;
+    };
+    decode_privacy_token(&state.config.jwt_secret, &hash, &token)
+        .map(|c| c.sub == user_id.to_string())
+        .unwrap_or(false)
+}
+
+/// 需要隐私会话的接口统一校验；失败返回 403
+pub async fn require_privacy(
+    state: &AppState,
+    user_id: Uuid,
+    headers: &HeaderMap,
+) -> Result<(), AppError> {
+    if privacy_authorized(state, user_id, headers).await {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "隐私已锁定，请先验证隐私密码".into(),
+        ))
+    }
 }
 
 pub fn decode_token(secret: &str, token: &str) -> Option<Claims> {

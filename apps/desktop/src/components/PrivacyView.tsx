@@ -48,12 +48,16 @@ export default function PrivacyView({
   fragments,
   onOpen,
   onChanged,
+  unlocked,
+  onLockNow,
 }: {
   fragments: Fragment[];
   onOpen: (f: Fragment) => void;
   onChanged: () => void;
+  unlocked?: boolean;
+  onLockNow?: () => void;
 }) {
-  const [phase, setPhase] = useState<LockPhase>('loading');
+  const [phase, setPhase] = useState<LockPhase>(() => (unlocked ? 'unlocked' : 'loading'));
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [lockBusy, setLockBusy] = useState(false);
@@ -77,8 +81,12 @@ export default function PrivacyView({
   };
 
   useEffect(() => {
+    if (unlocked) {
+      setPhase('unlocked');
+      return;
+    }
     void loadLockStatus();
-  }, []);
+  }, [unlocked]);
 
   const privates = useMemo(
     () =>
@@ -137,7 +145,8 @@ export default function PrivacyView({
     setPw2('');
     setLockErr('');
     setConfirmId(null);
-    setPhase('locked');
+    if (onLockNow) onLockNow();
+    else setPhase('locked');
   };
 
   const cancelPrivate = async (f: Fragment) => {
@@ -172,7 +181,7 @@ export default function PrivacyView({
           <span className="privacy-lock-icon">
             <Icon name="lock" size={22} sw={1.7} />
           </span>
-          <h2>隐私空间暂时无法打开</h2>
+          <h2>隐私暂时无法打开</h2>
           <p>无法确认隐私密码状态：{lockErr || '请确认服务端已启动'}</p>
           <button type="button" className="privacy-lock-submit" onClick={() => void loadLockStatus()}>
             重试
@@ -190,10 +199,10 @@ export default function PrivacyView({
           <span className="privacy-lock-icon">
             <Icon name="lock" size={22} sw={1.7} />
           </span>
-          <h2>{setup ? '设置隐私密码' : '隐私空间已锁定'}</h2>
+          <h2>{setup ? '设置隐私密码' : '隐私已锁定'}</h2>
           <p>
             {setup
-              ? '首次使用隐私空间，请先设置一个独立的隐私密码（至少 6 位）。'
+              ? '首次使用隐私，请先设置一个独立的隐私密码（至少 6 位）。'
               : '输入隐私密码后查看和管理你的私密碎片。'}
           </p>
           <form className="privacy-lock-form" onSubmit={(e) => void submitLock(e)}>
