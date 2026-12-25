@@ -38,6 +38,16 @@ const imageFragment = {
   meta: { img: '/api/v1/files/22222222-2222-4222-8222-222222222222/uploads/e2e.png', src: '图片' },
 };
 
+const oldFragment = {
+  ...sampleFragment,
+  id: '44444444-4444-4444-8444-444444444444',
+  raw_text: '更早月份碎片',
+  content: '更早月份碎片',
+  summary: '更早月份碎片',
+  created_at: '2026-11-10T08:00:00.000Z',
+  updated_at: '2026-11-10T08:00:00.000Z',
+};
+
 const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=',
   'base64',
@@ -85,7 +95,7 @@ async function mockApi(page) {
     if (path.startsWith('/api/v1/files/')) {
       return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
     }
-    if (path === '/api/v1/fragments' && method === 'GET') return ok([imageFragment, sampleFragment]);
+    if (path === '/api/v1/fragments' && method === 'GET') return ok([imageFragment, sampleFragment, oldFragment]);
     if (path === '/api/v1/ai/status') return ok({ llm: false, embedding: false, asr: false, vision: false });
     if (path === '/api/v1/review/daily') {
       return ok({
@@ -213,4 +223,13 @@ test('账户邀请列表最多展示三行并支持内部滚动', async ({ page 
   expect(metrics.rows).toBe(5);
   expect(metrics.clientHeight).toBeLessThanOrEqual(100);
   expect(metrics.scrollHeight).toBeGreaterThan(metrics.clientHeight);
+});
+
+
+test('时间线默认只展示本月，可切换到更早月份', async ({ page }) => {
+  await login(page);
+  await expect(page.getByText('用于验证时间线渲染').first()).toBeVisible();
+  await expect(page.getByText('更早月份碎片')).toHaveCount(0);
+  await page.getByRole('button', { name: /查看更早月份：2026 年 11 月/ }).click();
+  await expect(page.getByText('更早月份碎片').first()).toBeVisible();
 });

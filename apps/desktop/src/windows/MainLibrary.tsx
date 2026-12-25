@@ -56,6 +56,21 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
   { k: '链接', v: 'link' },
 ];
 
+function monthKeyOf(iso: string | Date): string {
+  const d = typeof iso === 'string' ? new Date(iso) : iso;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthLabelOf(key: string): string {
+  const [y, m] = key.split('-');
+  return `${y} 年 ${Number(m)} 月`;
+}
+
+function shiftMonthKey(key: string, delta: number): string {
+  const [y, m] = key.split('-').map(Number);
+  return monthKeyOf(new Date(y, m - 1 + delta, 1));
+}
+
 const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
 
 const HEAT_DAYS = 7;
@@ -134,6 +149,8 @@ export default function MainLibrary() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [view, setView] = useState<View>('timeline');
+  const [visibleMonth, setVisibleMonth] = useState<string>(() => monthKeyOf(new Date()));
+  const currentMonth = useMemo(() => monthKeyOf(new Date()), []);
 
   const [kindFilter, setKindFilter] = useState<FragmentKind | 'all'>('all');
   const [catFilter, setCatFilter] = useState<Category | null>(null);
@@ -592,7 +609,7 @@ export default function MainLibrary() {
   const heat = useMemo(() => heat14BySlot(active), [active]);
   const streak = useMemo(() => streakDays(active), [active]);
 
-  const timeline = useMemo(
+  const filteredTimeline = useMemo(
     () =>
       normal.filter(
         (f) =>
@@ -603,6 +620,54 @@ export default function MainLibrary() {
       ),
     [normal, kindFilter, catFilter, topicFilter, projectFilter],
   );
+
+  const monthCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of normal) {
+      const k = monthKeyOf(f.created_at);
+      map.set(k, (map.get(k) ?? 0) + 1);
+    }
+    return map;
+  }, [normal]);
+
+  const monthsInData = useMemo(
+    () => [...monthCounts.keys()].sort().reverse(),
+    [monthCounts],
+  );
+
+  const monthOptions = useMemo(() => {
+    const all = [...new Set([currentMonth, visibleMonth, ...monthsInData])].sort().reverse();
+    return all.map((m) => ({
+      value: m,
+      label: `${monthLabelOf(m)} · ${monthCounts.get(m) ?? 0} 条`,
+    }));
+  }, [currentMonth, visibleMonth, monthsInData, monthCounts]);
+
+  const timeline = useMemo(
+    () => filteredTimeline.filter((f) => monthKeyOf(f.created_at) === visibleMonth),
+    [filteredTimeline, visibleMonth],
+  );
+
+  const nextOlderMonth = monthsInData.find((m) => m < visibleMonth) ?? null;
+  const monthHasData = (monthCounts.get(visibleMonth) ?? 0) > 0;
+  const filtersActive =
+    kindFilter !== 'all' || !!catFilter || !!topicFilter || !!projectFilter;
+
+  const switchMonth = (next: string) => {
+    setVisibleMonth(next);
+    setDayLimits({});
+    if (next === currentMonth) {
+      setExpandedDays({});
+    } else {
+      const latest = normal
+        .filter((f) => monthKeyOf(f.created_at) === next)
+        .sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at))[0];
+      setExpandedDays(latest ? { [dayBucket(latest.created_at).key]: true } : {});
+    }
+    window.requestAnimationFrame(() => {
+      document.querySelector('.tl-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  };
 
   const grouped = useMemo(() => {
     const groups: { key: string; label: string; items: Fragment[] }[] = [];
@@ -1449,8 +1514,9 @@ export default function MainLibrary() {
     setError('');
     if (f.is_private) {
       if (view !== 'privacy') setView('privacy');
-    } else if (view !== 'timeline') {
-      setView('timeline');
+    } else {
+      setVisibleMonth(monthKeyOf(new Date()));
+      if (view !== 'timeline') setView('timeline');
     }
     window.setTimeout(() => setFreshId((id) => (id === f.id ? null : id)), 2000);
   };
@@ -1738,7 +1804,8 @@ export default function MainLibrary() {
             </div>
 
             <div className="dk-cols">
-              <div className="dk-left dk-scroll">
+              <div className="dk-left tl-left">
+                <div className="tl-fixed-head">
                 <div className="dk-tl-h" style={{ marginTop: 0 }}>
                   <span className="t">
                     碎片
@@ -1761,6 +1828,35 @@ export default function MainLibrary() {
                       清除筛选 ✕
                     </span>
                   )}
+                  <div className="tl-month-inline">
+                    <button
+                      type="button"
+                      className="tl-month-nav prev"
+                      title="上个月"
+                      onClick={() => switchMonth(shiftMonthKey(visibleMonth, -1))}
+                    >
+                      <Icon name="chev" size={13} sw={1.9} />
+                    </button>
+                    <MiniSelect value={visibleMonth} options={monthOptions} onChange={switchMonth} />
+                    <button
+                      type="button"
+                      className="tl-month-nav"
+                      title="下个月"
+                      disabled={visibleMonth >= currentMonth}
+                      onClick={() => switchMonth(shiftMonthKey(visibleMonth, 1))}
+                    >
+                      <Icon name="chev" size={13} sw={1.9} />
+                    </button>
+                    {visibleMonth !== currentMonth && (
+                      <button
+                        type="button"
+                        className="tl-month-today"
+                        onClick={() => switchMonth(currentMonth)}
+                      >
+                        回到本月
+                      </button>
+                    )}
+                  </div>
                   {olderGroups.length > 0 && (
                     <button className="tl-toggle" onClick={toggleAllDays}>
                       {allOlderOpen ? '折叠更早记录' : '展开全部记录'}
@@ -1829,7 +1925,8 @@ export default function MainLibrary() {
                     </button>
                   </div>
                 )}
-
+                </div>
+                <div className="tl-scroll dk-scroll">
                 {projectFilter &&
                   (() => {
                     const p = projects.find((x) => x.id === projectFilter);
@@ -1992,6 +2089,17 @@ export default function MainLibrary() {
                     </div>
                   );
                 })}
+                {timeline.length > 0 && nextOlderMonth && (
+                  <div className="tl-older-wrap">
+                    <button
+                      type="button"
+                      className="tl-older-btn"
+                      onClick={() => switchMonth(nextOlderMonth)}
+                    >
+                      查看更早月份：{monthLabelOf(nextOlderMonth)}（{monthCounts.get(nextOlderMonth) ?? 0} 条）
+                    </button>
+                  </div>
+                )}
                 {loading && !normal.length && (
                   <div className="dk-frags">
                     {[0, 1, 2, 3].map((i) => (
@@ -2008,21 +2116,61 @@ export default function MainLibrary() {
                     <span className="dk-empty-ic">
                       <Icon name="inbox" size={22} color="var(--ink-3)" />
                     </span>
-                    <span className="dk-empty-title">这里还没有碎片</span>
-                    <span className="dk-empty-sub">记一条试试，或者清除筛选条件</span>
-                    <button
-                      className="dk-empty-btn"
-                      onClick={() => {
-                        setKindFilter('all');
-                        setTopicFilter(null);
-                        setCatFilter(null);
-                        focusCapture();
-                      }}
-                    >
-                      记一条
-                    </button>
+                    <span className="dk-empty-title">
+                      {!normal.length
+                        ? '这里还没有碎片'
+                        : monthHasData
+                          ? '当前筛选下本月没有记录'
+                          : `${monthLabelOf(visibleMonth)}还没有记录`}
+                    </span>
+                    <span className="dk-empty-sub">
+                      {!normal.length
+                        ? '记一条试试，或者清除筛选条件'
+                        : monthHasData
+                          ? '可以调整筛选条件，或切换到其他月份查看'
+                          : nextOlderMonth
+                            ? `可以查看 ${monthLabelOf(nextOlderMonth)} 的历史记录`
+                            : '本月还没有碎片，记一条试试'}
+                    </span>
+                    <div className="dk-empty-actions">
+                      {normal.length > 0 && monthHasData && filtersActive && (
+                        <button
+                          className="dk-empty-btn"
+                          onClick={() => {
+                            setKindFilter('all');
+                            setTopicFilter(null);
+                            setCatFilter(null);
+                            setProjectFilter(null);
+                          }}
+                        >
+                          清除筛选
+                        </button>
+                      )}
+                      {normal.length > 0 && !monthHasData && nextOlderMonth && (
+                        <button
+                          className="dk-empty-btn"
+                          onClick={() => switchMonth(nextOlderMonth)}
+                        >
+                          查看 {monthLabelOf(nextOlderMonth)}
+                        </button>
+                      )}
+                      {(!normal.length || !monthHasData) && !nextOlderMonth && (
+                        <button className="dk-empty-btn" onClick={focusCapture}>
+                          记一条
+                        </button>
+                      )}
+                      {normal.length > 0 && visibleMonth !== currentMonth && (
+                        <button
+                          className="dk-empty-btn ghost"
+                          onClick={() => switchMonth(currentMonth)}
+                        >
+                          回到本月
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
+                </div>
               </div>
               {projectFilter && (
                 <ProjectChatPanel

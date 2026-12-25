@@ -575,3 +575,140 @@
   border-left-color: transparent;
   border-radius: 6px;
 }
+
+
+/* 时间线月份窗口 */
+.tl-month-inline {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.tl-month-nav {
+  width: 24px;
+  height: 24px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.tl-month-nav:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--pine);
+}
+.tl-month-nav:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.tl-month-nav.prev svg {
+  transform: rotate(180deg);
+}
+.tl-month-inline .cal-select {
+  width: auto;
+}
+.tl-month-inline .cal-select-trigger {
+  width: auto;
+  height: 26px;
+  padding: 0 6px;
+  border-color: transparent;
+  background: transparent;
+  font-family: var(--font-serif, var(--serif));
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  letter-spacing: 0.2px;
+  gap: 4px;
+}
+.tl-month-inline .cal-select-trigger:hover,
+.tl-month-inline .cal-select-trigger.open {
+  border-color: var(--hairline);
+  background: var(--bg-surface-solid, var(--card));
+}
+.tl-month-inline .cal-select-popover {
+  left: auto;
+  right: 0;
+  min-width: 190px;
+}
+.tl-month-today {
+  margin-left: 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  padding: 3px 5px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.tl-month-today:hover {
+  color: var(--pine);
+  background: var(--bg-hover);
+}
+.tl-older-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 24px 0 10px;
+}
+.tl-older-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+.tl-older-btn::before,
+.tl-older-btn::after {
+  content: '';
+  width: 28px;
+  height: 1px;
+  background: var(--hairline);
+  display: inline-block;
+}
+.tl-older-btn:hover {
+  color: var(--pine);
+  background: var(--bg-hover);
+}
+.dk-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+.dk-empty-btn.ghost {
+  background: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid var(--hairline-strong, var(--hairline));
+}
+
+/* 时间线固定头部 + 仅列表滚动 */
+.dk-left.tl-left {
+  min-height: 0;
+  overflow: hidden;
+}
+.tl-fixed-head {
+  flex-shrink: 0;
+}
+.tl-fixed-head .tl-filter-row {
+  margin-bottom: 10px;
+}
+.tl-fixed-head .batch-bar {
+  margin-bottom: 8px;
+}
+.tl-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+}
