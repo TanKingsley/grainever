@@ -30,11 +30,9 @@ function readApiBase(): string {
   return DEFAULT_API_BASE;
 }
 
-let apiBase = readApiBase();
-
 /** 当前连接的服务器地址（用户可在登录弹窗中修改，保存在本机 localStorage） */
 export function getApiBase(): string {
-  return apiBase;
+  return readApiBase();
 }
 
 /** 规范化并保存服务器地址；返回规范化后的地址 */
@@ -43,7 +41,6 @@ export function setApiBase(raw: string): string {
   if (!/^https?:\/\//i.test(v)) {
     throw new Error('服务器地址需要以 http:// 或 https:// 开头');
   }
-  apiBase = v;
   try {
     localStorage.setItem(API_BASE_KEY, v);
   } catch {
@@ -104,7 +101,7 @@ function authHeaders(): Record<string, string> {
 
 export function fileUrl(relPath: string): string {
   if (relPath.startsWith('http')) return relPath;
-  const url = apiBase + relPath;
+  const url = readApiBase() + relPath;
   // 图片/音频标签无法附加 Authorization 请求头，文件路由通过 ?token= 携带登录态
   if (relPath.startsWith('/api/v1/files/')) {
     const t = getToken();
@@ -125,7 +122,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(apiBase + path, {
+  const res = await fetch(readApiBase() + path, {
     ...init,
     headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
   });
@@ -283,20 +280,36 @@ export interface PushResult {
   detail: string;
 }
 
+export interface WechatBinding {
+  id: string;
+  openid_masked: string;
+  created_at: string;
+}
+
 export interface WechatChannelSettings {
   enabled: boolean;
+  is_owner?: boolean;
   app_id: string;
   app_secret_set: boolean;
   app_secret_masked: string;
   token: string;
   allow_active_push: boolean;
   bind_user_id?: string | null;
+  bindings?: WechatBinding[];
+  routing_mode?: 'legacy' | 'bindings' | string;
   callback_url: string;
 }
 
 export interface WechatSettings {
   sandbox: WechatChannelSettings;
   subscription: WechatChannelSettings;
+}
+
+export interface WechatBindCode {
+  code: string;
+  display_code: string;
+  expires_at: string;
+  instruction: string;
 }
 
 export interface SaveWechatChannel {
@@ -623,6 +636,17 @@ export const api = {
       body: JSON.stringify(input),
     });
   },
+  createWechatBindCode(channel: 'sandbox' | 'subscription') {
+    return request<WechatBindCode>('/api/v1/settings/wechat/bind-code', {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    });
+  },
+  deleteWechatBinding(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/settings/wechat/bindings/${id}`, {
+      method: 'DELETE',
+    });
+  },
   testPush(channel: PushChannel) {
     return request<{ ok: boolean; detail: string }>('/api/v1/settings/push/test', {
       method: 'POST',
@@ -900,7 +924,7 @@ export const api = {
   async uploadFile(file: Blob, filename: string): Promise<UploadResult> {
     const form = new FormData();
     form.append('file', file, filename);
-    const res = await fetch(apiBase + '/api/v1/uploads', {
+    const res = await fetch(readApiBase() + '/api/v1/uploads', {
       method: 'POST',
       body: form,
       headers: authHeaders(),
@@ -947,7 +971,7 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
   const open = () => {
     if (closed) return;
     const token = getToken();
-    const base = apiBase.replace(/^http/, 'ws');
+    const base = readApiBase().replace(/^http/, 'ws');
     const url = `${base}/api/v1/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`;
     try {
       ws = new WebSocket(url);

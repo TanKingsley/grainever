@@ -3,8 +3,9 @@ use std::time::Duration;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -26,7 +27,10 @@ pub fn public_router() -> Router<AppState> {
 
 /// 受保护的配置读写
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/settings/wechat", get(get_settings).put(save_settings))
+    Router::new()
+        .route("/api/v1/settings/wechat", get(get_settings).put(save_settings))
+        .route("/api/v1/settings/wechat/bind-code", post(create_bind_code))
+        .route("/api/v1/settings/wechat/bindings/{id}", delete(delete_binding))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -263,7 +267,7 @@ async fn receive_msg(
             return xml_resp(passive_text_xml(
                 &msg.from_user,
                 &msg.to_user,
-                "欢迎使用拾穗，直接发送文字、链接、图片或语音即可存入你的碎片库。",
+                "欢迎使用拾穗。若尚未绑定，请先登录拾穗，在「设置 → 消息源」生成绑定码，再用本微信发送「绑定 绑定码」；绑定完成后直接发送文字、链接、图片即可存入你的碎片库。",
             ));
         }
         return plain(StatusCode::OK, "success");
@@ -280,12 +284,44 @@ async fn receive_msg(
         ));
     }
 
+    // 绑定 / 解绑命令：同步处理，不进入碎片库
+    if msg.msg_type == "text" {
+        if let Some(cmd) = parse_text_command(&msg.content) {
+            let reply = handle_text_command(&state, &cfg, &msg.from_user, cmd).await;
+            tracing::info!(
+                "[微信] 处理绑定命令 channel={} from={} reply={}",
+                cfg.channel,
+                mask_openid(&msg.from_user),
+                reply
+            );
+            return xml_resp(passive_text_xml(&msg.from_user, &msg.to_user, &reply));
+        }
+    }
+
+    // openid → 拾穗用户：优先查绑定表；通道还没有任何绑定时兼容旧配置归属账号
+    let user_id = match resolve_sender_user(&state, &cfg, &msg.from_user).await {
+        Ok(Some(uid)) => uid,
+        Ok(None) => {
+            tracing::info!(
+                "[微信] 未绑定发送者 channel={} openid={}",
+                cfg.channel,
+                mask_openid(&msg.from_user)
+            );
+            let reply = "当前微信尚未绑定拾穗账号。请先登录拾穗，在「设置 → 消息源」生成绑定码，然后发送：绑定 绑定码";
+            return xml_resp(passive_text_xml(&msg.from_user, &msg.to_user, reply));
+        }
+        Err(e) => {
+            tracing::error!("[微信] 查询绑定关系失败 channel={}: {e}", cfg.channel);
+            return plain(StatusCode::INTERNAL_SERVER_ERROR, "temporary error");
+        }
+    };
+
     // 立刻异步处理，避免超过微信 5 秒超时
     let bg_state = state.clone();
     let bg_cfg = cfg.clone();
     let bg_msg = msg.clone();
     tokio::spawn(async move {
-        match ingest_message(&bg_state, &bg_cfg, &bg_msg).await {
+        match ingest_message(&bg_state, &bg_cfg, user_id, &bg_msg).await {
             Ok((frag, created)) => {
                 if !created {
                     tracing::info!("[微信] 重复消息已忽略 channel={} id={}", bg_cfg.channel, frag.id);
@@ -323,6 +359,229 @@ async fn receive_msg(
             &msg.to_user,
             "已收到，拾穗正在后台整理归类，稍后可在桌面端查看。",
         ))
+    }
+}
+
+const BIND_CODE_LEN: usize = 8;
+const BIND_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+#[derive(Debug, PartialEq, Eq)]
+enum TextCommand {
+    Bind(Option<String>),
+    Unbind,
+}
+
+fn normalize_bind_code(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if ch == '-' || ch.is_whitespace() {
+            continue;
+        }
+        if !ch.is_ascii() {
+            return None;
+        }
+        let up = ch.to_ascii_uppercase();
+        if !BIND_CODE_ALPHABET.contains(&(up as u8)) {
+            return None;
+        }
+        out.push(up);
+    }
+    if out.len() == BIND_CODE_LEN {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn parse_text_command(input: &str) -> Option<TextCommand> {
+    let trimmed = input.trim();
+    if trimmed == "解绑" || trimmed.eq_ignore_ascii_case("unbind") {
+        return Some(TextCommand::Unbind);
+    }
+    if let Some(rest) = trimmed.strip_prefix("绑定") {
+        return Some(TextCommand::Bind(normalize_bind_code(rest)));
+    }
+    if trimmed.eq_ignore_ascii_case("bind") {
+        return Some(TextCommand::Bind(None));
+    }
+    if trimmed.len() > 4 && trimmed.get(..4).map(|s| s.eq_ignore_ascii_case("bind")).unwrap_or(false) {
+        let rest = &trimmed[4..];
+        let starts_sep = rest
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace() || c == '-' || c == ':')
+            .unwrap_or(false);
+        if starts_sep {
+            return Some(TextCommand::Bind(normalize_bind_code(rest)));
+        }
+    }
+    None
+}
+
+fn generate_bind_code() -> String {
+    let raw = Uuid::new_v4();
+    let mut code = String::with_capacity(BIND_CODE_LEN);
+    for b in &raw.as_bytes()[..BIND_CODE_LEN] {
+        code.push(BIND_CODE_ALPHABET[*b as usize % BIND_CODE_ALPHABET.len()] as char);
+    }
+    code
+}
+
+fn format_bind_code(code: &str) -> String {
+    if code.len() == BIND_CODE_LEN {
+        format!("{}-{}", &code[..4], &code[4..])
+    } else {
+        code.to_string()
+    }
+}
+
+fn mask_openid(openid: &str) -> String {
+    let chars: Vec<char> = openid.chars().collect();
+    if chars.len() <= 8 {
+        return "微信用户".to_string();
+    }
+    format!(
+        "{}••••{}",
+        chars[..4].iter().collect::<String>(),
+        chars[chars.len() - 4..].iter().collect::<String>()
+    )
+}
+
+async fn resolve_sender_user(
+    state: &AppState,
+    cfg: &ChannelCfg,
+    openid: &str,
+) -> AppResult<Option<Uuid>> {
+    let bound: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM wechat_bindings WHERE channel = $1 AND openid = $2",
+    )
+    .bind(&cfg.channel)
+    .bind(openid)
+    .fetch_optional(&state.pool)
+    .await?;
+    if bound.is_some() {
+        return Ok(bound);
+    }
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wechat_bindings WHERE channel = $1")
+        .bind(&cfg.channel)
+        .fetch_one(&state.pool)
+        .await?;
+    // 兼容升级前的单账号模式：还没有任何绑定时沿用配置归属账号
+    if count == 0 {
+        return Ok(cfg.bind_user_id);
+    }
+    Ok(None)
+}
+
+async fn bind_openid_to_user(
+    state: &AppState,
+    cfg: &ChannelCfg,
+    openid: &str,
+    code: &str,
+) -> anyhow::Result<String> {
+    let mut tx = state.pool.begin().await?;
+    let target: Option<Uuid> = sqlx::query_scalar(
+        "UPDATE wechat_bind_codes
+         SET used_at = now()
+         WHERE code = $1 AND channel = $2 AND used_at IS NULL AND expires_at > now()
+         RETURNING user_id",
+    )
+    .bind(code)
+    .bind(&cfg.channel)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(target_user) = target else {
+        tx.rollback().await?;
+        let row = sqlx::query(
+            "SELECT channel, used_at, expires_at FROM wechat_bind_codes WHERE code = $1",
+        )
+        .bind(code)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok("绑定码无效，请在拾穗「设置 → 消息源」重新生成。".to_string());
+        };
+        let code_channel: String = row.get("channel");
+        let used_at: Option<DateTime<Utc>> = row.get("used_at");
+        let expires_at: DateTime<Utc> = row.get("expires_at");
+        if used_at.is_some() {
+            return Ok("该绑定码已经使用过，请重新生成。".to_string());
+        }
+        if expires_at <= Utc::now() {
+            return Ok("绑定码已过期，请在拾穗「设置 → 消息源」重新生成。".to_string());
+        }
+        if code_channel != cfg.channel {
+            let target_name = if code_channel == "sandbox" {
+                "测试号"
+            } else {
+                "个人订阅号"
+            };
+            return Ok(format!(
+                "该绑定码属于「{target_name}」通道，请用要绑定的微信发送到对应的公众号。"
+            ));
+        }
+        return Ok("绑定码无效，请在拾穗「设置 → 消息源」重新生成。".to_string());
+    };
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM wechat_bindings WHERE channel = $1 AND openid = $2",
+    )
+    .bind(&cfg.channel)
+    .bind(openid)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(owner) = existing {
+        if owner != target_user {
+            // 回滚，让绑定码不被错误占用
+            tx.rollback().await?;
+            return Ok("当前微信已绑定其他拾穗账号。如需更换，请先发送「解绑」，再重新绑定。".to_string());
+        }
+        tx.commit().await?;
+        return Ok("当前微信已经绑定该拾穗账号，无需重复绑定。".to_string());
+    }
+    sqlx::query("INSERT INTO wechat_bindings (channel, openid, user_id) VALUES ($1, $2, $3)")
+        .bind(&cfg.channel)
+        .bind(openid)
+        .bind(target_user)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok("绑定成功！之后直接发送文字、链接或图片，就会存入你的拾穗碎片库。".to_string())
+}
+
+async fn unbind_openid(state: &AppState, cfg: &ChannelCfg, openid: &str) -> anyhow::Result<bool> {
+    let res = sqlx::query("DELETE FROM wechat_bindings WHERE channel = $1 AND openid = $2")
+        .bind(&cfg.channel)
+        .bind(openid)
+        .execute(&state.pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+async fn handle_text_command(
+    state: &AppState,
+    cfg: &ChannelCfg,
+    openid: &str,
+    cmd: TextCommand,
+) -> String {
+    match cmd {
+        TextCommand::Bind(None) => {
+            "请发送：绑定 绑定码。绑定码可在拾穗「设置 → 消息源」中生成，10 分钟内有效。".to_string()
+        }
+        TextCommand::Bind(Some(code)) => match bind_openid_to_user(state, cfg, openid, &code).await {
+            Ok(msg) => msg,
+            Err(e) => {
+                tracing::warn!("[微信] 绑定失败 channel={} err={e}", cfg.channel);
+                "绑定失败，请稍后重试。".to_string()
+            }
+        },
+        TextCommand::Unbind => match unbind_openid(state, cfg, openid).await {
+            Ok(true) => "已解除当前微信与拾穗账号的绑定。".to_string(),
+            Ok(false) => "当前微信尚未绑定拾穗账号。".to_string(),
+            Err(e) => {
+                tracing::warn!("[微信] 解绑失败 channel={} err={e}", cfg.channel);
+                "解绑失败，请稍后重试。".to_string()
+            }
+        },
     }
 }
 
@@ -379,12 +638,9 @@ async fn store_remote_image(
 async fn ingest_message(
     state: &AppState,
     cfg: &ChannelCfg,
+    user_id: Uuid,
     msg: &WxMessage,
 ) -> anyhow::Result<(Fragment, bool)> {
-    let Some(user_id) = cfg.bind_user_id else {
-        anyhow::bail!("该微信通道尚未绑定拾穗账号，请到设置 → 消息源保存配置");
-    };
-
     let msg_key = if !msg.msg_id.trim().is_empty() {
         msg.msg_id.trim().to_string()
     } else {
@@ -599,22 +855,51 @@ fn mask_secret(s: &str) -> String {
     }
 }
 
-fn channel_view(state: &AppState, cfg: &ChannelCfg) -> Value {
-    json!({
+async fn channel_view(state: &AppState, user_id: Uuid, cfg: &ChannelCfg) -> AppResult<Value> {
+    let rows = sqlx::query(
+        "SELECT id, openid, created_at FROM wechat_bindings
+         WHERE channel = $1 AND user_id = $2 ORDER BY created_at DESC",
+    )
+    .bind(&cfg.channel)
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let bindings: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            let openid: String = r.get("openid");
+            let created_at: DateTime<Utc> = r.get("created_at");
+            json!({
+                "id": r.get::<Uuid, _>("id"),
+                "openid_masked": mask_openid(&openid),
+                "created_at": created_at,
+            })
+        })
+        .collect();
+    let global_bindings: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM wechat_bindings WHERE channel = $1")
+            .bind(&cfg.channel)
+            .fetch_one(&state.pool)
+            .await?;
+    let is_owner = cfg.bind_user_id.map(|id| id == user_id).unwrap_or(true);
+    Ok(json!({
         "enabled": cfg.enabled,
+        "is_owner": is_owner,
         "app_id": cfg.app_id,
         "app_secret_set": !cfg.app_secret.is_empty(),
         "app_secret_masked": mask_secret(&cfg.app_secret),
-        "token": cfg.token,
+        "token": if is_owner { cfg.token.clone() } else { String::new() },
         "allow_active_push": cfg.allow_active_push,
         "bind_user_id": cfg.bind_user_id,
+        "bindings": bindings,
+        "routing_mode": if global_bindings == 0 { "legacy" } else { "bindings" },
         "callback_url": format!("{}/api/v1/webhooks/wechat/{}", state.config.public_base_url, cfg.channel),
-    })
+    }))
 }
 
 async fn get_settings(
     State(state): State<AppState>,
-    CurrentUser(_user_id): CurrentUser,
+    CurrentUser(user_id): CurrentUser,
 ) -> AppResult<Json<Value>> {
     let mut out = serde_json::Map::new();
     for ch in CHANNELS {
@@ -623,9 +908,94 @@ async fn get_settings(
             allow_active_push: ch == "sandbox",
             ..Default::default()
         });
-        out.insert(ch.to_string(), channel_view(&state, &cfg));
+        let view = channel_view(&state, user_id, &cfg).await?;
+        out.insert(ch.to_string(), view);
     }
     Ok(Json(Value::Object(out)))
+}
+
+fn ensure_channel(channel: &str) -> AppResult<&'static str> {
+    match channel.trim() {
+        "sandbox" => Ok("sandbox"),
+        "subscription" => Ok("subscription"),
+        _ => Err(AppError::BadRequest("未知的微信通道".into())),
+    }
+}
+
+#[derive(Deserialize)]
+struct BindCodeReq {
+    channel: String,
+}
+
+async fn create_bind_code(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<BindCodeReq>,
+) -> AppResult<Json<Value>> {
+    let channel = ensure_channel(&req.channel)?;
+    let cfg = load_cfg(&state, channel)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("请先保存并启用该消息源".into()))?;
+    if !cfg.enabled {
+        return Err(AppError::BadRequest("请先启用并保存该消息源".into()));
+    }
+    let expires_at = Utc::now() + ChronoDuration::minutes(10);
+    sqlx::query("DELETE FROM wechat_bind_codes WHERE expires_at < now() - interval '1 day'")
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "DELETE FROM wechat_bind_codes
+         WHERE user_id = $1 AND channel = $2 AND used_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(channel)
+    .execute(&state.pool)
+    .await?;
+    let mut code = String::new();
+    for _ in 0..8 {
+        let candidate = generate_bind_code();
+        let res = sqlx::query(
+            "INSERT INTO wechat_bind_codes (code, channel, user_id, expires_at)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (code) DO NOTHING",
+        )
+        .bind(&candidate)
+        .bind(channel)
+        .bind(user_id)
+        .bind(expires_at)
+        .execute(&state.pool)
+        .await?;
+        if res.rows_affected() == 1 {
+            code = candidate;
+            break;
+        }
+    }
+    if code.is_empty() {
+        return Err(AppError::Internal(anyhow::anyhow!("生成微信绑定码失败")));
+    }
+    let display_code = format_bind_code(&code);
+    Ok(Json(json!({
+        "code": code,
+        "display_code": display_code,
+        "expires_at": expires_at,
+        "instruction": format!("请用要绑定的微信给公众号发送：绑定 {display_code}"),
+    })))
+}
+
+async fn delete_binding(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM wechat_bindings WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize, Default)]
@@ -661,6 +1031,11 @@ async fn save_channel(
         allow_active_push: channel == "sandbox",
         ..Default::default()
     });
+    if let Some(owner) = existing.bind_user_id {
+        if owner != user_id {
+            return Err(AppError::Forbidden("只有消息源配置人可以修改该通道".into()));
+        }
+    }
     let enabled = inp.enabled.unwrap_or(existing.enabled);
     let app_id = inp
         .app_id
@@ -763,5 +1138,38 @@ mod tests {
         assert!(xml.contains("<ToUserName><![CDATA[oUser]]></ToUserName>"));
         assert!(xml.contains("<FromUserName><![CDATA[gh_abc]]></FromUserName>"));
         assert!(xml.contains("已收到"));
+    }
+
+    #[test]
+    fn parses_bind_and_unbind_commands() {
+        assert_eq!(
+            parse_text_command("绑定 ABCD-EFGH"),
+            Some(TextCommand::Bind(Some("ABCDEFGH".to_string())))
+        );
+        assert_eq!(
+            parse_text_command("  bind abcdefgh "),
+            Some(TextCommand::Bind(Some("ABCDEFGH".to_string())))
+        );
+        assert_eq!(
+            parse_text_command("绑定"),
+            Some(TextCommand::Bind(None))
+        );
+        assert_eq!(
+            parse_text_command("绑定 ABCD-EFGI"),
+            Some(TextCommand::Bind(None))
+        );
+        assert_eq!(parse_text_command("解绑"), Some(TextCommand::Unbind));
+        assert!(parse_text_command("今天学习绑定流程").is_none());
+    }
+
+    #[test]
+    fn bind_code_has_expected_shape() {
+        let code = generate_bind_code();
+        assert_eq!(code.len(), BIND_CODE_LEN);
+        assert!(code.bytes().all(|b| BIND_CODE_ALPHABET.contains(&b)));
+        let display = format_bind_code(&code);
+        assert_eq!(display.len(), BIND_CODE_LEN + 1);
+        assert_eq!(normalize_bind_code(&display), Some(code));
+        assert_eq!(mask_openid("oX7k1234567890abcd9B2"), "oX7k••••d9B2");
     }
 }

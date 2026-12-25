@@ -1754,7 +1754,7 @@ export default function MainLibrary() {
     { id: 'reports', icon: 'chart', label: '打开报告', run: () => setView('weekly') },
     { id: 'privacy', icon: 'lock', label: '打开隐私', run: () => setView('privacy') },
     { id: 'settings', icon: 'settings', label: '打开设置', run: () => setSettingsOpen(true) },
-    { id: 'pet', icon: 'spark', label: '唤出 / 隐藏桌面宠物', hint: shortcutLabel(shortcuts.pet), run: () => togglePet() },
+    { id: 'pet', icon: 'bird', label: '唤出 / 隐藏桌面宠物', hint: shortcutLabel(shortcuts.pet), run: () => togglePet() },
   ];
 
   const handleCaptureCreate = (f: Fragment) => {
@@ -2034,7 +2034,7 @@ export default function MainLibrary() {
               </div>
               <div className="topbar-actions">
                 <button className="dk-icon-btn" title={`唤出宠物（${shortcutLabel(shortcuts.pet)}）`} onClick={togglePet}>
-                  <Icon name="spark" size={15} sw={1.6} />
+                  <Icon name="bird" size={16} sw={1.6} />
                 </button>
                 <button
                   className={'dk-icon-btn' + (inspectorCollapsed ? '' : ' on')}

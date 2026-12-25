@@ -1,7 +1,9 @@
 FROM rust:1-bookworm AS builder
 ARG APT_MIRROR=mirrors.tencent.com
-ARG CARGO_MIRROR=sparse+https://rsproxy.cn/index/
+ARG CARGO_MIRROR=sparse+https://mirrors.aliyun.com/crates.io-index/
 ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+ENV CARGO_NET_RETRY=5
+ENV CARGO_HTTP_TIMEOUT=60
 WORKDIR /app
 
 # 国内网络下替换 Debian apt 源并配置 Cargo crates 镜像（可通过 --build-arg 覆盖）
@@ -26,6 +28,8 @@ RUN mkdir -p apps/desktop/src-tauri/src \
 RUN cargo build --release -p grainever-server
 
 FROM debian:bookworm-slim
+# 默认按北京时间运行调度器（compose 里的 TZ 仍可覆盖）
+ENV TZ=Asia/Shanghai
 # 直接复用构建阶段的根证书，运行镜像无需再 apt-get（避免基础镜像没有 CA 证书导致 apt 校验失败）
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /app/target/release/grainever-server /usr/local/bin/grainever-server

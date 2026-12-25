@@ -221,6 +221,119 @@
   line-height: 1.65;
   color: var(--ink-muted);
 }
+.wx-bind-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--hairline);
+}
+.wx-bind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wx-bind-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+.wx-bind-head em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+.wx-bind-head .dk-btn {
+  padding: 4px 9px;
+  font-size: 11px;
+}
+.wx-bind-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wx-bind-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wx-bind-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+}
+.wx-bind-item button {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  padding: 1px 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.wx-bind-item button:hover:not(:disabled) {
+  color: var(--seal-vermilion);
+  background: var(--cat-todo-soft);
+}
+.wx-bind-item button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.wx-bind-empty {
+  font-size: 10.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+.wx-bind-code-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--pine) 28%, var(--hairline));
+  background: var(--pine-soft);
+  font-size: 10.5px;
+  line-height: 1.6;
+  color: var(--ink-secondary);
+}
+.wx-bind-code-row code {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg-surface-solid);
+  border: 1px solid var(--hairline);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.5px;
+  user-select: all;
+}
+.wx-bind-code-row > span {
+  color: var(--ink-muted);
+  font-size: 10px;
+}
 
 /* 报告计划两个独立卡片 */
 .plan-grid {

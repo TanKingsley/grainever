@@ -536,6 +536,7 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml \
 - 微信回调地址：
   - `https://你的域名/api/v1/webhooks/wechat/sandbox`
   - `https://你的域名/api/v1/webhooks/wechat/subscription`
+- 微信多用户绑定：同一公众号可服务多个拾穗账号。用户登录各自拾穗后，在「设置 → 消息源 → 已绑定微信」点击生成绑定码，再用要绑定的微信给公众号发送 `绑定 XXXX-XXXX`（10 分钟内有效、一次性）。服务端按发送者 `openid` 查找 `wechat_bindings` 并路由到对应用户；未绑定发送者会收到引导回复。若通道尚未有任何绑定微信，则兼容旧逻辑由配置归属账号接收；配置本身只有归属账号可修改。
 
 ### 2.9 备份与恢复
 
