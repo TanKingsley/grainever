@@ -1,6 +1,24 @@
 import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
 
 const API_BASE_KEY = 'grainever-api-base';
+
+/** 支持直接粘贴完整邀请链接或邀请码 */
+export function extractInviteToken(input: string): string {
+  const raw = input.trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      const parts = u.pathname.split('/').filter(Boolean);
+      const idx = parts.indexOf('invite');
+      return decodeURIComponent(parts[idx + 1] || parts[parts.length - 1] || '');
+    } catch {
+      return '';
+    }
+  }
+  const parts = raw.split(/[/?#]/).filter(Boolean);
+  return decodeURIComponent(parts[parts.length - 1] || raw);
+}
 export const DEFAULT_API_BASE = (
   import.meta.env.VITE_API_BASE ??
   (import.meta.env.PROD ? 'https://grainever.huggingbe.cn' : 'http://127.0.0.1:8080')
@@ -121,11 +139,24 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(readApiBase() + path, {
-    ...init,
-    headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
-  });
+async function performRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 120_000);
+  let res: Response;
+  try {
+    res = await fetch(readApiBase() + path, {
+      ...init,
+      signal: init?.signal ?? ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(init?.headers ?? {}) },
+    });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') {
+      throw new Error('请求超时，请检查网络后重试');
+    }
+    throw new Error('无法连接服务器，请检查网络或服务器地址');
+  } finally {
+    clearTimeout(timer);
+  }
   if (res.status === 401) {
     try {
       window.dispatchEvent(new CustomEvent('grainever-unauthorized'));
@@ -138,6 +169,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, body as Record<string, unknown>);
   }
   return res.json() as Promise<T>;
+}
+
+/** 并发 GET 去重：同一个接口在同一账号/服务器/隐私令牌下同时只发一次请求 */
+const inflightGets = new Map<string, Promise<unknown>>();
+
+function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  if (method !== 'GET' || init?.signal) {
+    return performRequest<T>(path, init);
+  }
+  const key = `${readApiBase()}|${getToken() ?? ''}|${privacyToken ?? ''}|${path}`;
+  const existing = inflightGets.get(key);
+  if (existing) return existing as Promise<T>;
+  const pending = performRequest<T>(path, init);
+  inflightGets.set(key, pending);
+  const cleanup = () => {
+    if (inflightGets.get(key) === pending) inflightGets.delete(key);
+  };
+  pending.then(cleanup, cleanup);
+  return pending;
 }
 
 export interface UploadResult {
@@ -229,8 +280,25 @@ export interface WeeklyReport {
     themes?: Array<{ topic?: string; name?: string; count?: number; cat?: string } | string>;
     todos?: Array<{ content?: string; done?: boolean; due_label?: string | null }>;
     forgot?: { content?: string; created_at?: string } | null;
-    digest?: { lead?: string; paragraphs?: string[]; actions?: string[] } | null;
+    digest?: {
+      lead?: string;
+      paragraphs?: string[];
+      actions?: string[];
+      citations?: {
+        lead?: number[];
+        paragraphs?: number[][];
+        actions?: number[][];
+      };
+    } | null;
     digest_source?: string;
+    sources?: Array<{
+      ref: number;
+      id: string;
+      cat?: string | null;
+      topic?: string | null;
+      summary?: string;
+      created_at?: string;
+    }>;
     [key: string]: unknown;
   };
   generated_at: string;
@@ -341,6 +409,7 @@ export interface ReviewItem {
   created_at: string;
   position: number;
   feedback: string | null;
+  carried_over?: boolean;
   review?: ReviewDigest | null;
 }
 
@@ -356,6 +425,40 @@ export interface MeResponse {
   has_password?: boolean;
   devices: { id: string; name: string; platform: string; last_seen_at: string }[];
   auth_required: boolean;
+}
+
+export interface InviteItem {
+  id: string;
+  email: string;
+  status: 'pending' | 'accepted' | 'expired' | 'revoked' | string;
+  created_at: string;
+  expires_at: string;
+  accepted_at?: string | null;
+  revoked_at?: string | null;
+}
+
+export interface InviteList {
+  items: InviteItem[];
+  pending_count: number;
+  max_pending: number;
+}
+
+export interface InviteCreated {
+  id: string;
+  email: string;
+  invite_url: string;
+  expires_at: string;
+  created_at: string;
+  email_sent: boolean;
+  email_error?: string | null;
+}
+
+export interface InviteValidation {
+  valid: boolean;
+  reason?: string | null;
+  email_masked?: string;
+  inviter_name?: string;
+  expires_at?: string;
 }
 
 export interface ProviderSettings {
@@ -668,6 +771,15 @@ export const api = {
       body: JSON.stringify({ topic, focus }),
     });
   },
+  mergeTopics(source: string, target: string) {
+    return request<{ ok: boolean; source: string; target: string; moved: number }>(
+      '/api/v1/topics/merge',
+      {
+        method: 'POST',
+        body: JSON.stringify({ source, target }),
+      },
+    );
+  },
   listReports(type: 'daily' | 'weekly') {
     return request<WeeklyReport[]>(`/api/v1/reports?type=${type}`);
   },
@@ -717,7 +829,7 @@ export const api = {
       items: ReviewItem[];
     }>('/api/v1/review/daily');
   },
-  reviewFeedback(id: string, action: 'later' | 'mastered') {
+  reviewFeedback(id: string, action: 'later' | 'mastered' | 'worth') {
     return request<{ ok: boolean; action: string }>(`/api/v1/review/${id}/feedback`, {
       method: 'POST',
       body: JSON.stringify({ action }),
@@ -765,11 +877,27 @@ export const api = {
     device_name?: string;
     platform?: string;
     device_id?: string;
+    invite_token?: string;
   }) {
     return request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
     });
+  },
+  validateInvite(token: string) {
+    return request<InviteValidation>(`/api/v1/auth/invite/${encodeURIComponent(token)}`);
+  },
+  listInvites() {
+    return request<InviteList>('/api/v1/invites');
+  },
+  createInvite(email: string) {
+    return request<InviteCreated>('/api/v1/invites', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+  },
+  revokeInvite(id: string) {
+    return request<{ ok: boolean }>(`/api/v1/invites/${id}`, { method: 'DELETE' });
   },
   updateProfile(input: { display_name?: string; avatar_url?: string }) {
     return request<MeResponse>('/api/v1/me', {
@@ -1013,8 +1141,18 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
 
   open();
 
+  const onOnline = () => {
+    if (closed) return;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    window.clearTimeout(timer);
+    retry = 0;
+    open();
+  };
+  window.addEventListener('online', onOnline);
+
   return () => {
     closed = true;
+    window.removeEventListener('online', onOnline);
     window.clearTimeout(timer);
     try {
       ws?.close();

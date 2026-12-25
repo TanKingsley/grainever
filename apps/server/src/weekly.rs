@@ -295,6 +295,95 @@ fn template_report_html(
     )
 }
 
+fn clamp_report_refs(v: Option<&serde_json::Value>, max_ref: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return out;
+    };
+    for x in arr {
+        if let Some(n) = x.as_i64() {
+            if n >= 1 && n <= max_ref && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    out
+}
+
+/// 校验模型返回的报告来源编号，只保留真实存在的碎片 ref
+fn validate_report_citations(
+    mut d: serde_json::Value,
+    source_count: usize,
+) -> serde_json::Value {
+    let max_ref = source_count.min(30) as i64;
+    let paragraphs_len = d
+        .get("paragraphs")
+        .and_then(|x| x.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let actions_len = d
+        .get("actions")
+        .and_then(|x| x.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let Some(c) = d.get("citations").cloned() else {
+        d["citations"] = json!({"lead": [], "paragraphs": [], "actions": []});
+        return d;
+    };
+    let lead = clamp_report_refs(c.get("lead"), max_ref);
+    let paragraphs: Vec<Vec<i64>> = c
+        .get("paragraphs")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(paragraphs_len)
+                .map(|it| clamp_report_refs(Some(it), max_ref))
+                .collect()
+        })
+        .unwrap_or_default();
+    let actions: Vec<Vec<i64>> = c
+        .get("actions")
+        .and_then(|x| x.as_array())
+        .map(|arr| {
+            arr.iter()
+                .take(actions_len)
+                .map(|it| clamp_report_refs(Some(it), max_ref))
+                .collect()
+        })
+        .unwrap_or_default();
+    d["citations"] = json!({
+        "lead": lead,
+        "paragraphs": paragraphs,
+        "actions": actions,
+    });
+    d
+}
+
+fn collect_citation_refs(c: &serde_json::Value) -> Vec<i64> {
+    let mut refs = std::collections::BTreeSet::new();
+    let mut add = |v: Option<&serde_json::Value>| {
+        if let Some(arr) = v.and_then(|x| x.as_array()) {
+            for x in arr {
+                if let Some(n) = x.as_i64() {
+                    refs.insert(n);
+                }
+            }
+        }
+    };
+    add(c.get("lead"));
+    for key in ["paragraphs", "actions"] {
+        if let Some(arr) = c.get(key).and_then(|x| x.as_array()) {
+            for item in arr {
+                add(Some(item));
+            }
+        }
+    }
+    refs.into_iter().collect()
+}
+
 /// 通用报告生成：period_type = "weekly" | "daily"
 #[allow(clippy::too_many_arguments)]
 async fn generate_report_inner(
@@ -450,7 +539,8 @@ async fn generate_report_inner(
                 "themes": themes.iter().map(|(t, n, c)| json!({"topic": t, "count": n, "cat": fmt_cat(*c)})).collect::<Vec<_>>(),
                 "todos": todo_list.iter().take(8).map(|f| json!({"content": f.content, "due": f.due_label, "done": f.done})).collect::<Vec<_>>(),
                 "forgot": forgot.as_ref().map(|f| json!({"content": f.content, "cat": f.cat.map(fmt_cat), "created_at": f.created_at.format("%m.%d").to_string()})),
-                "fragments": rows.iter().take(30).map(|f| json!({
+                "fragments": rows.iter().take(30).enumerate().map(|(i, f)| json!({
+                    "ref": i + 1,
                     "cat": f.cat.map(fmt_cat),
                     "topic": f.topic,
                     "summary": f.summary.clone().unwrap_or_else(|| f.content.chars().take(70).collect::<String>()),
@@ -460,7 +550,7 @@ async fn generate_report_inner(
             .to_string();
             match llm.generate_report_digest(period_label, &digest).await {
                 Ok(d) => {
-                    report_digest = d;
+                    report_digest = validate_report_citations(d, rows.len());
                     digest_source = "llm".into();
                 }
                 Err(e) => tracing::warn!("报告结构化摘要生成失败，使用规则汇总: {e}"),
@@ -504,6 +594,22 @@ async fn generate_report_inner(
         "know": by_cat(Category::Know),
         "todo": by_cat(Category::Todo),
     });
+    let cited_refs = collect_citation_refs(&report_digest["citations"]);
+    let sources: Vec<serde_json::Value> = cited_refs
+        .into_iter()
+        .filter_map(|r| {
+            rows.get((r - 1) as usize).map(|f| {
+                json!({
+                    "ref": r,
+                    "id": f.id,
+                    "cat": f.cat.map(fmt_cat),
+                    "topic": f.topic,
+                    "summary": f.summary.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| f.content.chars().take(80).collect::<String>()),
+                    "created_at": f.created_at,
+                })
+            })
+        })
+        .collect();
     let summary = json!({
         "period_type": period_type,
         "issue_no": issue_no,
@@ -526,6 +632,7 @@ async fn generate_report_inner(
         "summary_source": summary_source,
         "digest": report_digest,
         "digest_source": digest_source,
+        "sources": sources,
         "html": html,
         "html_source": html_source,
     });
@@ -959,6 +1066,25 @@ mod tests {
         );
         assert!(html.contains("每日沉淀报告"));
         assert!(html.contains("今天你沉淀了"));
+    }
+
+    #[test]
+    fn validates_report_citation_refs() {
+        let d = json!({
+            "lead": "x",
+            "paragraphs": ["a"],
+            "actions": ["b"],
+            "citations": {
+                "lead": [1, 9, 2, 2],
+                "paragraphs": [[2, 99, 3]],
+                "actions": [[0, 1]]
+            }
+        });
+        let v = validate_report_citations(d, 3);
+        assert_eq!(v["citations"]["lead"], json!([1, 2]));
+        assert_eq!(v["citations"]["paragraphs"], json!([[2, 3]]));
+        assert_eq!(v["citations"]["actions"], json!([[1]]));
+        assert_eq!(collect_citation_refs(&v["citations"]), vec![1, 2, 3]);
     }
 }
 

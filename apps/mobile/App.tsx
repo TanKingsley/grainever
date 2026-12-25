@@ -21,6 +21,7 @@ import type { Category, Fragment } from '@grainever/core';
 import { CATS } from '@grainever/core';
 import {
   api,
+  extractInviteToken,
   fileUrl,
   getApiBase,
   initApiBase,
@@ -29,15 +30,17 @@ import {
   setApiBase,
   setToken,
   testServer,
+  type ReviewItem,
 } from './src/api';
 import { catColor, catLabel, fmtTime, T } from './src/theme';
 
-type Tab = 'capture' | 'timeline' | 'search' | 'weekly';
+type Tab = 'capture' | 'timeline' | 'search' | 'review' | 'weekly';
 
 const TABS: { k: Tab; label: string }[] = [
   { k: 'capture', label: '捕捉' },
   { k: 'timeline', label: '时间线' },
   { k: 'search', label: '检索' },
+  { k: 'review', label: '重温' },
   { k: 'weekly', label: '周报' },
 ];
 
@@ -202,6 +205,7 @@ export default function App() {
           <TimelineScreen fragments={fragments} loading={loading} onRefresh={refresh} />
         )}
         {tab === 'search' && <SearchScreen />}
+        {tab === 'review' && <ReviewScreen />}
         {tab === 'weekly' && <WeeklyScreen fragments={fragments} />}
       </View>
 
@@ -535,6 +539,123 @@ function SearchScreen() {
   );
 }
 
+/* ---------------- 重温 ---------------- */
+function ReviewScreen() {
+  const [items, setItems] = useState<ReviewItem[]>([]);
+  const [day, setDay] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setErr('');
+    try {
+      const res = await api.reviewDaily();
+      setItems(res.items ?? []);
+      setDay(res.day ?? null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加载重温失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const act = async (id: string, action: 'later' | 'mastered') => {
+    if (busy) return;
+    setBusy(`${id}:${action}`);
+    setErr('');
+    try {
+      await api.reviewFeedback(id, action);
+      setItems((xs) => xs.filter((x) => x.id !== id));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '操作失败');
+    } finally {
+      setBusy('');
+    }
+  };
+
+  if (loading && items.length === 0) {
+    return (
+      <View style={s.center}>
+        <ActivityIndicator color={T.pine} />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
+      <View style={s.reviewHead}>
+        <View>
+          <Text style={s.sectionTitle}>昨日重温</Text>
+          <Text style={s.reviewSub}>
+            {day ? `${day} 的碎片精选` : '每天从昨天新增的知识 / 随想中精选'}
+          </Text>
+        </View>
+        <TouchableOpacity style={s.ghostBtn} disabled={loading} onPress={() => void load()}>
+          <Text style={s.ghostBtnText}>{loading ? '刷新中…' : '刷新'}</Text>
+        </TouchableOpacity>
+      </View>
+
+      {err ? <Text style={s.hintErr}>{err}</Text> : null}
+
+      {!loading && items.length === 0 ? (
+        <View style={s.card}>
+          <Text style={s.emptyText}>昨天还没有可重温的知识 / 随想，或今日重温尚未生成。</Text>
+        </View>
+      ) : null}
+
+      {items.map((it) => {
+        const digest = it.review && typeof it.review === 'object' ? it.review : null;
+        const title = digest?.title?.trim();
+        const text = digest?.summary?.trim() || it.summary || it.content;
+        const cat = (it.cat ?? 'think') as Category;
+        return (
+          <View key={it.id} style={s.card}>
+            <View style={s.cardTop}>
+              <View style={s.chip}>
+                <View style={[s.dot, { backgroundColor: catColor(cat) }]} />
+                <Text style={[s.chipText, { color: catColor(cat) }]}>
+                  {catLabel(cat)}
+                  {it.topic ? ` · #${it.topic}` : ''}
+                </Text>
+              </View>
+              {it.carried_over ? <Text style={s.reviewDue}>到期回顾</Text> : null}
+            </View>
+            {title ? <Text style={s.reviewTitle}>{title}</Text> : null}
+            <Text style={s.cardText}>{text}</Text>
+            {digest?.questions && digest.questions.length > 0 ? (
+              <Text style={s.reviewQuestion}>想一想：{digest.questions[0]}</Text>
+            ) : null}
+            <View style={s.reviewActions}>
+              <TouchableOpacity
+                style={[s.ghostBtn, busy ? { opacity: 0.55 } : null]}
+                disabled={!!busy}
+                onPress={() => void act(it.id, 'later')}
+              >
+                <Text style={s.ghostBtnText}>{busy === `${it.id}:later` ? '处理中…' : '留着'}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.primaryBtn, busy ? { opacity: 0.55 } : null]}
+                disabled={!!busy}
+                onPress={() => void act(it.id, 'mastered')}
+              >
+                <Text style={s.primaryBtnText}>
+                  {busy === `${it.id}:mastered` ? '处理中…' : '已掌握'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 /* ---------------- 周报 ---------------- */
 function WeeklyScreen({ fragments }: { fragments: Fragment[] }) {
   const { total, counts, themes, todos } = useMemo(() => {
@@ -632,6 +753,7 @@ function LoginScreen({
   const [target, setTarget] = useState('');
   const [password, setPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+  const [inviteInput, setInviteInput] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
@@ -723,6 +845,11 @@ function LoginScreen({
         setCooldown(0);
         setNotice('密码已重置，请使用新密码登录');
       } else if (mode === 'register') {
+        const inviteToken = extractInviteToken(inviteInput);
+        if (!inviteToken) {
+          setErr('请输入邀请码或邀请链接');
+          return;
+        }
         if (password.length < 6) {
           setErr('密码至少 6 位');
           return;
@@ -731,7 +858,7 @@ function LoginScreen({
           setErr('两次输入的密码不一致');
           return;
         }
-        const r = await api.registerPassword({ target: target.trim(), password });
+        const r = await api.registerPassword({ target: target.trim(), password, invite_token: inviteToken });
         await finish(r);
       } else {
         if (!password) {
@@ -903,6 +1030,18 @@ function LoginScreen({
             </>
           ) : (
             <>
+              {mode === 'register' ? (
+                <TextInput
+                  style={s.modalInput}
+                  placeholder="邀请码 / 邀请链接"
+                  placeholderTextColor={T.ink3}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  value={inviteInput}
+                  onChangeText={setInviteInput}
+                  editable={!busy}
+                />
+              ) : null}
               {mode === 'password' ? (
                 <TouchableOpacity
                   style={s.loginForgotBtn}
@@ -943,7 +1082,7 @@ function LoginScreen({
                 />
               ) : null}
               {mode === 'register' ? (
-                <Text style={s.hint}>仅限管理员已在服务端加入白名单的邮箱账号注册。</Text>
+                <Text style={s.hint}>当前采用邀请制注册：请粘贴邀请邮件中的链接或邀请码。</Text>
               ) : null}
             </>
           )}
@@ -1046,6 +1185,7 @@ function LoginModal({
   const [target, setTarget] = useState('');
   const [password, setPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+  const [inviteInput, setInviteInput] = useState('');
   const [code, setCode] = useState('');
   const [hint, setHint] = useState('');
   const [err, setErr] = useState('');
@@ -1110,6 +1250,11 @@ function LoginModal({
         const r = await api.verifyOtp(target.trim(), code.trim());
         await finish(r);
       } else if (mode === 'register') {
+        const inviteToken = extractInviteToken(inviteInput);
+        if (!inviteToken) {
+          setErr('请输入邀请码或邀请链接');
+          return;
+        }
         if (password.length < 6) {
           setErr('密码至少 6 位');
           return;
@@ -1118,7 +1263,7 @@ function LoginModal({
           setErr('两次输入的密码不一致');
           return;
         }
-        const r = await api.registerPassword({ target: target.trim(), password });
+        const r = await api.registerPassword({ target: target.trim(), password, invite_token: inviteToken });
         await finish(r);
       } else {
         if (!password) {
@@ -1255,6 +1400,17 @@ function LoginModal({
                   value={target}
                   onChangeText={setTarget}
                 />
+                {mode === 'register' ? (
+                  <TextInput
+                    style={s.modalInput}
+                    placeholder="邀请码 / 邀请链接"
+                    placeholderTextColor={T.ink3}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={inviteInput}
+                    onChangeText={setInviteInput}
+                  />
+                ) : null}
                 {mode === 'otp' ? (
                   <View style={s.modalRow}>
                     <TextInput
@@ -1514,6 +1670,46 @@ const s = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: 999,
     overflow: 'hidden',
+  },
+
+  reviewHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  reviewSub: { fontSize: 11.5, color: T.ink3, marginTop: 3 },
+  reviewTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: T.ink,
+    marginBottom: 5,
+    lineHeight: 21,
+  },
+  reviewDue: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#9A6A2F',
+    backgroundColor: '#F5EDDD',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  reviewQuestion: {
+    marginTop: 8,
+    fontSize: 11.5,
+    lineHeight: 17,
+    color: T.ink2,
+    backgroundColor: T.paper,
+    borderRadius: 8,
+    padding: 8,
+  },
+  reviewActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 12,
   },
 
   modalBackdrop: {

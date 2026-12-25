@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, detectPlatform, fileUrl, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken, type MeResponse } from '../lib/api';
+import { api, detectPlatform, extractInviteToken, fileUrl, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken, type InviteCreated, type InviteList, type MeResponse } from '../lib/api';
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
+import Modal from './Modal';
 
 /**
  * 账户弹窗：
@@ -21,6 +22,7 @@ export default function AuthModal({
   const [target, setTarget] = useState('');
   const [password, setPassword] = useState('');
   const [regConfirm, setRegConfirm] = useState('');
+  const [inviteInput, setInviteInput] = useState('');
   const [showServer, setShowServer] = useState(false);
   const [serverDraft, setServerDraft] = useState(getApiBase());
   const [serverBusy, setServerBusy] = useState(false);
@@ -42,9 +44,104 @@ export default function AuthModal({
   const [profileErr, setProfileErr] = useState('');
   const avatarRef = useRef<HTMLInputElement>(null);
 
+  // 邀请管理
+  const [invites, setInvites] = useState<InviteList | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteMsg, setInviteMsg] = useState('');
+  const [inviteErr, setInviteErr] = useState('');
+  const [createdInvite, setCreatedInvite] = useState<InviteCreated | null>(null);
+
+  const loadInvites = async () => {
+    try {
+      const res = await api.listInvites();
+      setInvites(res);
+    } catch {
+      // 账户弹窗中邀请列表加载失败不阻塞主流程
+    }
+  };
+
   useEffect(() => {
     setDisplayName(me?.user.display_name ?? '');
   }, [me?.user.display_name]);
+
+  useEffect(() => {
+    setCreatedInvite(null);
+    setInviteMsg('');
+    setInviteErr('');
+    if (me) void loadInvites();
+    else setInvites(null);
+  }, [me?.user.id]);
+
+  const copyText = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        return ok;
+      } catch {
+        return false;
+      }
+    }
+  };
+
+  const sendInvite = async () => {
+    const email = inviteEmail.trim().toLowerCase();
+    if (!email || inviteBusy) return;
+    setInviteBusy(true);
+    setInviteErr('');
+    setInviteMsg('');
+    setCreatedInvite(null);
+    try {
+      const res = await api.createInvite(email);
+      setCreatedInvite(res);
+      setInviteEmail('');
+      if (res.email_sent) {
+        setInviteMsg(`邀请邮件已发送至 ${res.email}`);
+      } else {
+        setInviteMsg(
+          `邀请已创建，但邮件未发送${res.email_error ? `（${res.email_error}）` : ''}，可复制下方链接手动发送`,
+        );
+      }
+      await loadInvites();
+    } catch (e) {
+      setInviteErr(e instanceof Error ? e.message : '创建邀请失败');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const revokeInvite = async (id: string) => {
+    if (inviteBusy) return;
+    setInviteBusy(true);
+    setInviteErr('');
+    setInviteMsg('');
+    try {
+      await api.revokeInvite(id);
+      setCreatedInvite(null);
+      setInviteMsg('邀请已撤销');
+      await loadInvites();
+    } catch (e) {
+      setInviteErr(e instanceof Error ? e.message : '撤销失败');
+    } finally {
+      setInviteBusy(false);
+    }
+  };
+
+  const copyInviteLink = async (url: string) => {
+    const ok = await copyText(url);
+    setInviteErr('');
+    setInviteMsg(ok ? '邀请链接已复制' : '复制失败，请手动选中链接复制');
+  };
 
   const finishLogin = async (r: { token: string; device_id: string }) => {
     setToken(r.token);
@@ -79,6 +176,11 @@ export default function AuthModal({
   const registerWithPassword = async () => {
     const t = target.trim();
     if (!t || !password || verifying) return;
+    const inviteToken = extractInviteToken(inviteInput);
+    if (!inviteToken) {
+      setError('请输入邀请码或邀请链接');
+      return;
+    }
     if (password.length < 6) {
       setError('密码至少 6 位');
       return;
@@ -93,6 +195,7 @@ export default function AuthModal({
       const r = await api.registerPassword({
         target: t,
         password,
+        invite_token: inviteToken,
         device_name: '拾穗桌面端',
         platform: detectPlatform(),
         device_id: getDeviceId() ?? undefined,
@@ -296,8 +399,7 @@ export default function AuthModal({
   const initial = (me?.user.display_name || accountLabel || '拾').slice(0, 1).toUpperCase();
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="auth-modal" onClick={(e) => e.stopPropagation()}>
+    <Modal panelClassName="auth-modal" ariaLabel={me ? '账户设置' : '登录拾穗'} onClose={onClose}>
         <div className="auth-head">
           <Icon name="spark" size={16} color="var(--pine)" />
           <span className="t">{me ? '账户设置' : '登录拾穗'}</span>
@@ -423,6 +525,93 @@ export default function AuthModal({
               </div>
             </div>
 
+            <div className="auth-section auth-invite">
+              <div className="auth-section-head">
+                <label className="auth-label">邀请好友</label>
+                <span className="auth-inline-hint">
+                  {invites
+                    ? `待接受 ${invites.pending_count}/${invites.max_pending}`
+                    : '邀请制注册'}
+                </span>
+              </div>
+              <div className="auth-field">
+                <input
+                  type="email"
+                  placeholder="对方邮箱地址"
+                  value={inviteEmail}
+                  onChange={(e) => {
+                    setInviteEmail(e.target.value);
+                    setInviteMsg('');
+                    setInviteErr('');
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void sendInvite();
+                  }}
+                />
+                <button
+                  className="dk-btn"
+                  disabled={inviteBusy || !inviteEmail.trim()}
+                  onClick={() => void sendInvite()}
+                >
+                  {inviteBusy ? '处理中…' : '发送邀请'}
+                </button>
+              </div>
+              {inviteMsg && <div className="auth-note ok">{inviteMsg}</div>}
+              {inviteErr && <div className="auth-note err">{inviteErr}</div>}
+              {createdInvite && (
+                <div className="auth-invite-result">
+                  <div className="auth-invite-result-top">
+                    <span>邀请链接（仅本次显示）</span>
+                    <button
+                      className="auth-mini-btn"
+                      onClick={() => void copyInviteLink(createdInvite.invite_url)}
+                    >
+                      复制链接
+                    </button>
+                  </div>
+                  <code>{createdInvite.invite_url}</code>
+                  <div className="auth-invite-expire">
+                    发送给 {createdInvite.email} · 有效期至{' '}
+                    {new Date(createdInvite.expires_at).toLocaleString('zh-CN', {
+                      month: '2-digit',
+                      day: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </div>
+                </div>
+              )}
+              {invites && invites.items.length > 0 && (
+                <div className="auth-invite-list">
+                  {invites.items.slice(0, 8).map((iv) => {
+                    const label =
+                      iv.status === 'pending'
+                        ? '待接受'
+                        : iv.status === 'accepted'
+                          ? '已接受'
+                          : iv.status === 'expired'
+                            ? '已过期'
+                            : '已撤销';
+                    return (
+                      <div className="auth-invite-row" key={iv.id}>
+                        <span className="email">{iv.email}</span>
+                        <span className={'auth-invite-st ' + iv.status}>{label}</span>
+                        {iv.status === 'pending' && (
+                          <button
+                            className="auth-mini-btn ghost"
+                            disabled={inviteBusy}
+                            onClick={() => void revokeInvite(iv.id)}
+                          >
+                            撤销
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {profileMsg && <div className="auth-note ok">{profileMsg}</div>}
             {profileErr && <div className="auth-note err">{profileErr}</div>}
 
@@ -522,6 +711,20 @@ export default function AuthModal({
               </>
             ) : (
               <>
+                <label className="auth-label">邀请码 / 邀请链接</label>
+                <div className="auth-field">
+                  <input
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder="粘贴邀请邮件中的链接或邀请码"
+                    value={inviteInput}
+                    onChange={(e) => setInviteInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') onClose();
+                    }}
+                  />
+                </div>
                 <label className="auth-label">设置密码</label>
                 <div className="auth-field">
                   <input
@@ -551,13 +754,17 @@ export default function AuthModal({
                   />
                   <button
                     className="dk-btn"
-                    disabled={!target.trim() || !password || !regConfirm || verifying}
+                    disabled={
+                      !target.trim() || !inviteInput.trim() || !password || !regConfirm || verifying
+                    }
                     onClick={() => void registerWithPassword()}
                   >
                     {verifying ? '注册中…' : '注册并登录'}
                   </button>
                 </div>
-                <div className="auth-inline-hint">仅限管理员已在服务端加入白名单的账号注册，未在白名单中会注册失败。</div>
+                <div className="auth-inline-hint">
+                  当前采用邀请制注册：请向已有用户索取邀请，或直接打开邀请邮件中的网页完成注册。
+                </div>
               </>
             )}
 
@@ -569,7 +776,6 @@ export default function AuthModal({
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }

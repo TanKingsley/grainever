@@ -71,6 +71,15 @@ body { color: #1f2421; font-family: 'PingFang SC', 'Inter', -apple-system, sans-
 }
 
 type Digest = { lead?: string; paragraphs?: string[]; actions?: string[] };
+type CitationMap = { lead?: number[]; paragraphs?: number[][]; actions?: number[][] };
+type SourceRef = {
+  ref?: number;
+  id?: string;
+  cat?: string | null;
+  topic?: string | null;
+  summary?: string;
+  created_at?: string;
+};
 type ThemeItem = { topic?: string; name?: string; count?: number; cat?: string };
 type TodoItem = { content?: string; done?: boolean; due_label?: string | null };
 type ForgotItem = { content?: string; created_at?: string };
@@ -86,7 +95,13 @@ const CATS: { key: 'proj' | 'think' | 'know' | 'todo'; label: string }[] = [
  * 档案刊物样式报告：只渲染唯一一份 .report-monograph
  * 数据来自后端结构化 summary（total / delta / composition / themes / digest），不再直接渲染裸 HTML。
  */
-export default function ReportPoster({ report }: { report: WeeklyReport }) {
+export default function ReportPoster({
+  report,
+  onOpenFragment,
+}: {
+  report: WeeklyReport;
+  onOpenFragment?: (id: string) => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -132,6 +147,52 @@ export default function ReportPoster({ report }: { report: WeeklyReport }) {
 
   const digest =
     sum.digest && typeof sum.digest === 'object' ? (sum.digest as Digest) : null;
+  const citations =
+    digest && 'citations' in digest && digest.citations && typeof digest.citations === 'object'
+      ? (digest.citations as CitationMap)
+      : null;
+  const sources: SourceRef[] = Array.isArray(sum.sources)
+    ? (sum.sources as SourceRef[]).filter((s) => s && typeof s.ref === 'number' && typeof s.id === 'string')
+    : [];
+  const sourceById = new Map<number, { id: string; title: string }>();
+  for (const s of sources) {
+    if (typeof s.ref === 'number' && typeof s.id === 'string') {
+      sourceById.set(s.ref, {
+        id: s.id,
+        title: cleanText(s.summary || s.topic || '来源碎片'),
+      });
+    }
+  }
+  const renderCitations = (refs: unknown, keyPrefix: string) => {
+    if (!Array.isArray(refs)) return null;
+    const nums = refs.filter(
+      (n): n is number => typeof n === 'number' && sourceById.has(n),
+    );
+    if (!nums.length) return null;
+    return (
+      <span className="mono-cites">
+        {nums.map((n, i) => {
+          const src = sourceById.get(n)!;
+          const title = `来源 ${n}：${src.title}`;
+          return onOpenFragment ? (
+            <button
+              key={`${keyPrefix}-${n}-${i}`}
+              type="button"
+              className="mono-cite"
+              title={title}
+              onClick={() => onOpenFragment(src.id)}
+            >
+              {n}
+            </button>
+          ) : (
+            <span key={`${keyPrefix}-${n}-${i}`} className="mono-cite" title={title}>
+              {n}
+            </span>
+          );
+        })}
+      </span>
+    );
+  };
   const lead = cleanText(digest?.lead) || cleanText(sum.summary);
   const paragraphs = (Array.isArray(digest?.paragraphs) ? digest!.paragraphs! : [])
     .map(cleanText)
@@ -234,10 +295,16 @@ export default function ReportPoster({ report }: { report: WeeklyReport }) {
           </aside>
 
           <div className="monograph-body">
-            {lead && <p className="monograph-lead">{lead}</p>}
+            {lead && (
+              <p className="monograph-lead">
+                {lead}
+                {renderCitations(citations?.lead, 'lead')}
+              </p>
+            )}
             {paragraphs.map((p, i) => (
               <p className="monograph-para" key={i}>
                 {p}
+                {renderCitations(citations?.paragraphs?.[i], `p-${i}`)}
               </p>
             ))}
             {!lead && !paragraphs.length && (
@@ -248,7 +315,10 @@ export default function ReportPoster({ report }: { report: WeeklyReport }) {
                 <h3>脉络与动作</h3>
                 <ul>
                   {actions.map((a, i) => (
-                    <li key={i}>{a}</li>
+                    <li key={i}>
+                      {a}
+                      {renderCitations(citations?.actions?.[i], `a-${i}`)}
+                    </li>
                   ))}
                 </ul>
               </div>

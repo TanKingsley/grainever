@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, detectPlatform, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken } from '../lib/api';
+import { invoke } from '@tauri-apps/api/core';
+import { api, detectPlatform, extractInviteToken, getApiBase, getDeviceId, setApiBase, setDeviceId, setToken } from '../lib/api';
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 import { Logo } from './ui';
@@ -73,6 +74,7 @@ export default function LoginPage({
   const [target, setTarget] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPw, setConfirmPw] = useState('');
+  const [inviteInput, setInviteInput] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [sending, setSending] = useState(false);
@@ -178,6 +180,12 @@ export default function LoginPage({
         setCooldown(0);
         setNotice('密码已重置，请使用新密码登录');
       } else if (mode === 'register') {
+        const inviteToken = extractInviteToken(inviteInput);
+        if (!inviteToken) {
+          setErr('请输入邀请码或邀请链接');
+          setBusy(false);
+          return;
+        }
         if (password.length < 6) {
           setErr('密码至少 6 位');
           setBusy(false);
@@ -191,6 +199,7 @@ export default function LoginPage({
         const r = await api.registerPassword({
           target: t,
           password,
+          invite_token: inviteToken,
           device_name: '拾穗桌面端',
           platform: detectPlatform(),
           device_id: getDeviceId() ?? undefined,
@@ -247,6 +256,18 @@ export default function LoginPage({
   const emailDisabled = !status?.email_otp_enabled && !status?.dev_mode;
   const title =
     mode === 'register' ? '创建你的账号' : mode === 'reset' ? '找回密码' : '登录拾穗';
+  const siteUrl = (() => {
+    try {
+      return new URL(getApiBase()).origin;
+    } catch {
+      return 'https://grainever.huggingbe.cn';
+    }
+  })();
+  const openSite = () => {
+    void invoke('open_external_url', { url: siteUrl }).catch(() => {
+      window.open(siteUrl, '_blank', 'noopener,noreferrer');
+    });
+  };
 
   return (
     <div className="login-page">
@@ -378,6 +399,17 @@ export default function LoginPage({
 
             {mode === 'register' && (
               <>
+                <label className="login-label">邀请码 / 邀请链接</label>
+                <input
+                  className="login-input"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="粘贴邀请邮件中的链接或邀请码"
+                  value={inviteInput}
+                  onChange={(e) => setInviteInput(e.target.value)}
+                  disabled={busy}
+                />
                 <label className="login-label">设置密码</label>
                 <PasswordInput
                   autoComplete="new-password"
@@ -395,7 +427,7 @@ export default function LoginPage({
                   disabled={busy}
                 />
                 <div className="login-hint">
-                  仅限管理员已在服务端加入白名单的账号注册，未在白名单中会注册失败。
+                  当前采用邀请制注册：请向已有用户索取邀请，或直接打开邀请邮件中的网页完成注册。
                 </div>
               </>
             )}
@@ -517,7 +549,11 @@ export default function LoginPage({
           )}
 
           <div className="login-foot">
-            登录后所有碎片、主题、报告与设置都按账号隔离；本地单用户服务（AUTH_REQUIRED=false）无需登录。
+            <span>登录后所有碎片、主题、报告与设置都按账号隔离；本地单用户服务（AUTH_REQUIRED=false）无需登录。</span>
+            <button type="button" className="login-site-link" onClick={openSite}>
+              <Icon name="link" size={11} sw={1.8} />
+              访问官网 · 下载客户端
+            </button>
           </div>
         </section>
       </div>

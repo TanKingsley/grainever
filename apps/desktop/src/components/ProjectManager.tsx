@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, type Project } from '../lib/api';
 import { Icon } from './Icon';
+import Modal from './Modal';
 
 const COLORS = [
   '#2F6B5F',
@@ -156,13 +157,14 @@ export default function ProjectManager({
   };
 
   return (
-    <div
-      className="pm-backdrop"
-      onClick={() => {
-        if (!busy) onClose();
-      }}
+    <Modal
+      backdropClassName="pm-backdrop"
+      panelClassName="project-manager"
+      ariaLabel="项目管理"
+      onClose={onClose}
+      closeOnBackdrop={!busy}
+      closeOnEscape={!busy}
     >
-      <div className="project-manager" onClick={(e) => e.stopPropagation()}>
         <div className="pm-head">
           <span>项目管理</span>
           <button className="cal-modal-x" onClick={onClose} disabled={busy}>
@@ -289,7 +291,6 @@ export default function ProjectManager({
             </div>
           </div>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }

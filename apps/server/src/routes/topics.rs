@@ -4,6 +4,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use sqlx::Row;
+use uuid::Uuid;
 
 use crate::auth::CurrentUser;
 use crate::error::{AppError, AppResult};
@@ -13,6 +14,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/topics/summaries", get(list_summaries))
         .route("/api/v1/topics/summarize", post(summarize_topic))
+        .route("/api/v1/topics/merge", post(merge_topics))
 }
 
 async fn list_summaries(
@@ -119,4 +121,119 @@ async fn summarize_topic(
         "updated_at": row.get::<DateTime<Utc>, _>("updated_at"),
         "fragments": rows.len(),
     })))
+}
+
+/// 将后续 AI 打标产生的主题别名归一化为已有规范主题
+pub async fn canonical_topic(state: &AppState, user_id: Uuid, topic: &str) -> String {
+    let trimmed = topic.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let alias = trimmed.to_lowercase();
+    sqlx::query_scalar::<_, String>(
+        "SELECT canonical FROM topic_aliases WHERE user_id = $1 AND alias = $2",
+    )
+    .bind(user_id)
+    .bind(&alias)
+    .fetch_optional(&state.pool)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| trimmed.to_string())
+}
+
+#[derive(Deserialize)]
+struct MergeTopicsReq {
+    source: String,
+    target: String,
+}
+
+/// 合并同义/重复主题：把 source 下的碎片全部改归到 target，并记录别名与清理旧综述缓存
+async fn merge_topics(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<MergeTopicsReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let source = req.source.trim().trim_start_matches('#').trim().to_string();
+    let target = req.target.trim().trim_start_matches('#').trim().to_string();
+    if source.is_empty() || target.is_empty() {
+        return Err(AppError::BadRequest("源主题和目标主题不能为空".into()));
+    }
+    let mut tx = state.pool.begin().await?;
+    // 如果目标本身已经是某个主题的别名，规范到它的最终主题
+    let resolved_target: Option<String> = sqlx::query_scalar(
+        "SELECT canonical FROM topic_aliases WHERE user_id = $1 AND alias = $2",
+    )
+    .bind(user_id)
+    .bind(target.to_lowercase())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let target = resolved_target.unwrap_or(target);
+    if source.eq_ignore_ascii_case(&target) {
+        return Err(AppError::BadRequest("不能合并到同一个主题".into()));
+    }
+    let moved = sqlx::query(
+        "UPDATE fragments SET topic = $1, updated_at = now()
+         WHERE user_id = $2 AND topic = $3",
+    )
+    .bind(&target)
+    .bind(user_id)
+    .bind(&source)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if moved == 0 {
+        return Err(AppError::BadRequest("源主题下没有可合并的碎片".into()));
+    }
+    sqlx::query("DELETE FROM topic_summaries WHERE user_id = $1 AND (topic = $2 OR topic = $3)")
+        .bind(user_id)
+        .bind(&source)
+        .bind(&target)
+        .execute(&mut *tx)
+        .await?;
+    let alias = source.to_lowercase();
+    sqlx::query(
+        "INSERT INTO topic_aliases (user_id, alias, canonical) VALUES ($1, $2, $3)
+         ON CONFLICT (user_id, alias) DO UPDATE SET canonical = EXCLUDED.canonical",
+    )
+    .bind(user_id)
+    .bind(&alias)
+    .bind(&target)
+    .execute(&mut *tx)
+    .await?;
+    // 旧别名若曾指向 source，一并改指向 target
+    sqlx::query(
+        "UPDATE topic_aliases SET canonical = $1
+         WHERE user_id = $2 AND lower(canonical) = lower($3)",
+    )
+    .bind(&target)
+    .bind(user_id)
+    .bind(&source)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(
+        "[主题] 合并 user={} source={} target={} moved={}",
+        user_id,
+        source,
+        target,
+        moved
+    );
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "source": source,
+        "target": target,
+        "moved": moved,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_topic_input_trims_hash() {
+        let source = " #Rust 学习 ".trim().trim_start_matches('#').trim();
+        assert_eq!(source, "Rust 学习");
+    }
 }

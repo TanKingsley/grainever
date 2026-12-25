@@ -1,8 +1,18 @@
-import { useEffect, useState } from 'react';
-import MainLibrary from './windows/MainLibrary';
-import Pet from './windows/Pet';
-import LoginPage, { type AuthStatus } from './components/LoginPage';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import type { AuthStatus } from './components/LoginPage';
 import { api, getToken, setDeviceId, setToken } from './lib/api';
+
+const MainLibrary = lazy(() => import('./windows/MainLibrary'));
+const Pet = lazy(() => import('./windows/Pet'));
+const LoginPage = lazy(() => import('./components/LoginPage'));
+
+function GateFallback() {
+  return (
+    <div className="login-page">
+      <div className="login-checking">正在加载…</div>
+    </div>
+  );
+}
 
 /** 未登录且服务端开启 AUTH_REQUIRED 时，先展示全屏登录页 */
 function MainGate() {
@@ -54,19 +64,25 @@ function MainGate() {
   }
   if (gate === 'login') {
     return (
-      <LoginPage
-        status={status}
-        initialError={gateErr}
-        onLoggedIn={() => {
-          setGateErr('');
-          setGate('app');
-        }}
-        onServerChanged={() => check()}
-        onSkipLocal={() => setGate('app')}
-      />
+      <Suspense fallback={<GateFallback />}>
+        <LoginPage
+          status={status}
+          initialError={gateErr}
+          onLoggedIn={() => {
+            setGateErr('');
+            setGate('app');
+          }}
+          onServerChanged={() => check()}
+          onSkipLocal={() => setGate('app')}
+        />
+      </Suspense>
     );
   }
-  return <MainLibrary />;
+  return (
+    <Suspense fallback={<GateFallback />}>
+      <MainLibrary />
+    </Suspense>
+  );
 }
 
 /** 同一个 Vite 入口承载两类窗口：主窗口（沉淀库）与桌面宠物窗口（?window=pet） */
@@ -77,5 +93,11 @@ export default function App() {
     document.body.dataset.window = isPet ? 'pet' : 'main';
   }, [isPet]);
 
-  return isPet ? <Pet /> : <MainGate />;
+  return isPet ? (
+    <Suspense fallback={<div />}>
+      <Pet />
+    </Suspense>
+  ) : (
+    <MainGate />
+  );
 }

@@ -45,7 +45,7 @@ export default function ReviewCard({
     };
   }, []);
 
-  const act = async (id: string, action: 'later' | 'mastered') => {
+  const act = async (id: string, action: 'later' | 'mastered' | 'worth') => {
     if (busy) return;
     setBusy(id + action);
     setErr('');
@@ -96,6 +96,7 @@ export default function ReviewCard({
                   <i style={{ background: `var(--cat-${cat})` }} />
                   <span style={{ color: `var(--cat-${cat})` }}>{label}</span>
                   {it.topic && <em>#{it.topic}</em>}
+                  {it.carried_over && <span className="review-due">到期回顾</span>}
                   {digest?.source === 'llm' && <span className="review-ai">AI 梳理</span>}
                 </span>
                 {title && <span className="review-title">{title}</span>}

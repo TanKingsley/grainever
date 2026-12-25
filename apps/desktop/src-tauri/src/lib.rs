@@ -631,6 +631,37 @@ fn find_local_chrome() -> Option<String> {
     None
 }
 
+/// 用系统默认浏览器打开 http/https 链接（登录页官网入口等）
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// 用本地无头 Chrome/Chromium 把完整刊物 HTML 打印成 PDF（A4，保留纸面配色）
 #[tauri::command]
 fn export_report_pdf(path: String, html: String) -> Result<String, String> {
@@ -733,7 +764,8 @@ pub fn run() {
             log_pet,
             pet_cursor_local,
             read_clipboard_text,
-            set_pet_editing
+            set_pet_editing,
+            open_external_url
         ])
         .setup(|app| {
             // macOS：保持常规激活策略（显示 Dock 图标）；Accessory 策略会导致主窗口无法正常进入全屏/最大化

@@ -5,11 +5,13 @@ pub mod calendar;
 pub mod diaries;
 pub mod capture;
 pub mod fragments;
+pub mod invites;
 pub mod memory;
 pub mod projects;
 pub mod push;
 pub mod review;
 pub mod settings;
+pub mod site;
 pub mod sync;
 pub mod topics;
 pub mod wechat_mp;
@@ -54,6 +56,7 @@ pub fn app(state: AppState) -> Router {
         .merge(settings::router())
         .merge(sync::router())
         .merge(auth_routes::me_router())
+        .merge(invites::router())
         .merge(review::router())
         .merge(wechat_mp::router())
         .merge(calendar::router())
@@ -70,7 +73,9 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/r/{id}", get(ask::public_report))
         .merge(auth_routes::public_router())
+        .merge(invites::public_router())
         .merge(wechat_mp::public_router())
+        .merge(site::router())
         .merge(protected)
         .layer(cors)
         .layer(TraceLayer::new_for_http())

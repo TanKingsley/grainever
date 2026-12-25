@@ -52,14 +52,19 @@ async fn load_cfg(state: &AppState, channel: &str) -> AppResult<Option<ChannelCf
     .bind(channel)
     .fetch_optional(&state.pool)
     .await?;
-    Ok(row.map(|r| ChannelCfg {
-        channel: r.get("channel"),
-        enabled: r.get("enabled"),
-        app_id: r.get("app_id"),
-        app_secret: r.get("app_secret"),
-        token: r.get("token"),
-        allow_active_push: r.get("allow_active_push"),
-        bind_user_id: r.get("bind_user_id"),
+    Ok(row.map(|r| {
+        let channel: String = r.get("channel");
+        let allow_active_push = r.get::<bool, _>("allow_active_push")
+            && channel != "subscription";
+        ChannelCfg {
+            channel,
+            enabled: r.get("enabled"),
+            app_id: r.get("app_id"),
+            app_secret: r.get("app_secret"),
+            token: r.get("token"),
+            allow_active_push,
+            bind_user_id: r.get("bind_user_id"),
+        }
     }))
 }
 
@@ -1052,6 +1057,11 @@ async fn save_channel(
         .unwrap_or(existing.token);
     let allow_active_push = inp.allow_active_push.unwrap_or(existing.allow_active_push);
 
+    if channel == "subscription" && allow_active_push {
+        return Err(AppError::BadRequest(
+            "个人订阅号没有客服消息权限，不支持主动推送，请关闭「允许主动推送」".into(),
+        ));
+    }
     if enabled && token.is_empty() {
         return Err(AppError::BadRequest(format!("{channel}: 启用时需要填写 Token")));
     }

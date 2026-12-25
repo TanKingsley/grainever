@@ -5,9 +5,9 @@
 ## 组成
 
 - `server`：Rust 后端（API + WebSocket + 后台加工 + 定时报告/推送）
-- `db`：PostgreSQL 16 + pgvector（数据持久化到 `grainever_prod_pgdata`）
+- `db`：PostgreSQL 16（默认官方 `postgres:16`，向量以数组存储；如需 pgvector 可用 `PG_IMAGE=pgvector/pgvector:pg16`；数据持久化到 `grainever_prod_pgdata`）
 - `minio`：对象存储（语音 / 图片 / 头像，持久化到 `grainever_prod_miniodata`）
-- `caddy`：HTTPS 反向代理与自动证书，对外只暴露 80/443
+- `caddy`：可选内置 HTTPS 反向代理与自动证书（对外 80/443；复用宿主机 Nginx 时使用 `docker-compose.existing-nginx.yml`，只启动 `db / minio / server`）
 
 ## 首次部署
 
@@ -35,7 +35,7 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml log
 5. AI 模型配置：每个用户登录后，在桌面端「设置 → AI 模型」填写自己的服务商 Base / Key / 模型并保存。
    配置按账号保存在服务端，同一账号在其他设备登录后自动共享；不同用户之间彼此独立，公网模式下不使用环境变量共享 Key。
 
-   注册白名单：默认关闭公开注册，新用户需先在服务器加入白名单后再在登录页「注册账号」注册：
+   注册方式：默认采用邀请制注册。已登录用户在桌面端右上角头像 →「账户设置 → 邀请好友」输入邮箱发送邀请，受邀人打开邀请链接在网页完成注册。邀请邮件依赖 `SMTP_*` 配置；未配置时可复制链接手动发送。旧白名单脚本仍保留为管理员兜底：
 
 ```bash
 USE_PROD=1 ./scripts/whitelist.sh add friend@example.com "好友"
@@ -55,6 +55,17 @@ https://你的域名/api/v1/webhooks/wechat/subscription
 并在桌面端「设置 → 消息源」填写对应 Token 与 AppID/Secret，保存后点保存即可触发校验。
 
 多用户绑定：每个拾穗用户登录后，在「设置 → 消息源」生成一次性绑定码，再用要绑定的微信给公众号发送 `绑定 XXXX-XXXX`；消息会按发送者 openid 路由到对应账号。未绑定微信会收到绑定引导；通道尚无任何绑定微信时沿用配置归属账号接收。配置只有归属账号可修改。
+
+8. 官网与下载页：服务端内置公开页面 `https://你的域名/`（产品介绍与下载）和 `https://你的域名/invite/<token>`（邀请注册）。安装包放到 `/opt/GrainEver/downloads/`，宿主机 Nginx 增加静态目录：
+
+```nginx
+location ^~ /downloads/ {
+    alias /opt/GrainEver/downloads/;
+    autoindex off;
+}
+```
+
+然后把 `GrainEver_<version>_<arch>.dmg` 上传到该目录即可。
 
 ## 备份
 
@@ -90,6 +101,7 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml sta
 - 私密碎片的正文、摘要、元数据在数据库中使用 AES-256-GCM 字段加密存储；加密密钥来自 `DATA_ENCRYPTION_KEY`（未配置时由 `JWT_SECRET` 派生）。附件原文件仍保存在对象存储中并通过鉴权访问。
 - **密钥固定与备份**：`DATA_ENCRYPTION_KEY` / `JWT_SECRET` 配置后不要修改，否则已有私密数据将无法解密；`scripts/backup-prod.sh` 会同时备份 `deploy/.env.prod` 为 `backups/env-*.backup`（权限 600），请与数据库备份一起妥善保管。
 - 验证码最多尝试 10 次即作废；同一账号密码登录连续失败 10 次会临时锁定 15 分钟。
+- 报告 / 重温 / 今日小笺按北京时间调度：compose 中 server 设置了 `TZ: ${TZ:-Asia/Shanghai}`，运行镜像默认也设置 `TZ=Asia/Shanghai`；若到点未生成，先用 `docker compose ... exec server date` 确认输出为 CST，并检查日志中的 `[重温]` / `已生成昨日重温`。
 - `AUTH_REQUIRED=true` 时未登录请求返回 401，桌面端会自动弹出登录并提示重新登录。
 - AI 模型配置按用户保存在 `user_settings`（`ai.*` 前缀）；同一账号跨端共享，不同用户互相隔离。
 - 本地单用户模式（`AUTH_REQUIRED=false`）下仍可使用环境变量 `AI_*` 作为默认配置。

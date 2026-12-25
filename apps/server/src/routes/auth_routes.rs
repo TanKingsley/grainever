@@ -536,6 +536,8 @@ struct PasswordRegisterReq {
     platform: Option<String>,
     #[serde(default)]
     device_id: Option<Uuid>,
+    #[serde(default)]
+    invite_token: Option<String>,
 }
 
 fn validate_account_target(target: &str) -> AppResult<bool> {
@@ -553,13 +555,142 @@ async fn register_password(
     State(state): State<AppState>,
     Json(req): Json<PasswordRegisterReq>,
 ) -> AppResult<Json<VerifyResp>> {
-    let target = normalize_target(&req.target);
+    let PasswordRegisterReq {
+        target,
+        password: pw,
+        display_name,
+        device_name,
+        platform,
+        device_id,
+        invite_token,
+    } = req;
+    let target = normalize_target(&target);
     let is_email = validate_account_target(&target)?;
     if !is_email {
         return Err(AppError::BadRequest(
             "注册仅支持邮箱地址，请输入邮箱".into(),
         ));
     }
+    let len = pw.chars().count();
+    if len < 6 {
+        return Err(AppError::BadRequest("密码至少 6 位".into()));
+    }
+    if len > 128 {
+        return Err(AppError::BadRequest("密码不能超过 128 位".into()));
+    }
+    let display_name = display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(32).collect::<String>())
+        .unwrap_or_else(|| target.split('@').next().unwrap_or("拾穗用户").to_string());
+
+    let invite_token = invite_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    if let Some(token) = invite_token {
+        let token_hash = crate::routes::invites::hash_invite_token(&token);
+        let inv = sqlx::query(
+            "SELECT id, email, expires_at, used_at, revoked_at
+             FROM account_invites WHERE token_hash = $1 LIMIT 1",
+        )
+        .bind(&token_hash)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("邀请链接无效".into()))?;
+        let inv_email: String = inv.get("email");
+        let expires_at: chrono::DateTime<Utc> = inv.get("expires_at");
+        let used_at: Option<chrono::DateTime<Utc>> = inv.get("used_at");
+        let revoked_at: Option<chrono::DateTime<Utc>> = inv.get("revoked_at");
+        if used_at.is_some() {
+            return Err(AppError::BadRequest("该邀请已被使用，请直接登录".into()));
+        }
+        if revoked_at.is_some() {
+            return Err(AppError::BadRequest("该邀请已被撤销".into()));
+        }
+        if expires_at <= Utc::now() {
+            return Err(AppError::BadRequest(
+                "该邀请已过期，请向邀请人索取新的邀请链接".into(),
+            ));
+        }
+        if inv_email.to_lowercase() != target {
+            return Err(AppError::BadRequest(
+                "该邀请链接仅限指定邮箱注册".into(),
+            ));
+        }
+        let existing = sqlx::query("SELECT id FROM users WHERE email = $1 LIMIT 1")
+            .bind(&target)
+            .fetch_optional(&state.pool)
+            .await?;
+        if existing.is_some() {
+            return Err(AppError::BadRequest("该邮箱已注册，请直接登录".into()));
+        }
+        let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
+            .await
+            .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
+        let mut tx = state.pool.begin().await?;
+        let locked = sqlx::query(
+            "SELECT id, email, expires_at, used_at, revoked_at
+             FROM account_invites WHERE token_hash = $1 FOR UPDATE",
+        )
+        .bind(&token_hash)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| AppError::BadRequest("邀请链接无效".into()))?;
+        let locked_id: Uuid = locked.get("id");
+        let locked_email: String = locked.get("email");
+        let locked_expires: chrono::DateTime<Utc> = locked.get("expires_at");
+        if locked.get::<Option<chrono::DateTime<Utc>>, _>("used_at").is_some() {
+            return Err(AppError::BadRequest("该邀请已被使用，请直接登录".into()));
+        }
+        if locked.get::<Option<chrono::DateTime<Utc>>, _>("revoked_at").is_some() {
+            return Err(AppError::BadRequest("该邀请已被撤销".into()));
+        }
+        if locked_expires <= Utc::now() {
+            return Err(AppError::BadRequest("该邀请已过期".into()));
+        }
+        if locked_email.to_lowercase() != target {
+            return Err(AppError::BadRequest("该邀请链接仅限指定邮箱注册".into()));
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3)
+             ON CONFLICT (email) DO NOTHING RETURNING id",
+        )
+        .bind(&target)
+        .bind(&display_name)
+        .bind(&hash)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = inserted else {
+            return Err(AppError::BadRequest("该邮箱已注册，请直接登录".into()));
+        };
+        let user_id: Uuid = row.get("id");
+        let upd = sqlx::query(
+            "UPDATE account_invites
+             SET used_at = now(), used_by_user_id = $1
+             WHERE id = $2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()",
+        )
+        .bind(user_id)
+        .bind(locked_id)
+        .execute(&mut *tx)
+        .await?;
+        if upd.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Err(AppError::BadRequest("邀请已失效".into()));
+        }
+        tx.commit().await?;
+        tracing::info!(
+            "[账户] 新用户通过邀请注册成功 user={} invite={}",
+            user_id,
+            locked_id
+        );
+        return finish_login(&state, user_id, device_name, platform, device_id).await;
+    }
+
+    // 兼容旧的白名单注册方式（管理员脚本/历史数据）
     let allowed = sqlx::query_scalar::<_, String>(
         "SELECT target FROM registration_allowlist WHERE lower(target) = $1 LIMIT 1",
     )
@@ -568,30 +699,9 @@ async fn register_password(
     .await?;
     if allowed.is_none() {
         return Err(AppError::Forbidden(
-            "该账号不在注册白名单中，请联系管理员在服务器端添加白名单".into(),
+            "当前仅支持通过邀请链接注册，请向已有用户索取邀请".into(),
         ));
     }
-    let pw = req.password;
-    let len = pw.chars().count();
-    if len < 6 {
-        return Err(AppError::BadRequest("密码至少 6 位".into()));
-    }
-    if len > 128 {
-        return Err(AppError::BadRequest("密码不能超过 128 位".into()));
-    }
-    let display_name = req
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(32).collect::<String>())
-        .unwrap_or_else(|| {
-            if is_email {
-                target.split('@').next().unwrap_or("拾穗用户").to_string()
-            } else {
-                "拾穗用户".to_string()
-            }
-        });
     let existing = sqlx::query("SELECT id FROM users WHERE email = $1 OR phone = $1 LIMIT 1")
         .bind(&target)
         .fetch_optional(&state.pool)
@@ -602,40 +712,21 @@ async fn register_password(
     let hash = tokio::task::spawn_blocking(move || hash_password(&pw))
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!(e)))?;
-    let inserted = if is_email {
-        sqlx::query(
-            "INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3)
-             ON CONFLICT (email) DO NOTHING RETURNING id",
-        )
-        .bind(&target)
-        .bind(&display_name)
-        .bind(&hash)
-        .fetch_optional(&state.pool)
-        .await?
-    } else {
-        sqlx::query(
-            "INSERT INTO users (phone, display_name, password_hash) VALUES ($1, $2, $3)
-             ON CONFLICT (phone) DO NOTHING RETURNING id",
-        )
-        .bind(&target)
-        .bind(&display_name)
-        .bind(&hash)
-        .fetch_optional(&state.pool)
-        .await?
-    };
+    let inserted = sqlx::query(
+        "INSERT INTO users (email, display_name, password_hash) VALUES ($1, $2, $3)
+         ON CONFLICT (email) DO NOTHING RETURNING id",
+    )
+    .bind(&target)
+    .bind(&display_name)
+    .bind(&hash)
+    .fetch_optional(&state.pool)
+    .await?;
     let Some(row) = inserted else {
         return Err(AppError::BadRequest("该账号已注册，请直接登录".into()));
     };
     let user_id: Uuid = row.get("id");
     tracing::info!("[账户] 新用户注册成功 user={}", user_id);
-    finish_login(
-        &state,
-        user_id,
-        req.device_name,
-        req.platform,
-        req.device_id,
-    )
-    .await
+    finish_login(&state, user_id, device_name, platform, device_id).await
 }
 
 #[derive(Deserialize)]

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>接受邀请 · 拾穗 GrainEver</title>
+  <link rel="stylesheet" href="/site.css" />
+</head>
+<body>
+  <main class="invite-shell">
+    <div class="invite-card">
+      <a class="brand" href="/">
+        <span class="brand-mark">穗</span>
+        <span>拾穗 · GrainEver</span>
+      </a>
+
+      <div id="loading" class="invite-loading">正在读取邀请信息…</div>
+
+      <div id="invalid" class="hidden">
+        <h1>邀请链接不可用</h1>
+        <p id="invalid-reason" class="invite-sub">该邀请可能已过期、被撤销或已被使用。</p>
+        <a class="btn btn-ghost" href="/">返回首页</a>
+      </div>
+
+      <div id="form-view" class="hidden">
+        <h1 id="invite-title">接受邀请，创建账号</h1>
+        <p class="invite-sub">设置登录密码即可完成注册，之后在客户端登录使用。</p>
+        <div class="invite-meta">
+          <div>邀请人：<b id="inviter-name">—</b></div>
+          <div>邀请邮箱：<b id="invite-email">—</b></div>
+          <div>有效期至：<b id="invite-expires">—</b></div>
+        </div>
+        <div id="form-msg" class="msg err hidden"></div>
+        <form id="register-form" autocomplete="on">
+          <div class="field">
+            <label for="email">邮箱地址</label>
+            <input id="email" name="email" type="email" required autocomplete="email" placeholder="邀请邮件对应的邮箱" />
+          </div>
+          <div class="field">
+            <label for="password">设置密码</label>
+            <input id="password" name="password" type="password" required minlength="6" autocomplete="new-password" placeholder="至少 6 位" />
+          </div>
+          <div class="field">
+            <label for="confirm">确认密码</label>
+            <input id="confirm" name="confirm" type="password" required minlength="6" autocomplete="new-password" placeholder="再次输入密码" />
+          </div>
+          <button id="submit-btn" class="btn btn-primary" type="submit">创建账号</button>
+        </form>
+        <p class="invite-foot">已有账号？<a href="/">返回首页下载客户端并登录</a></p>
+      </div>
+
+      <div id="success-view" class="invite-success hidden">
+        <span class="eyebrow">注册成功</span>
+        <h1>欢迎加入拾穗</h1>
+        <p class="invite-sub">账号已创建，现在下载桌面端并登录即可开始记录。</p>
+        <div class="invite-meta">
+          <div>登录邮箱：<b id="success-email">—</b></div>
+          <div>登录方式：<b>邮箱 + 你刚设置的密码</b></div>
+        </div>
+        <div class="actions">
+          <a class="btn btn-primary" href="/downloads/GrainEver_0.1.16_aarch64.dmg" download>下载 macOS 版</a>
+          <a class="btn btn-ghost" href="/">查看其他平台与产品介绍</a>
+        </div>
+        <p class="invite-foot">首次登录后请在「设置 → AI 模型」配置自己的模型，支持同一账号多端共享。</p>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      const token = decodeURIComponent((location.pathname.split('/').filter(Boolean).pop() || ''));
+      const $ = (id) => document.getElementById(id);
+      const loading = $('loading');
+      const invalid = $('invalid');
+      const formView = $('form-view');
+      const successView = $('success-view');
+      const formMsg = $('form-msg');
+      let inviterEmail = '';
+
+      function showError(msg) {
+        formMsg.textContent = msg;
+        formMsg.classList.remove('hidden');
+      }
+      function hideError() {
+        formMsg.classList.add('hidden');
+        formMsg.textContent = '';
+      }
+      function formatTime(iso) {
+        try {
+          const d = new Date(iso);
+          if (Number.isNaN(d.getTime())) return iso || '—';
+          return d.toLocaleString('zh-CN', { hour12: false });
+        } catch (_) {
+          return iso || '—';
+        }
+      }
+
+      async function loadInvite() {
+        if (!token) {
+          loading.classList.add('hidden');
+          invalid.classList.remove('hidden');
+          $('invalid-reason').textContent = '缺少邀请令牌，请从邀请邮件中的完整链接打开。';
+          return;
+        }
+        try {
+          const res = await fetch('/api/v1/auth/invite/' + encodeURIComponent(token), {
+            headers: { Accept: 'application/json' },
+          });
+          const data = await res.json();
+          loading.classList.add('hidden');
+          if (!res.ok || !data.valid) {
+            invalid.classList.remove('hidden');
+            $('invalid-reason').textContent = data.reason || (data.error ? data.error : '邀请链接无效或已失效。');
+            return;
+          }
+          $('inviter-name').textContent = data.inviter_name || '拾穗用户';
+          $('invite-email').textContent = data.email_masked || '—';
+          $('invite-expires').textContent = formatTime(data.expires_at);
+          inviterEmail = '';
+          formView.classList.remove('hidden');
+          $('email').focus();
+        } catch (_) {
+          loading.classList.add('hidden');
+          invalid.classList.remove('hidden');
+          $('invalid-reason').textContent = '网络异常，无法校验邀请，请稍后重试。';
+        }
+      }
+
+      const form = $('register-form');
+      form.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        hideError();
+        const email = $('email').value.trim().toLowerCase();
+        const password = $('password').value;
+        const confirm = $('confirm').value;
+        if (!email || !email.includes('@')) return showError('请输入有效的邮箱地址');
+        if (password.length < 6) return showError('密码至少 6 位');
+        if (password.length > 128) return showError('密码不能超过 128 位');
+        if (password !== confirm) return showError('两次输入的密码不一致');
+        const btn = $('submit-btn');
+        btn.disabled = true;
+        btn.textContent = '创建中…';
+        try {
+          const res = await fetch('/api/v1/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+            body: JSON.stringify({
+              target: email,
+              password,
+              invite_token: token,
+              display_name: email.split('@')[0],
+              device_name: '网页注册',
+              platform: 'web',
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            const msg = data.error || '注册失败，请稍后重试';
+            throw new Error(msg.replace(/^forbidden:\s*/, '').replace(/^bad request:\s*/, ''));
+          }
+          inviterEmail = email;
+          $('success-email').textContent = inviterEmail;
+          formView.classList.add('hidden');
+          successView.classList.remove('hidden');
+        } catch (e) {
+          showError(e && e.message ? e.message : '注册失败，请稍后重试');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '创建账号';
+        }
+      });
+
+      loadInvite();
+    })();
+  </script>
+</body>
+</html>

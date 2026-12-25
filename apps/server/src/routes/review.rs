@@ -47,6 +47,7 @@ fn item_json(c: &Candidate, pos: i32, feedback: Option<&str>) -> serde_json::Val
         "created_at": c.created_at,
         "position": pos,
         "feedback": feedback,
+        "carried_over": c.review_count > 0,
     })
 }
 
@@ -351,17 +352,88 @@ pub async fn pick_for_day(
         sb.cmp(&sa)
             .then_with(|| tie_hash(user_id, b.id, day).cmp(&tie_hash(user_id, a.id, day)))
     });
+
+    // 到期间隔重温：此前点过「留着 / 值得再想」的碎片到 next_review_at 后重新进入候选池。
+    // 不再受 created_at 必须等于目标日期限制，否则 7 天延后永远不会触发。
+    let due: Vec<Candidate> = sqlx::query_as(
+        "SELECT id, cat::text AS cat, topic, summary, content, entities, tags, created_at,
+                opened_count, review_count
+         FROM fragments f
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
+           AND cat IN ('know', 'think')
+           AND review_state = 'active'
+           AND next_review_at IS NOT NULL AND next_review_at <= now()
+           AND NOT EXISTS (
+               SELECT 1 FROM daily_reviews dr
+               WHERE dr.user_id = f.user_id AND dr.fragment_id = f.id AND dr.day >= $2
+           )
+         ORDER BY next_review_at ASC, review_count ASC, created_at ASC
+         LIMIT 6",
+    )
+    .bind(user_id)
+    .bind(recent_cutoff)
+    .fetch_all(&state.pool)
+    .await?;
+    let due_ids: HashSet<Uuid> = due.iter().map(|c| c.id).collect();
+
+    // 到期回顾优先占位，再补入目标日期的新增候选；总候选上限 12 条
+    let mut combined: Vec<Candidate> = Vec::new();
+    let mut seen_ids: HashSet<Uuid> = HashSet::new();
+    for c in due {
+        if seen_ids.insert(c.id) {
+            combined.push(c);
+        }
+    }
+    for c in picked {
+        if combined.len() >= 12 {
+            break;
+        }
+        if seen_ids.insert(c.id) {
+            combined.push(c);
+        }
+    }
+    let picked = combined;
     if picked.is_empty() {
         return Ok(Vec::new());
     }
-    // 规则只负责预筛候选池，交给模型按语义和重要性精选并结构化输出
-    picked.truncate(12);
     let by_id: HashMap<Uuid, Candidate> = picked.iter().cloned().map(|c| (c.id, c)).collect();
     let valid_ids: HashSet<Uuid> = by_id.keys().copied().collect();
 
     let mut selected: Vec<(Candidate, serde_json::Value)> = Vec::new();
     let llm_arc = state.llm_for(user_id).await;
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
+        let feedback_rows = sqlx::query(
+            "SELECT feedback, COUNT(*) AS cnt FROM daily_reviews
+             WHERE user_id = $1 AND feedback IS NOT NULL AND day >= $2
+             GROUP BY feedback",
+        )
+        .bind(user_id)
+        .bind(day - Duration::days(14))
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default();
+        let (mut mastered_cnt, mut later_cnt, mut worth_cnt) = (0i64, 0i64, 0i64);
+        for r in feedback_rows {
+            let action: String = r.get("feedback");
+            let cnt: i64 = r.get("cnt");
+            match action.as_str() {
+                "mastered" => mastered_cnt += cnt,
+                "later" => later_cnt += cnt,
+                "worth" => worth_cnt += cnt,
+                _ => {}
+            }
+        }
+        let feedback_context = format!(
+            "用户近 14 天重温反馈：已掌握 {} 条（已掌握内容直接从候选池排除，不要再推荐已掌握内容的重复观点），留着延后 {} 条，值得再想 {} 条。{}",
+            mastered_cnt,
+            later_cnt,
+            worth_cnt,
+            if later_cnt >= 2 {
+                "用户多次选择稍后再看，尽量挑选更容易切入、价值更明确的内容。"
+            } else {
+                ""
+            }
+        );
         let candidates_json: Vec<serde_json::Value> = picked
             .iter()
             .map(|c| {
@@ -377,11 +449,12 @@ pub async fn pick_for_day(
                     "age_days": age_days,
                     "opened_count": c.opened_count,
                     "review_count": c.review_count,
+                    "carried_over": due_ids.contains(&c.id),
                 })
             })
             .collect();
         let payload = serde_json::to_string(&candidates_json).unwrap_or_default();
-        match llm.curate_review(&period_label, &payload).await {
+        match llm.curate_review(&period_label, &payload, &feedback_context).await {
             Ok(v) => {
                 for (id, curated) in normalize_curation(&v, &valid_ids) {
                     if let Some(c) = by_id.get(&id) {
@@ -541,6 +614,20 @@ async fn review_feedback(
             .execute(&state.pool)
             .await?;
         }
+        "worth" => {
+            // 「值得再想」：保留在间隔重温池，14 天后再次到期回看
+            sqlx::query(
+                "UPDATE fragments
+                 SET review_count = review_count + 1,
+                     last_reviewed_at = now(),
+                     next_review_at = now() + interval '14 days'
+                 WHERE id = $1 AND user_id = $2",
+            )
+            .bind(id)
+            .bind(user_id)
+            .execute(&state.pool)
+            .await?;
+        }
         "mastered" => {
             sqlx::query(
                 "UPDATE fragments
@@ -555,7 +642,7 @@ async fn review_feedback(
             .execute(&state.pool)
             .await?;
         }
-        _ => return Err(AppError::BadRequest("action 需要 later 或 mastered".into())),
+        _ => return Err(AppError::BadRequest("action 需要 later、worth 或 mastered".into())),
     }
     let day: Option<NaiveDate> = sqlx::query_scalar(
         "SELECT max(day) FROM daily_reviews WHERE user_id = $1 AND fragment_id = $2",

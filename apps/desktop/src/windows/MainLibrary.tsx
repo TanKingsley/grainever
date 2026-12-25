@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
-import { api, ApiError, clearPrivacyToken, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type PushChannel, type PushResult, type Project, type ProjectSearchHit, type CalendarEventSearchHit, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage, type WeeklyReport } from '../lib/api';
+import { api, ApiError, clearPrivacyToken, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type Project, type ProjectSearchHit, type CalendarEventSearchHit, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
 import { createWithOffline, isNetworkError } from '../lib/offline';
 import {
@@ -18,18 +18,25 @@ import { Icon, type IconName } from '../components/Icon';
 import { CatChip, dayBucket, fmtDate, fmtTime, FragCard, FragmentRow, kindMeta, Logo, StratBar } from '../components/ui';
 import CaptureBar from '../components/CaptureBar';
 import CommandPalette, { type PaletteAction } from '../components/CommandPalette';
-import ReportPoster from '../components/ReportPoster';
-import AuthModal from '../components/AuthModal';
-import SettingsView from '../components/SettingsView';
 import FragmentDrawer from '../components/FragmentDrawer';
-import TopicsView from '../components/TopicsView';
-import PrivacyView from '../components/PrivacyView';
-import CalendarView from '../components/CalendarView';
-import ReviewCard from '../components/ReviewCard';
+import InspectorRail from '../components/InspectorRail';
+import ProjectChatPanel from '../components/ProjectChatPanel';
+import { getProjectSuggestion } from '../lib/projectSuggestion';
 import { MiniSelect } from '../components/MiniSelect';
-import ProjectManager from '../components/ProjectManager';
-import DiaryView from '../components/DiaryView';
-import PrivacyLockGate from '../components/PrivacyLockGate';
+import ErrorBoundary from '../components/ErrorBoundary';
+const ReportsView = lazy(() => import('../components/ReportsView'));
+const AuthModal = lazy(() => import('../components/AuthModal'));
+const SettingsView = lazy(() => import('../components/SettingsView'));
+const TopicsView = lazy(() => import('../components/TopicsView'));
+const PrivacyView = lazy(() => import('../components/PrivacyView'));
+const CalendarView = lazy(() => import('../components/CalendarView'));
+const ProjectManager = lazy(() => import('../components/ProjectManager'));
+const DiaryView = lazy(() => import('../components/DiaryView'));
+const PrivacyLockGate = lazy(() => import('../components/PrivacyLockGate'));
+
+function ViewLoading() {
+  return <div className="lazy-view-loading">加载中…</div>;
+}
 import { defaultShortcuts, loadShortcuts, matchesShortcut, shortcutLabel, toTauriShortcut, type ShortcutMap } from '../lib/shortcuts';
 
 type View = 'timeline' | 'search' | 'topics' | 'diary' | 'calendar' | 'weekly' | 'privacy';
@@ -50,38 +57,6 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
 ];
 
 const HEAT_COLORS = ['var(--heat-0)', 'var(--heat-1)', 'var(--heat-2)', 'var(--heat-3)'];
-type ProjectSuggestion = { project_id: string; name: string; reason?: string };
-
-function cleanChatText(text: string) {
-  return text
-    .replace(/\*\*(.+?)\*\*/g, '$1')
-    .replace(/^#{1,4}\s*/gm, '')
-    .replace(/`([^`]+)`/g, '$1');
-}
-
-type ProjectChatMessage = {
-  role: 'user' | 'assistant';
-  text: string;
-  sources?: Fragment[];
-  source?: string;
-};
-
-function getProjectSuggestion(f: Fragment): ProjectSuggestion | null {
-  if (f.project_id) return null;
-  const meta = (f.meta ?? {}) as Record<string, unknown>;
-  const raw = meta.project_suggestion;
-  if (!raw || typeof raw !== 'object') return null;
-  const s = raw as Record<string, unknown>;
-  if (typeof s.project_id !== 'string' || typeof s.name !== 'string') return null;
-  return {
-    project_id: s.project_id,
-    name: s.name,
-    reason: typeof s.reason === 'string' ? s.reason : undefined,
-  };
-}
-
-
-const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', email: '邮箱' };
 
 const HEAT_DAYS = 7;
 // 只统计 9:00–24:00，均分成 5 段/行（每段 3 小时）
@@ -184,14 +159,6 @@ export default function MainLibrary() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
   const [projectManagerFocus, setProjectManagerFocus] = useState<string | null>(null);
-  const [projectChats, setProjectChats] = useState<Record<string, ProjectChatMessage[]>>({});
-  const [projectChatInput, setProjectChatInput] = useState('');
-  const [projectChatBusy, setProjectChatBusy] = useState(false);
-  const [projectChatErr, setProjectChatErr] = useState('');
-  const [projectChatCollapsed, setProjectChatCollapsed] = useState(false);
-  const [projectChatLoading, setProjectChatLoading] = useState(false);
-  const [projectChatClearConfirm, setProjectChatClearConfirm] = useState(false);
-  const projectChatEndRef = useRef<HTMLDivElement>(null);
   const [topicFilter, setTopicFilter] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
@@ -211,6 +178,7 @@ export default function MainLibrary() {
   const [freshId, setFreshId] = useState<string | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [expandedDays, setExpandedDays] = useState<Record<string, boolean>>({});
+  const [dayLimits, setDayLimits] = useState<Record<string, number>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [storageDir, setStorageDirState] = useState<string>(() => getStorageDir());
   const [defaultStorageDir, setDefaultStorageDir] = useState('');
@@ -697,13 +665,13 @@ export default function MainLibrary() {
       done: nextDone,
       meta: { ...(t.meta ?? {}), pendingUpdate: true },
     };
+    setFragments((fs) => upsertLocal(fs, optimistic));
     try {
       const updated = await api.updateFragment(t.id, { done: nextDone, base_updated_at: t.updated_at });
       setFragments((fs) => upsertLocal(fs, updated));
       void cachePutFragment(updated);
     } catch (e) {
       if (isNetworkError(e)) {
-        setFragments((fs) => upsertLocal(fs, optimistic));
         void cachePutFragment(optimistic);
         await enqueueOutbox('update', { id: t.id, patch: { done: nextDone }, base_updated_at: t.updated_at, local: optimistic });
         return;
@@ -712,6 +680,7 @@ export default function MainLibrary() {
         await handleUpdateConflict(e, optimistic);
         return;
       }
+      setFragments((fs) => upsertLocal(fs, t));
       setError(e instanceof Error ? e.message : '更新失败');
     }
   };
@@ -1086,13 +1055,13 @@ export default function MainLibrary() {
 
   const changeCat = async (f: Fragment, cat: Category) => {
     const optimistic: Fragment = { ...f, cat, meta: { ...(f.meta ?? {}), pendingUpdate: true } };
+    setFragments((fs) => upsertLocal(fs, optimistic));
     try {
       const updated = await api.updateFragment(f.id, { cat, base_updated_at: f.updated_at });
       setFragments((fs) => upsertLocal(fs, updated));
       void cachePutFragment(updated);
     } catch (e) {
       if (isNetworkError(e)) {
-        setFragments((fs) => upsertLocal(fs, optimistic));
         void cachePutFragment(optimistic);
         await enqueueOutbox('update', { id: f.id, patch: { cat }, base_updated_at: f.updated_at, local: optimistic });
         return;
@@ -1101,6 +1070,7 @@ export default function MainLibrary() {
         await handleUpdateConflict(e, optimistic);
         return;
       }
+      setFragments((fs) => upsertLocal(fs, f));
       setError(e instanceof Error ? e.message : '修改失败');
     }
   };
@@ -1186,6 +1156,7 @@ export default function MainLibrary() {
       due_at: iso,
       meta: { ...(f.meta ?? {}), pendingUpdate: true },
     };
+    setFragments((fs) => upsertLocal(fs, optimistic));
     try {
       const updated = await api.updateFragment(f.id, {
         due_at: iso,
@@ -1195,7 +1166,6 @@ export default function MainLibrary() {
       void cachePutFragment(updated);
     } catch (e) {
       if (isNetworkError(e)) {
-        setFragments((fs) => upsertLocal(fs, optimistic));
         void cachePutFragment(optimistic);
         await enqueueOutbox('update', {
           id: f.id,
@@ -1209,6 +1179,7 @@ export default function MainLibrary() {
         await handleUpdateConflict(e, optimistic);
         return;
       }
+      setFragments((fs) => upsertLocal(fs, f));
       setError(e instanceof Error ? e.message : '设置提醒时间失败');
     }
   };
@@ -1356,98 +1327,6 @@ export default function MainLibrary() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectFilter]);
 
-  const projectChatMessages = projectFilter ? projectChats[projectFilter] ?? [] : [];
-
-  useEffect(() => {
-    setProjectChatInput('');
-    setProjectChatErr('');
-    setProjectChatCollapsed(false);
-    setProjectChatClearConfirm(false);
-  }, [projectFilter]);
-
-  useEffect(() => {
-    if (!projectFilter) {
-      setProjectChatLoading(false);
-      return;
-    }
-    const pid = projectFilter;
-    let cancelled = false;
-    setProjectChatLoading(true);
-    api
-      .listProjectChat(pid)
-      .then((rows) => {
-        if (cancelled) return;
-        const messages: ProjectChatMessage[] = rows.map((r) => ({
-          role: r.role === 'assistant' ? 'assistant' : 'user',
-          text: r.content,
-          sources: Array.isArray(r.sources) ? r.sources : [],
-          source: r.answer_source ?? undefined,
-        }));
-        setProjectChats((prev) => ({ ...prev, [pid]: messages }));
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setProjectChatLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectFilter]);
-
-  const clearProjectChat = async () => {
-    const pid = projectFilter;
-    if (!pid || projectChatBusy) return;
-    if (!projectChatClearConfirm) {
-      setProjectChatClearConfirm(true);
-      window.setTimeout(() => setProjectChatClearConfirm(false), 3000);
-      return;
-    }
-    try {
-      await api.clearProjectChat(pid);
-      setProjectChats((prev) => ({ ...prev, [pid]: [] }));
-      setProjectChatClearConfirm(false);
-      setProjectChatErr('');
-    } catch (e) {
-      setProjectChatErr(e instanceof Error ? e.message : '清空历史失败');
-    }
-  };
-
-  useEffect(() => {
-    projectChatEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [projectFilter, projectChatBusy, projectChatMessages.length]);
-
-  const sendProjectQuestion = async (preset?: string) => {
-    const pid = projectFilter;
-    const q = (preset ?? projectChatInput).trim();
-    if (!pid || !q || projectChatBusy || projectChatLoading) return;
-    setProjectChatInput('');
-    setProjectChatErr('');
-    setProjectChatBusy(true);
-    setProjectChats((prev) => ({
-      ...prev,
-      [pid]: [...(prev[pid] ?? []), { role: 'user', text: q }],
-    }));
-    try {
-      const res = await api.ask(q, pid);
-      setProjectChats((prev) => ({
-        ...prev,
-        [pid]: [
-          ...(prev[pid] ?? []),
-          {
-            role: 'assistant',
-            text: res.answer,
-            sources: res.hits?.slice(0, 4) ?? [],
-            source: res.answer_source,
-          },
-        ],
-      }));
-    } catch (e) {
-      setProjectChatErr(e instanceof Error ? e.message : '项目问答失败');
-    } finally {
-      setProjectChatBusy(false);
-    }
-  };
-
   useEffect(() => {
     if (!batchMode) return;
     const ids = new Set(timeline.map((f) => f.id));
@@ -1529,202 +1408,6 @@ export default function MainLibrary() {
     }
     return true;
   });
-
-  const reviewCardNode = (
-    <ReviewCard
-      onOpen={(id, review) => {
-        setDetailReview(review ? { id, review } : null);
-        setDetailId(id);
-      }}
-    />
-  );
-
-  const rail = (
-    <div className="inspector">
-      {normal.length === 0 ? (
-        <>
-          {reviewCardNode}
-        <div className="inspector-section">
-          <div className="inspector-h">
-            <span className="zh">开始使用</span>
-            <span className="en">GET STARTED</span>
-          </div>
-          <ol className="inspector-guide">
-            <li>点顶部「记一条」或按 {shortcutLabel(shortcuts.pet)} 让宠物帮你记</li>
-            <li>AI 会自动生成摘要、归属、标签与待办</li>
-            <li>记录多了之后，这里会出现主题索引，左下角会显示记录热力</li>
-          </ol>
-        </div>
-        </>
-      ) : (
-        <>
-          {/* 待确认 */}
-          {aiPendingTodos.length > 0 && (
-            <div className="inspector-section inspector-todos inspector-triage">
-              <div className="inspector-h">
-                <span className="zh">待确认</span>
-                <span className="en">AI TRIAGE</span>
-                <span className="n">{aiPendingTodos.length}</span>
-              </div>
-              {aiPendingTodos.map((t) => (
-                <div className="insp-triage-row" key={t.id}>
-                  <span className="insp-triage-dot" />
-                  <button
-                    type="button"
-                    className="insp-triage-text"
-                    onClick={() => setDetailId(t.id)}
-                    title="查看详情"
-                  >
-                    {t.content}
-                  </button>
-                  <span className="insp-triage-actions">
-                    <button
-                      type="button"
-                      className="insp-mini-btn primary"
-                      onClick={() => void confirmTodo(t)}
-                    >
-                      确认
-                    </button>
-                    <button
-                      type="button"
-                      className="insp-mini-btn ghost"
-                      onClick={() => void changeCat(t, 'think')}
-                    >
-                      仅记录
-                    </button>
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* 项目建议 */}
-          {projectSuggestions.length > 0 && (
-            <div className="inspector-section inspector-todos inspector-suggest">
-              <div className="inspector-h">
-                <span className="zh">项目建议</span>
-                <span className="en">PROJECT</span>
-                <span className="n">{projectSuggestions.length}</span>
-              </div>
-              {projectSuggestions.slice(0, 4).map((f) => {
-                const s = getProjectSuggestion(f)!;
-                const proj = projects.find((p) => p.id === s.project_id);
-                return (
-                  <div className="insp-suggest-row" key={f.id}>
-                    <button
-                      type="button"
-                      className="insp-suggest-text"
-                      onClick={() => setDetailId(f.id)}
-                      title="查看详情"
-                    >
-                      {f.summary || f.content}
-                    </button>
-                    <div className="insp-suggest-meta">
-                      <span className="insp-suggest-target">
-                        <i className="dot" style={{ background: proj?.color ?? 'var(--pine)' }} />→{' '}
-                        {s.name}
-                      </span>
-                      {s.reason && <span className="insp-suggest-reason">{s.reason}</span>}
-                    </div>
-                    <span className="insp-triage-actions">
-                      <button
-                        type="button"
-                        className="insp-mini-btn primary"
-                        onClick={() => void patchFragmentMeta(f, { project_id: s.project_id })}
-                      >
-                        归入
-                      </button>
-                      <button
-                        type="button"
-                        className="insp-mini-btn ghost"
-                        onClick={() => void dismissProjectSuggestion(f)}
-                      >
-                        忽略
-                      </button>
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* 待办 */}
-          {todayRailTodos.length > 0 && (
-            <div className="inspector-section inspector-todos">
-              <div className="inspector-h">
-                <span className="zh">待办</span>
-                <span className="en">TODO</span>
-                <span
-                  className="more clickable"
-                  onClick={() => {
-                    setView('timeline');
-                    setCatFilter('todo');
-                    setTopicFilter(null);
-                  }}
-                >
-                  全部
-                  <Icon name="chev" size={11} />
-                </span>
-              </div>
-              {todayRailTodos.map((t) => (
-                <div className="insp-todo-row" key={t.id}>
-                  <span
-                    className={'insp-check' + (t.done ? ' on' : '')}
-                    onClick={() => void toggleTodo(t)}
-                  />
-                  <span className={'t' + (t.done ? ' done' : '')}>{t.content}</span>
-                  <span className={'due' + (t.done ? ' done' : '')}>
-                    {t.done
-                      ? '已完成'
-                      : t.due_at
-                        ? `${fmtDate(t.due_at)} ${fmtTime(t.due_at)}`
-                        : t.due_label || '待确认'}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {reviewCardNode}
-
-          {topics.length > 0 && (
-            <div className="inspector-section inspector-topics">
-              <div className="inspector-h">
-                <span className="zh">主题</span>
-                <span className="en">TOPICS</span>
-                <span className="more">点击筛选</span>
-              </div>
-              <div className="topic-index">
-                {topics.slice(0, 5).map(([t, n]) => (
-                  <button
-                    key={t}
-                    className={'topic-index-row' + (topicFilter === t ? ' on' : '')}
-                    onClick={() => openTopic(t)}
-                  >
-                    <span className="hash">#</span>
-                    <span className="name">{t}</span>
-                    <span className="count num-mono">{n}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {normal.length > 0 && normal.length < 8 && (
-            <div className="inspector-section">
-              <div className="inspector-h">
-                <span className="zh">提示</span>
-                <span className="en">HINT</span>
-              </div>
-              <div className="inspector-note">
-                到期待办会自动出现在这里，也可以点击分类里的「待办」查看全部。左下角会显示近 7 天记录热力。
-              </div>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
 
   const pageTop = (title: string, sub: string, extra?: React.ReactNode) => (
     <div className="dk-top" style={{ paddingBottom: 18 }}>
@@ -1994,6 +1677,7 @@ export default function MainLibrary() {
       </aside>
 
       <main className={'dk-main workspace-main' + (view === 'timeline' && !projectFilter ? '' : ' workspace-main--no-dock')}>
+        <ErrorBoundary resetKey={view} compact>
         {error && <div className="dk-error">{error}</div>}
 
         {view === 'timeline' && (
@@ -2242,6 +1926,8 @@ export default function MainLibrary() {
 
                 {grouped.map((g) => {
                   const open = isDayOpen(g.key);
+                  const shownCount = Math.min(g.items.length, dayLimits[g.key] ?? 30);
+                  const visibleItems = g.items.slice(0, shownCount);
                   const latest = g.items[0];
                   const d = new Date(latest.created_at);
                   const dateStr = fmtDate(latest.created_at);
@@ -2271,7 +1957,7 @@ export default function MainLibrary() {
                       {open && (
                         <div className="tl-daybody">
                           <div className="frag-rows">
-                            {g.items.map((f) => (
+                            {visibleItems.map((f) => (
                               <FragmentRow
                                 key={f.id}
                                 f={f}
@@ -2285,6 +1971,22 @@ export default function MainLibrary() {
                               />
                             ))}
                           </div>
+                          {g.items.length > 30 && (
+                            <button
+                              type="button"
+                              className="tl-more-btn"
+                              onClick={() =>
+                                setDayLimits((p) => ({
+                                  ...p,
+                                  [g.key]: shownCount >= g.items.length ? 30 : g.items.length,
+                                }))
+                              }
+                            >
+                              {shownCount < g.items.length
+                                ? `展开其余 ${g.items.length - shownCount} 条`
+                                : '收起，仅显示前 30 条'}
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2322,140 +2024,13 @@ export default function MainLibrary() {
                   </div>
                 )}
               </div>
-              {projectFilter && (() => {
-                const proj = projects.find((p) => p.id === projectFilter);
-                return (
-                  <aside className={'project-chat' + (projectChatCollapsed ? ' collapsed' : '')}>
-                    {projectChatCollapsed ? (
-                      <button
-                        type="button"
-                        className="pc-collapsed-btn"
-                        title="展开项目问答"
-                        onClick={() => setProjectChatCollapsed(false)}
-                      >
-                        <Icon name="spark" size={14} sw={1.7} />
-                        <span>项目问答</span>
-                      </button>
-                    ) : (
-                      <>
-                    <div className="pc-head">
-                      <div className="pc-head-row">
-                        <div className="pc-title">
-                          <span className="dot" style={{ background: proj?.color ?? 'var(--pine)' }} />
-                          项目问答
-                        </div>
-                        <span className="pc-head-actions">
-                          {projectChatMessages.length > 0 && (
-                            <button
-                              type="button"
-                              className={
-                                'pc-clear-btn' + (projectChatClearConfirm ? ' confirm' : '')
-                              }
-                              title="清空项目问答历史"
-                              onClick={() => void clearProjectChat()}
-                            >
-                              {projectChatClearConfirm ? '确认清空？' : '清空'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="pc-collapse-btn"
-                            title="收起项目问答"
-                            onClick={() => setProjectChatCollapsed(true)}
-                          >
-                            收起
-                          </button>
-                        </span>
-                      </div>
-                      <div className="pc-sub">{proj?.name ?? '项目'}</div>
-                    </div>
-                    <div className="pc-quick">
-                      {['总结这个项目', '最近在推进什么？', '还有哪些未解决的问题？'].map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          disabled={projectChatBusy || projectChatLoading}
-                          onClick={() => void sendProjectQuestion(q)}
-                        >
-                          {q}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="pc-messages">
-                      {projectChatLoading ? (
-                        <div className="pc-empty">
-                          <Icon name="spark" size={18} sw={1.6} />
-                          <b>正在加载项目问答历史…</b>
-                        </div>
-                      ) : projectChatMessages.length === 0 ? (
-                        <div className="pc-empty">
-                          <Icon name="spark" size={18} sw={1.6} />
-                          <b>问问关于「{proj?.name ?? '项目'}」的事</b>
-                          <span>可以让我总结进展、整理结论、找未解决的问题，回答只基于这个项目里的碎片。</span>
-                        </div>
-                      ) : (
-                        projectChatMessages.map((m, idx) => (
-                          <div
-                            key={idx}
-                            className={'pc-msg ' + (m.role === 'user' ? 'user' : 'assistant')}
-                          >
-                            <div className="pc-bubble">{m.role === 'assistant' ? cleanChatText(m.text) : m.text}</div>
-                            {m.role === 'assistant' && m.sources && m.sources.length > 0 && (
-                              <div className="pc-sources">
-                                {m.source === 'llm' && <span className="pc-src-tag">AI 归纳</span>}
-                                {m.sources.map((f) => (
-                                  <button
-                                    key={f.id}
-                                    type="button"
-                                    className="pc-source"
-                                    onClick={() => setDetailId(f.id)}
-                                    title="查看这条碎片"
-                                  >
-                                    {f.summary || f.content}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ))
-                      )}
-                      {projectChatBusy && (
-                        <div className="pc-msg assistant">
-                          <div className="pc-bubble pc-thinking">正在翻看这个项目的碎片…</div>
-                        </div>
-                      )}
-                      {projectChatErr && <div className="pc-err">{projectChatErr}</div>}
-                      <div ref={projectChatEndRef} />
-                    </div>
-                    <div className="pc-input">
-                      <textarea
-                        rows={1}
-                        value={projectChatInput}
-                        disabled={projectChatLoading}
-                        placeholder="针对这个项目提问，例如：总结一下目前的结论…"
-                        onChange={(e) => setProjectChatInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-                          if (e.key === 'Enter' && !e.shiftKey) {
-                            e.preventDefault();
-                            void sendProjectQuestion();
-                          }
-                        }}
-                      />
-                      <button
-                        type="button"
-                        className="cal-primary-btn"
-                        disabled={!projectChatInput.trim() || projectChatBusy || projectChatLoading}
-                        onClick={() => void sendProjectQuestion()}
-                      >
-                        {projectChatBusy ? '思考中…' : '发送'}
-                      </button>
-                    </div>
-                      </>
-                    )}
-                  </aside>
-                );
-              })()}
+              {projectFilter && (
+                <ProjectChatPanel
+                  projectId={projectFilter}
+                  project={projects.find((p) => p.id === projectFilter) ?? null}
+                  onOpenFragment={(id) => setDetailId(id)}
+                />
+              )}
             </div>
           </>
         )}
@@ -2659,77 +2234,121 @@ export default function MainLibrary() {
         )}
 
         {view === 'topics' && (
-          <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onOpen={(f) => setDetailId(f.id)} />
+          <Suspense fallback={<ViewLoading />}>
+            <TopicsView fragments={normal} aiEnabled={!!aiStatus?.llm} avatarUrl={me?.user.avatar_url ?? null} displayName={me?.user.display_name ?? null} onOpenAuth={() => setAuthOpen(true)} onMerged={() => reload()} onOpen={(f) => setDetailId(f.id)} />
+          </Suspense>
         )}
 
         {view === 'diary' &&
           (privacyUnlocked ? (
-            <DiaryView
-              fragments={normal}
-              initialDay={diaryFocusDay}
-              onOpenFragment={(f) => setDetailId(f.id)}
-              unlocked
-            />
+            <Suspense fallback={<ViewLoading />}>
+              <DiaryView
+                fragments={normal}
+                initialDay={diaryFocusDay}
+                onOpenFragment={(f) => setDetailId(f.id)}
+                unlocked
+              />
+            </Suspense>
           ) : (
-            <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+            <Suspense fallback={<ViewLoading />}>
+              <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+            </Suspense>
           ))}
 
         {view === 'calendar' && (
-          <CalendarView
-            fragments={normal}
-            avatarUrl={me?.user.avatar_url ?? null}
-            displayName={me?.user.display_name ?? null}
-            onOpenAuth={() => setAuthOpen(true)}
-            onOpenFragment={(f) => {
-              setFragments((fs) => upsertLocal(fs, f));
-              void cachePutFragment(f);
-              setDetailReview(null);
-              setDetailId(f.id);
-            }}
-            onToggleTodo={(t) => void toggleTodo(t)}
-            onOpenDiary={(dayKey) => {
-              setDiaryFocusDay(dayKey);
-              setView('diary');
-            }}
-            showDiaryEntry={diaryEntryEnabled}
-            focusRequest={calendarFocus}
-          />
+          <Suspense fallback={<ViewLoading />}>
+            <CalendarView
+              fragments={normal}
+              avatarUrl={me?.user.avatar_url ?? null}
+              displayName={me?.user.display_name ?? null}
+              onOpenAuth={() => setAuthOpen(true)}
+              onOpenFragment={(f) => {
+                setFragments((fs) => upsertLocal(fs, f));
+                void cachePutFragment(f);
+                setDetailReview(null);
+                setDetailId(f.id);
+              }}
+              onToggleTodo={(t) => void toggleTodo(t)}
+              onOpenDiary={(dayKey) => {
+                setDiaryFocusDay(dayKey);
+                setView('diary');
+              }}
+              showDiaryEntry={diaryEntryEnabled}
+              focusRequest={calendarFocus}
+            />
+          </Suspense>
         )}
 
         {view === 'weekly' && (
-          <WeeklyView
-            me={me}
-            onOpenAuth={() => setAuthOpen(true)}
-            onOpenFragment={(id, review) => {
-              setDetailReview(review ? { id, review } : null);
-              setDetailId(id);
-            }}
-          />
+          <Suspense fallback={<ViewLoading />}>
+            <ReportsView
+              me={me}
+              onOpenAuth={() => setAuthOpen(true)}
+              onOpenFragment={(id, review) => {
+                setDetailReview(review ? { id, review } : null);
+                setDetailId(id);
+              }}
+            />
+          </Suspense>
         )}
 
         {view === 'privacy' && (
           <>
             {pageTop('碎片', '隐私 · 私密内容只留在这里：不进入公开碎片、AI 与报告')}
             {privacyUnlocked ? (
-              <PrivacyView
-                fragments={active}
-                onOpen={(f) => {
-                  setDetailReview(null);
-                  setDetailId(f.id);
-                }}
-                onChanged={() => void reload()}
-                unlocked
-                onLockNow={lockPrivacySession}
-              />
+              <Suspense fallback={<ViewLoading />}>
+                <PrivacyView
+                  fragments={active}
+                  onOpen={(f) => {
+                    setDetailReview(null);
+                    setDetailId(f.id);
+                  }}
+                  onChanged={() => void reload()}
+                  unlocked
+                  onLockNow={lockPrivacySession}
+                />
+              </Suspense>
             ) : (
-              <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+              <Suspense fallback={<ViewLoading />}>
+                <PrivacyLockGate onUnlocked={() => setPrivacyUnlocked(true)} />
+              </Suspense>
             )}
           </>
         )}
 
+        </ErrorBoundary>
       </main>
 
-      {showInspector && <aside className="rail-right">{rail}</aside>}
+      {showInspector && (
+        <aside className="rail-right">
+          <InspectorRail
+            normal={normal}
+            shortcuts={shortcuts}
+            aiPendingTodos={aiPendingTodos}
+            projectSuggestions={projectSuggestions}
+            projects={projects}
+            todayRailTodos={todayRailTodos}
+            topics={topics}
+            topicFilter={topicFilter}
+            onOpenFragment={(id) => setDetailId(id)}
+            onOpenReview={(id, review) => {
+              setDetailReview(review ? { id, review } : null);
+              setDetailId(id);
+            }}
+            onConfirmTodo={(t) => void confirmTodo(t)}
+            onChangeCat={(f, cat) => void changeCat(f, cat)}
+            onPatchProject={(f, pid) => void patchFragmentMeta(f, { project_id: pid })}
+            onDismissProjectSuggestion={(f) => void dismissProjectSuggestion(f)}
+            onToggleTodo={(t) => void toggleTodo(t)}
+            onAllTodos={() => {
+              setView('timeline');
+              setCatFilter('todo');
+              setTopicFilter(null);
+            }}
+            onOpenTopic={(t) => openTopic(t)}
+          />
+        </aside>
+      )}
 
       {(() => {
         const detail = detailId ? fragments.find((x) => x.id === detailId) : null;
@@ -2778,339 +2397,49 @@ export default function MainLibrary() {
       )}
 
       {projectManagerOpen && (
-        <ProjectManager
-          focusProjectId={projectManagerFocus}
-          onClose={() => setProjectManagerOpen(false)}
-          onChanged={handleProjectsChanged}
-        />
+        <Suspense fallback={null}>
+          <ProjectManager
+            focusProjectId={projectManagerFocus}
+            onClose={() => setProjectManagerOpen(false)}
+            onChanged={handleProjectsChanged}
+          />
+        </Suspense>
       )}
 
       {settingsOpen && (
-        <SettingsView
-          fragments={active}
-          onClose={() => setSettingsOpen(false)}
-          onSaved={() => {
-            api
-              .aiStatus()
-              .then(setAiStatus)
-              .catch(() => undefined);
-            api
-              .getDiarySettings()
-              .then((s) => setDiaryEntryEnabled(s.calendar_entry))
-              .catch(() => undefined);
-            void reload();
-          }}
-        />
+        <Suspense fallback={null}>
+          <SettingsView
+            fragments={active}
+            onClose={() => setSettingsOpen(false)}
+            onSaved={() => {
+              api
+                .aiStatus()
+                .then(setAiStatus)
+                .catch(() => undefined);
+              api
+                .getDiarySettings()
+                .then((s) => setDiaryEntryEnabled(s.calendar_entry))
+                .catch(() => undefined);
+              void reload();
+            }}
+          />
+        </Suspense>
       )}
 
       {authOpen && (
-        <AuthModal
-          me={me}
-          onClose={() => setAuthOpen(false)}
-          onChanged={(info) => {
-            setMe(info);
-            setAuthVersion((v) => v + 1);
-            setFragments([]);
-            void reload();
-          }}
-        />
+        <Suspense fallback={null}>
+          <AuthModal
+            me={me}
+            onClose={() => setAuthOpen(false)}
+            onChanged={(info) => {
+              setMe(info);
+              setAuthVersion((v) => v + 1);
+              setFragments([]);
+              void reload();
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );
-}
-
-function WeeklyView({
-  me,
-  onOpenAuth,
-  onOpenFragment,
-}: {
-  me: MeResponse | null;
-  onOpenAuth: () => void;
-  onOpenFragment: (id: string, review?: ReviewDigest | null) => void;
-}) {
-  const [reportType, setReportType] = useState<'daily' | 'weekly'>('daily');
-  const [reports, setReports] = useState<WeeklyReport[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [generating, setGenerating] = useState(false);
-  const [pushing, setPushing] = useState(false);
-  const [pushResults, setPushResults] = useState<PushResult[]>([]);
-  const [err, setErr] = useState('');
-  const [copied, setCopied] = useState(false);
-
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const fmtDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const today = new Date();
-  // 日报：报告的是「昨天」的完整一天；周报：本周一
-  const yesterdayStr = fmtDateStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
-  const mondayStr = (() => {
-    const mon = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
-    return fmtDateStr(mon);
-  })();
-  const currentStart = reportType === 'daily' ? yesterdayStr : mondayStr;
-
-  // 仅加载已有报告，不在打开页面时即时调用模型生成（由定时任务或手动按钮触发）
-  const load = async (type: 'daily' | 'weekly') => {
-    setLoading(true);
-    try {
-      const list = (await api.listReports(type)).filter((r) => (r.period_type ?? 'weekly') === type);
-      setReports(list);
-      const cur = list.find((r) => r.week_start === currentStart);
-      setSelectedId(cur?.id ?? list[0]?.id ?? null);
-      setErr('');
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : '加载报告失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    setSelectedId(null);
-    setPushResults([]);
-    void load(reportType);
-  }, [reportType]);
-
-
-  const regenerate = async () => {
-    if (generating) return;
-    setGenerating(true);
-    setErr('');
-    try {
-      // 日报生成「昨天」的完整日报；周报生成本周周报
-      if (reportType === 'daily') await api.generateReport('daily', yesterdayStr);
-      else await api.generateReport('weekly');
-      await load(reportType);
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : '生成失败');
-      setGenerating(false);
-    }
-  };
-
-  const selected = reports.find((r) => r.id === selectedId) ?? null;
-  const isLlm = selected?.summary?.digest_source === 'llm';
-  const isDailyReport = (selected?.period_type ?? reportType) === 'daily';
-
-  const pushReport = async () => {
-    if (!selected || pushing) return;
-    setErr('');
-    setPushing(true);
-    setPushResults([]);
-    try {
-      // 推送到「设置 → 报告推送」里启用且已配置的所有通道
-      const res = await api.pushWeeklyReport(selected.id);
-      setPushResults(res.results);
-      if (!res.results.length) {
-        setErr('没有可用的推送通道：请到「设置 → 报告推送」配置并启用至少一个通道');
-      }
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : '推送失败');
-    } finally {
-      setPushing(false);
-    }
-  };
-
-  const copyShare = async () => {
-    if (!selected) return;
-    try {
-      await navigator.clipboard.writeText(`${getApiBase()}/r/${selected.id}`);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      /* 忽略 */
-    }
-  };
-
-  const periodText = selected
-    ? isDailyReport
-      ? selected.week_start
-      : `${selected.week_start} ~ ${selected.week_end}`
-    : reportType === 'daily'
-      ? '每天一份当日沉淀报告'
-      : '每周一份本周沉淀报告';
-
-  const weekdayLabel = (d: string) => '周' + '日一二三四五六'[new Date(`${d}T00:00:00`).getDay()];
-  const weekNumOf = (d: string) => {
-    const dt = new Date(`${d}T00:00:00`);
-    const t = new Date(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()));
-    const dayNum = t.getUTCDay() || 7;
-    t.setUTCDate(t.getUTCDate() + 4 - dayNum);
-    const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
-    return Math.ceil(((Number(t) - Number(yearStart)) / 86400000 + 1) / 7);
-  };
-  const monthGroups: { ym: string; items: WeeklyReport[] }[] = [];
-  for (const r of reports) {
-    const ym = r.week_start.slice(0, 7);
-    let g = monthGroups.find((x) => x.ym === ym);
-    if (!g) {
-      g = { ym, items: [] };
-      monthGroups.push(g);
-    }
-    g.items.push(r);
-  }
-
-  return (
-    <>
-      <div className="dk-top" style={{ paddingBottom: 12 }}>
-        <div>
-          <h1>报告</h1>
-          <div className="sub">
-            {selected
-              ? `${periodText} · 生成于 ${fmtDate(selected.generated_at)} ${fmtTime(selected.generated_at)}`
-              : '自动汇总本期碎片 · 生成刊物式沉淀报告'}
-          </div>
-        </div>
-
-        <div className="report-tabs" style={{ marginLeft: 'auto' }}>
-          <span className={reportType === 'daily' ? 'on' : ''} onClick={() => setReportType('daily')}>
-            日报
-          </span>
-          <span className={reportType === 'weekly' ? 'on' : ''} onClick={() => setReportType('weekly')}>
-            周报
-          </span>
-        </div>
-
-        <button
-          className="dk-btn ghost"
-          disabled={!selected || pushing}
-          onClick={() => void pushReport()}
-          title="推送到设置里已启用且已配置的平台"
-        >
-          <Icon name="send" size={13} sw={1.8} />
-          {pushing ? '推送中…' : '推送到平台'}
-        </button>
-        <button className="dk-btn ghost" disabled={generating} onClick={() => void regenerate()}>
-          <Icon name="refresh" size={13} sw={1.9} />
-          {generating ? '生成中…' : reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
-        </button>
-        <div className="dk-avatar" onClick={onOpenAuth} style={{ cursor: 'pointer' }} title={me ? '管理账户' : '点击登录'}>{me?.user.avatar_url ? <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" /> : (me?.user.display_name || '拾').slice(0, 1)}</div>
-      </div>
-
-      {err && <div className="dk-error">{err}</div>}
-
-      <div className="report-body">
-        <aside className="report-timeline">
-          <div className="rt-head">
-            <span>{reportType === 'daily' ? '日报时间线' : '周报时间线'}</span>
-            <em>{reports.length} 份</em>
-          </div>
-          <div className="rt-list">
-            {loading && !reports.length && <div className="rt-empty">加载中…</div>}
-            {!loading && !reports.length && (
-              <div className="rt-empty">还没有{reportType === 'daily' ? '日报' : '周报'}</div>
-            )}
-            {monthGroups.map((g) => (
-              <div key={g.ym} className="rt-group">
-                <div className="rt-month">
-                  {g.ym.slice(0, 4)} 年 {Number(g.ym.slice(5, 7))} 月
-                </div>
-                <div className="rt-items">
-                  {g.items.map((r) => {
-                    const on = r.id === selectedId;
-                    const isCur = r.week_start === currentStart;
-                    return (
-                      <button
-                        key={r.id}
-                        className={'rt-item' + (on ? ' on' : '')}
-                        onClick={() => setSelectedId(r.id)}
-                      >
-                        <span className="rt-card">
-                          {reportType === 'daily' ? (
-                            <span className="rt-row">
-                              <span className="rt-day">{Number(r.week_start.slice(8, 10))}</span>
-                              <span className="rt-daymeta">
-                                <b>{weekdayLabel(r.week_start)}</b>
-                                <i>日报</i>
-                              </span>
-                              {isCur && <em className="rt-badge">昨日</em>}
-                            </span>
-                          ) : (
-                            <span className="rt-row">
-                              <span className="rt-week">W{weekNumOf(r.week_start)}</span>
-                              <span className="rt-daymeta">
-                                <b>
-                                  {fmtDate(r.week_start)} – {fmtDate(r.week_end)}
-                                </b>
-                                <i>周报</i>
-                              </span>
-                              {isCur && <em className="rt-badge">本周</em>}
-                            </span>
-                          )}
-                          <span className="rt-foot">
-                            {fmtDate(r.generated_at)} {fmtTime(r.generated_at)} 生成
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        </aside>
-
-        <div className="report-main">
-          {pushResults.length > 0 && (
-            <div className="report-push-results">
-              {pushResults.map((r) => (
-                <span key={r.channel} className={'push-chip' + (r.ok ? ' ok' : ' err')}>
-                  {r.ok ? '✓' : '✗'} {CHANNEL_LABEL[r.channel] ?? r.channel}：{r.detail}
-                </span>
-              ))}
-            </div>
-          )}
-
-          <div className="dk-scroll report-scroll">
-            {loading ? (
-              <div className="report-skel">
-                <div className="sk-line" style={{ width: 220, height: 26 }} />
-                <div className="sk-line" style={{ width: '100%', height: 120, marginTop: 16 }} />
-                <div className="sk-line" style={{ width: '100%', height: 160 }} />
-              </div>
-            ) : !selected ? (
-              <div className="dk-empty">
-                <span className="dk-empty-ic">
-                  <Icon name="chart" size={22} color="var(--ink-3)" />
-                </span>
-                <span className="dk-empty-title">还没有{reportType === 'daily' ? '日报' : '周报'}</span>
-                <span className="dk-empty-sub">
-                  {reportType === 'daily'
-                    ? '每日报告会在次日上午 06:00 自动生成（可在设置里改时间）；也可以现在手动生成昨天的日报'
-                    : '点右上角可立即生成本周报告，或在设置里开启每周自动生成'}
-                </span>
-                <button className="dk-empty-btn" onClick={() => void regenerate()}>
-                  {reportType === 'daily' ? '生成昨日日报' : '生成本周报告'}
-                </button>
-              </div>
-            ) : (
-              <>
-                <ReportPoster report={selected} />
-                <div className="report-foot">
-                  <span className={'report-src' + (isLlm ? ' ai' : '')}>
-                    <i />
-                    {isLlm ? 'AI 生成报告' : '规则汇总报告'}
-                  </span>
-                  <span className="report-share">
-                    分享链接：
-                    <code>
-                      {getApiBase()}/r/{selected.id}
-                    </code>
-                    <button onClick={() => void copyShare()}>{copied ? '已复制' : '复制'}</button>
-                  </span>
-                </div>
-                {isDailyReport && <ReviewCard onOpen={onOpenFragment} />}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </>
-  );
-}
-
-function daysAgo(iso: string) {
-  const diff = Math.floor((Date.now() - +new Date(iso)) / 86400000);
-  if (diff <= 0) return '今天';
-  if (diff < 30) return `${diff} 天前`;
-  return `${Math.floor(diff / 30)} 个月前`;
 }

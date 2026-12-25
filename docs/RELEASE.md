@@ -24,6 +24,13 @@ target/release/bundle/dmg/GrainEver_<version>_<arch>.dmg
 
 用户打开 DMG 后把 GrainEver 拖进「应用程序」即完成安装。首次打开会直接连默认公网服务器，登录页仍可手动修改服务器地址。
 
+发布到官网下载页：
+
+1. 更新 `apps/server/static/index.html`（以及邀请注册成功页 `invite.html`）里的版本号和 DMG 文件名；
+2. 把 DMG 上传到服务器 `/opt/GrainEver/downloads/`；
+3. 确认宿主机 Nginx 已配置 `location ^~ /downloads/ { alias /opt/GrainEver/downloads/; }`；
+4. 部署包含最新静态页面的服务端镜像，访问 `https://你的域名/` 验证下载链接。
+
 自定义服务器地址打包：
 
 ```bash

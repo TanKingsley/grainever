@@ -527,7 +527,13 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
         classify(&text_for_ai, &kind)
     };
     let final_cat = override_cat.or(Some(c.cat));
-    let final_topic = override_topic.unwrap_or_else(|| c.topic.clone());
+    let final_topic = if let Some(t) = override_topic {
+        t
+    } else if frag.is_private {
+        c.topic.clone()
+    } else {
+        crate::routes::topics::canonical_topic(state, user_id, &c.topic).await
+    };
     if frag.project_id.is_some() {
         if let Some(obj) = meta.as_object_mut() {
             obj.remove("project_suggestion");

@@ -101,9 +101,27 @@
   display: flex;
   flex-direction: column;
 }
+.tl-more-btn {
+  align-self: center;
+  margin: 8px 0 4px;
+  padding: 5px 14px;
+  border: 1px solid var(--hairline-strong, var(--hairline));
+  border-radius: 999px;
+  background: var(--bg-surface-solid, var(--card));
+  color: var(--ink-secondary, var(--ink-2));
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+.tl-more-btn:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+}
 
 /* 行式碎片：时间列 / 正文 / 悬停操作 */
 .fragment-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 76px;
   position: relative;
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr) auto;

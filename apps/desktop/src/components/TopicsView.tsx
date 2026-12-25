@@ -15,6 +15,7 @@ export default function TopicsView({
   displayName,
   onOpenAuth,
   onOpen,
+  onMerged,
 }: {
   fragments: Fragment[];
   aiEnabled: boolean;
@@ -22,11 +23,17 @@ export default function TopicsView({
   displayName?: string | null;
   onOpenAuth?: () => void;
   onOpen: (f: Fragment) => void;
+  onMerged?: () => Promise<void> | void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [summaries, setSummaries] = useState<Record<string, { summary: string; updated_at: string }>>({});
   const [summarizing, setSummarizing] = useState(false);
   const [err, setErr] = useState('');
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeTarget, setMergeTarget] = useState('');
+  const [merging, setMerging] = useState(false);
+  const [mergeErr, setMergeErr] = useState('');
+  const [mergeNotice, setMergeNotice] = useState('');
 
   const stats = useMemo(() => {
     const map = new Map<string, Fragment[]>();
@@ -73,6 +80,54 @@ export default function TopicsView({
 
   const cur = stats.find((s) => s.topic === selected) ?? null;
   const sm = cur ? summaries[cur.topic] : undefined;
+
+  useEffect(() => {
+    setMergeOpen(false);
+    setMergeTarget('');
+    setMergeErr('');
+  }, [cur?.topic]);
+
+  const openMerge = () => {
+    if (!cur || merging) return;
+    const firstOther = stats.find((s) => s.topic !== cur.topic)?.topic ?? '';
+    setMergeTarget(firstOther);
+    setMergeErr('');
+    setMergeNotice('');
+    setMergeOpen(true);
+  };
+
+  const doMerge = async () => {
+    if (!cur || merging) return;
+    const target = mergeTarget.trim().replace(/^#+/, '');
+    if (!target) {
+      setMergeErr('请选择或输入目标主题');
+      return;
+    }
+    if (target.toLowerCase() === cur.topic.toLowerCase()) {
+      setMergeErr('不能合并到同一个主题');
+      return;
+    }
+    setMerging(true);
+    setMergeErr('');
+    setMergeNotice('');
+    try {
+      const res = await api.mergeTopics(cur.topic, target);
+      setSummaries((m) => {
+        const next = { ...m };
+        delete next[cur.topic];
+        delete next[res.target];
+        return next;
+      });
+      setMergeNotice(`已将「${cur.topic}」的 ${res.moved} 条碎片合并到「${res.target}」`);
+      setMergeOpen(false);
+      setSelected(res.target);
+      await onMerged?.();
+    } catch (e) {
+      setMergeErr(e instanceof Error ? e.message : '合并主题失败');
+    } finally {
+      setMerging(false);
+    }
+  };
 
   const generateSummary = async (focus?: string) => {
     if (!cur || summarizing) return;
@@ -192,7 +247,61 @@ export default function TopicsView({
                   <span>
                     近 7 天新增 <b className="num-mono">{cur.recent7}</b> 条
                   </span>
+                  <button
+                    type="button"
+                    className="tp-merge-link"
+                    onClick={openMerge}
+                    title="把同义或重复主题合并到另一个主题下"
+                  >
+                    合并主题…
+                  </button>
                 </div>
+                {mergeNotice && <div className="tp-merge-notice">{mergeNotice}</div>}
+                {mergeOpen && (
+                  <div className="tp-merge-panel">
+                    <div className="tp-merge-row">
+                      <span>将 #{cur.topic} 合并到</span>
+                      <input
+                        list="topic-merge-options"
+                        value={mergeTarget}
+                        placeholder="选择已有主题，或输入新主题名"
+                        disabled={merging}
+                        onChange={(e) => setMergeTarget(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void doMerge();
+                          if (e.key === 'Escape') setMergeOpen(false);
+                        }}
+                      />
+                      <datalist id="topic-merge-options">
+                        {stats
+                          .filter((s) => s.topic !== cur.topic)
+                          .map((s) => (
+                            <option key={s.topic} value={s.topic} />
+                          ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        className="dk-btn"
+                        disabled={merging || !mergeTarget.trim()}
+                        onClick={() => void doMerge()}
+                      >
+                        {merging ? '合并中…' : '确认合并'}
+                      </button>
+                      <button
+                        type="button"
+                        className="dk-btn ghost"
+                        disabled={merging}
+                        onClick={() => setMergeOpen(false)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                    <div className="tp-merge-hint">
+                      合并后源主题下的碎片全部改归目标主题，旧主题名会作为别名保留，后续 AI 打标优先复用目标主题；两侧主题综述缓存会失效，需要时重新生成。
+                    </div>
+                    {mergeErr && <div className="dk-error">{mergeErr}</div>}
+                  </div>
+                )}
               </div>
 
               <div className="tp-grid">

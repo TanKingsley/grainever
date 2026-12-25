@@ -417,10 +417,11 @@ impl LlmClient {
         let sys = r#"你是个人碎片沉淀助手的报告编辑。根据用户本期的碎片数据，写一份中文「__TITLE__」的结构化摘要。
 严格要求：
 1. 只输出 JSON（不要 markdown 代码块、不要任何解释文字），格式：
-{"lead":"一句总述（40字内，概括本期沉淀重点）","paragraphs":["综述段落1","综述段落2","综述段落3"],"actions":["下一步可执行的行动1","行动2"]}
+{"lead":"一句总述（40字内，概括本期沉淀重点）","paragraphs":["综述段落1","综述段落2","综述段落3"],"actions":["下一步可执行的行动1","行动2"],"citations":{"lead":[1],"paragraphs":[[1,2],[3],[2]],"actions":[[1]]}}
 2. paragraphs 写 2-3 段，每段 60-120 字，像档案刊物的编者按：基于碎片归纳本期关注点、进展、变化与未决问题；不得编造数据中没有的事实。
 3. actions 最多 3 条，只写数据里能看出或明显合理的下一步动作；没有则返回空数组。
-4. 语气克制、具体，不要写“以下是报告”“作为AI”之类的套话，不要使用 emoji。
+4. citations 用来标注每条结论对应的来源碎片：输入数据中 fragments 每条都带有 ref 编号（1 起）；lead、paragraphs 的每个段落、actions 的每个行动分别给出 0-3 个来源 ref 编号，必须真实对应支撑该结论的碎片，无法确定就返回空数组。不要在正文里写 [1] 之类的编号，编号由系统渲染。
+5. 语气克制、具体，不要写“以下是报告”“作为AI”之类的套话，不要使用 emoji。
 只输出 JSON。"#;
         let sys = sys.replace("__TITLE__", period_label);
         let raw = self
@@ -453,10 +454,46 @@ impl LlmClient {
         if lead.is_empty() && paragraphs.is_empty() {
             anyhow::bail!("模型返回的报告摘要为空");
         }
+        let parse_refs = |v: Option<&Value>| -> Vec<i64> {
+            let Some(arr) = v.and_then(|x| x.as_array()) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            for x in arr {
+                if let Some(n) = x.as_i64() {
+                    if n >= 1 && !out.contains(&n) {
+                        out.push(n);
+                    }
+                }
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+            out
+        };
+        let parse_groups = |v: Option<&Value>, expected: usize| -> Vec<Vec<i64>> {
+            let Some(arr) = v.and_then(|x| x.as_array()) else {
+                return Vec::new();
+            };
+            arr.iter()
+                .take(expected)
+                .map(|item| parse_refs(Some(item)))
+                .collect()
+        };
+        let citations = v.get("citations");
+        let lead_refs = parse_refs(citations.and_then(|c| c.get("lead")));
+        let paragraph_refs =
+            parse_groups(citations.and_then(|c| c.get("paragraphs")), paragraphs.len());
+        let action_refs = parse_groups(citations.and_then(|c| c.get("actions")), actions.len());
         Ok(json!({
             "lead": lead,
             "paragraphs": paragraphs,
             "actions": actions,
+            "citations": {
+                "lead": lead_refs,
+                "paragraphs": paragraph_refs,
+                "actions": action_refs,
+            }
         }))
     }
 
@@ -465,6 +502,7 @@ impl LlmClient {
         &self,
         period_label: &str,
         candidates_json: &str,
+        feedback_context: &str,
     ) -> anyhow::Result<Value> {
         let sys_tpl = r#"你是个人知识库的「重温策展人」。本次重温周期：__PERIOD__。用户长期沉淀了知识、随想等碎片，现在需要从候选列表中挑选 1–3 条最值得回看的，并用结构化方式梳理出来。
 严格要求：
@@ -474,14 +512,20 @@ impl LlmClient {
 3. 优先选择：有明确知识价值/长期复用性、能形成认知复利、重要但可能被遗忘的内容；不要只看是否带实体标签，要综合语义、重要性和时效判断；如果是上周周期，请优先挑选能代表整周脉络或最值得巩固的内容。
 4. points 最多 3 条，每条简洁具体；questions 给 1–3 个能引发反思、迁移或行动的问题（不要泛泛而谈，要结合该条内容，但不得编造候选里没有的信息）。
 5. 语气克制、具体，不要使用 emoji。
+6. 参考用户近期重温反馈：已掌握的内容不要再次推荐；carried_over=true 表示此前延后到期的回顾内容；用户多次延后时优先挑选更容易切入、价值明确的内容。
 只输出 JSON。"#;
         let sys = sys_tpl.replace("__PERIOD__", period_label);
+        let user_prompt = format!(
+            "{}\n候选碎片列表（JSON）：\n{}",
+            feedback_context,
+            candidates_json.chars().take(7000).collect::<String>()
+        );
         let raw = self
             .chat_completion(
                 &self.chat,
                 json!([
                     {"role": "system", "content": sys},
-                    {"role": "user", "content": format!("候选碎片列表（JSON）：\n{}", candidates_json.chars().take(8000).collect::<String>())}
+                    {"role": "user", "content": user_prompt}
                 ]),
             )
             .await?;

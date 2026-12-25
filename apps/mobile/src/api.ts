@@ -8,12 +8,11 @@ import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@graine
  * - 用户也可以在登录弹窗里修改，会持久化到 AsyncStorage
  */
 declare const process: { env?: Record<string, string | undefined> } | undefined;
+declare const __DEV__: boolean | undefined;
 const envBase = typeof process !== 'undefined' && process?.env ? process.env.EXPO_PUBLIC_API_BASE : undefined;
 const API_BASE_KEY = 'grainever-api-base';
-const DEFAULT_API_BASE = (envBase && /^https?:\/\//i.test(envBase)
-  ? envBase
-  : 'http://127.0.0.1:8080'
-).replace(/\/+$/, '');
+const devBase = typeof __DEV__ !== 'undefined' && __DEV__ ? 'http://127.0.0.1:8080' : 'https://grainever.huggingbe.cn';
+const DEFAULT_API_BASE = (envBase && /^https?:\/\//i.test(envBase) ? envBase : devBase).replace(/\/+$/, '');
 
 let apiBase = DEFAULT_API_BASE;
 
@@ -32,6 +31,24 @@ export async function initApiBase() {
     /* 忽略 */
   }
   return apiBase;
+}
+
+/** 支持粘贴完整邀请链接或邀请码 */
+export function extractInviteToken(input: string): string {
+  const raw = input.trim();
+  if (!raw) return '';
+  if (/^https?:\/\//i.test(raw)) {
+    try {
+      const u = new URL(raw);
+      const parts = u.pathname.split('/').filter(Boolean);
+      const idx = parts.indexOf('invite');
+      return decodeURIComponent(parts[idx + 1] || parts[parts.length - 1] || '');
+    } catch {
+      return '';
+    }
+  }
+  const parts = raw.split(/[/?#]/).filter(Boolean);
+  return decodeURIComponent(parts[parts.length - 1] || raw);
 }
 
 export function normalizeApiBase(raw: string) {
@@ -142,6 +159,29 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
+export interface ReviewDigest {
+  title?: string;
+  summary?: string;
+  points?: string[];
+  questions?: string[];
+  reason?: string;
+  importance?: number;
+  source?: string;
+}
+
+export interface ReviewItem {
+  id: string;
+  cat: string | null;
+  topic: string | null;
+  summary: string | null;
+  content: string;
+  created_at: string;
+  position: number;
+  feedback: string | null;
+  carried_over?: boolean;
+  review?: ReviewDigest | null;
+}
+
 export interface AskResponse {
   answer: string;
   answer_source: string;
@@ -216,6 +256,15 @@ export const api = {
   fetchLink(url: string): Promise<LinkInfo> {
     return request<LinkInfo>('/api/v1/links/fetch', { method: 'POST', body: JSON.stringify({ url }) });
   },
+  reviewDaily(): Promise<{ day: string | null; items: ReviewItem[] }> {
+    return request('/api/v1/review/daily');
+  },
+  reviewFeedback(id: string, action: 'later' | 'mastered') {
+    return request<{ ok: boolean }>(`/api/v1/review/${id}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  },
   ask(q: string): Promise<AskResponse> {
     return request<AskResponse>('/api/v1/ask', { method: 'POST', body: JSON.stringify({ q }) });
   },
@@ -266,6 +315,7 @@ export const api = {
     target: string;
     password: string;
     display_name?: string;
+    invite_token?: string;
   }): Promise<{ token: string; user_id: string; device_id: string }> {
     const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/register', {
       method: 'POST',

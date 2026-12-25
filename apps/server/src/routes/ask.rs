@@ -16,6 +16,7 @@ use crate::weekly;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/ask", post(ask))
+        .route("/api/v1/eval/retrieval", post(eval_retrieval))
         .route("/api/v1/ai/status", get(ai_status))
         .route("/api/v1/embeddings/backfill", post(backfill_embeddings))
         .route("/api/v1/weekly/generate", post(generate_weekly))
@@ -61,7 +62,7 @@ async fn keyword_search(
     for term in terms {
         let hits = sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments
-             WHERE user_id = $1 AND deleted_at IS NULL
+             WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
                AND (content % $2 OR content ILIKE '%' || $2 || '%'
                     OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
                     OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%'))
@@ -164,6 +165,75 @@ async fn semantic_search(
     Ok(Some(ordered))
 }
 
+/// 倒数排名融合（RRF）：把关键词与语义两路候选按排名融合，并叠加轻微时效 / 精确主题标签加权
+fn rrf_fuse(
+    keyword: Vec<Fragment>,
+    semantic: Vec<Fragment>,
+    limit: usize,
+    terms: &[String],
+) -> Vec<Fragment> {
+    use std::collections::HashMap;
+    const K: f64 = 60.0;
+    let mut scores: HashMap<Uuid, f64> = HashMap::new();
+    let mut by_id: HashMap<Uuid, Fragment> = HashMap::new();
+    for (rank, f) in keyword.into_iter().enumerate() {
+        *scores.entry(f.id).or_insert(0.0) += 1.0 / (K + rank as f64 + 1.0);
+        by_id.entry(f.id).or_insert(f);
+    }
+    for (rank, f) in semantic.into_iter().enumerate() {
+        *scores.entry(f.id).or_insert(0.0) += 1.0 / (K + rank as f64 + 1.0);
+        by_id.entry(f.id).or_insert(f);
+    }
+    let now = Utc::now();
+    for (id, f) in &by_id {
+        let Some(score) = scores.get_mut(id) else {
+            continue;
+        };
+        let age_days = (now - f.created_at).num_seconds().max(0) as f64 / 86400.0;
+        *score += 0.002 * (1.0 / (1.0 + age_days / 30.0));
+        let topic_l = f.topic.as_deref().unwrap_or("").to_lowercase();
+        let tags_l: Vec<String> = f.tags.iter().map(|t| t.to_lowercase()).collect();
+        if terms.iter().any(|t| {
+            let tl = t.to_lowercase();
+            !tl.is_empty() && (topic_l.contains(&tl) || tags_l.iter().any(|tag| tag.contains(&tl)))
+        }) {
+            *score += 0.004;
+        }
+    }
+    let mut items: Vec<(Uuid, f64)> = scores.into_iter().collect();
+    items.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                let ta = by_id.get(&a.0).map(|f| f.created_at);
+                let tb = by_id.get(&b.0).map(|f| f.created_at);
+                tb.cmp(&ta)
+            })
+    });
+    items.truncate(limit);
+    items
+        .into_iter()
+        .filter_map(|(id, _)| by_id.remove(&id))
+        .collect()
+}
+
+/// 混合检索：关键词 + 语义各自召回，再经 RRF 融合排序
+async fn search_hybrid(
+    state: &AppState,
+    user_id: Uuid,
+    terms: &[String],
+    query: &str,
+    limit: i64,
+) -> AppResult<(Vec<Fragment>, bool)> {
+    let limit_usize = limit.clamp(1, 50) as usize;
+    let keyword = keyword_search(state, user_id, terms, (limit * 2).max(limit)).await?;
+    let semantic_opt = semantic_search(state, user_id, query, 20).await?;
+    let semantic_used = semantic_opt.is_some();
+    let semantic = semantic_opt.unwrap_or_default();
+    let fused = rrf_fuse(keyword, semantic, limit_usize, terms);
+    Ok((fused, semantic_used))
+}
+
 #[derive(Deserialize)]
 struct AskReq {
     q: String,
@@ -200,16 +270,8 @@ async fn ask(
     let limit = req.limit.unwrap_or(20).clamp(1, 50);
     let terms = extract_terms(&q);
 
-    let mut hits = keyword_search(&state, user_id, &terms, limit).await?;
-    let mut semantic = false;
-    if let Some(sem_hits) = semantic_search(&state, user_id, &q, 15).await? {
-        semantic = true;
-        for h in sem_hits {
-            if !hits.iter().any(|x| x.id == h.id) && hits.len() < limit as usize {
-                hits.push(h);
-            }
-        }
-    }
+    let (hits, semantic) =
+        search_hybrid(&state, user_id, &terms, &q, limit).await?;
 
     let memories: Vec<String> = sqlx::query_scalar(
         "SELECT content FROM memories WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 12",
@@ -294,6 +356,57 @@ async fn ask(
         projects,
         events,
     }))
+}
+
+#[derive(Deserialize)]
+struct EvalSearchReq {
+    q: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// 检索评测接口：同一问题按 keyword / vector / hybrid 三种方式返回排序结果，供离线评测脚本计算指标
+async fn eval_retrieval(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(req): Json<EvalSearchReq>,
+) -> AppResult<Json<serde_json::Value>> {
+    let q = req.q.trim().to_string();
+    if q.is_empty() {
+        return Err(AppError::BadRequest("q 不能为空".into()));
+    }
+    let mode = req.mode.as_deref().unwrap_or("hybrid").trim().to_lowercase();
+    let limit = req.limit.unwrap_or(10).clamp(1, 50);
+    let terms = extract_terms(&q);
+    let started = std::time::Instant::now();
+    let hits: Vec<Fragment> = match mode.as_str() {
+        "keyword" => keyword_search(&state, user_id, &terms, limit).await?,
+        "vector" => semantic_search(&state, user_id, &q, limit)
+            .await?
+            .ok_or_else(|| AppError::BadRequest("未配置 Embedding 模型".into()))?,
+        "hybrid" => search_hybrid(&state, user_id, &terms, &q, limit).await?.0,
+        _ => {
+            return Err(AppError::BadRequest(
+                "mode 需要 keyword / vector / hybrid".into(),
+            ))
+        }
+    };
+    Ok(Json(serde_json::json!({
+        "mode": mode,
+        "q": q,
+        "terms": terms,
+        "latency_ms": started.elapsed().as_millis(),
+        "hits": hits.into_iter().map(|f| serde_json::json!({
+            "id": f.id,
+            "cat": f.cat,
+            "topic": f.topic,
+            "summary": f.summary,
+            "content": f.content.chars().take(160).collect::<String>(),
+            "created_at": f.created_at,
+        })).collect::<Vec<_>>(),
+    })))
 }
 
 async fn search_projects(
@@ -693,6 +806,57 @@ mod tests {
         assert!(terms.contains(&"ASR".to_string()));
         assert!(terms.contains(&"降噪".to_string()));
         assert!(terms.contains(&"文章".to_string()));
+    }
+
+    fn test_frag(content: &str, topic: Option<&str>) -> Fragment {
+        let now = Utc::now();
+        Fragment {
+            id: Uuid::new_v4(),
+            user_id: Uuid::nil(),
+            device_id: None,
+            kind: "text".into(),
+            status: "done".into(),
+            raw_text: content.into(),
+            content: content.into(),
+            summary: None,
+            entities: vec![],
+            cat: None,
+            topic: topic.map(str::to_string),
+            tags: vec![],
+            project_id: None,
+            due_at: None,
+            due_label: None,
+            done: false,
+            source: "test".into(),
+            meta: serde_json::json!({}),
+            is_private: false,
+            client_id: None,
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        }
+    }
+
+    #[test]
+    fn rrf_fuses_and_dedupes_candidates() {
+        let a = test_frag("关键词第一", None);
+        let b = test_frag("两路都命中", Some("Rust"));
+        let c = test_frag("语义命中", None);
+        let aid = a.id;
+        let bid = b.id;
+        let cid = c.id;
+        let out = rrf_fuse(vec![a, b.clone()], vec![b, c], 10, &["rust".into()]);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].id, bid);
+        assert!(out.iter().any(|f| f.id == aid));
+        assert!(out.iter().any(|f| f.id == cid));
+        let limited = rrf_fuse(
+            vec![test_frag("x", None), test_frag("y", None)],
+            vec![],
+            1,
+            &[],
+        );
+        assert_eq!(limited.len(), 1);
     }
 
     #[test]
