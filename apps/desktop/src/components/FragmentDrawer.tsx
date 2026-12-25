@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { TimePicker } from './TimePicker';
 import { MiniSelect } from './MiniSelect';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
+import Modal from './Modal';
 
 /**
  * 碎片详情抽屉：点卡片展开查阅
@@ -42,6 +43,7 @@ export default function FragmentDrawer({
   onDelete: () => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [viewerOpen, setViewerOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [editing, setEditing] = useState(false);
   const skipTopicBlurRef = useRef(false);
@@ -68,14 +70,15 @@ export default function FragmentDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editing) onClose();
+      if (e.key === 'Escape' && !editing && !viewerOpen) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, editing]);
+  }, [onClose, editing, viewerOpen]);
 
   useEffect(() => {
     setEditing(false);
+    setViewerOpen(false);
     setDraft(raw);
     setEditErr('');
   }, [f.id]);
@@ -227,7 +230,18 @@ export default function FragmentDrawer({
           )}
           {f.kind === 'image' && img && (
             <div className="drawer-media">
-              <img src={fileUrl(img)} alt="图片碎片" />
+              <button
+                type="button"
+                className="drawer-media-open"
+                title="点击查看全图"
+                onClick={() => setViewerOpen(true)}
+              >
+                <img src={fileUrl(img)} alt="图片碎片" />
+                <span className="drawer-media-hint">
+                  <Icon name="scan" size={11} sw={1.8} />
+                  查看全图
+                </span>
+              </button>
             </div>
           )}
           {f.kind === 'voice' && audio && (
@@ -620,6 +634,24 @@ export default function FragmentDrawer({
           </div>
         </footer>
       </aside>
+      {viewerOpen && img && (
+        <Modal
+          backdropClassName="image-viewer-backdrop"
+          panelClassName="image-viewer-panel"
+          ariaLabel="查看图片"
+          onClose={() => setViewerOpen(false)}
+        >
+          <button
+            type="button"
+            className="image-viewer-close"
+            title="关闭（Esc）"
+            onClick={() => setViewerOpen(false)}
+          >
+            ×
+          </button>
+          <img src={fileUrl(img)} alt="图片碎片大图" />
+        </Modal>
+      )}
     </>
   );
 }

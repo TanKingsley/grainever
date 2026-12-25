@@ -583,7 +583,7 @@ export default function AuthModal({
               )}
               {invites && invites.items.length > 0 && (
                 <div className="auth-invite-list">
-                  {invites.items.slice(0, 8).map((iv) => {
+                  {invites.items.map((iv) => {
                     const label =
                       iv.status === 'pending'
                         ? '待接受'

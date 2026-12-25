@@ -6,6 +6,8 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
       "backgroundColor": "#F3F4F0"
     },
     "ios": {
@@ -15,7 +17,7 @@
         "NSMicrophoneUsageDescription": "拾穗需要使用麦克风来录制语音碎片。",
         "NSPhotoLibraryUsageDescription": "拾穗需要访问相册来上传图片碎片。"
       },
-      "buildNumber": "1"
+      "buildNumber": "2"
     },
     "android": {
       "package": "com.grainever.app",
@@ -23,10 +25,22 @@
         "RECORD_AUDIO",
         "READ_MEDIA_IMAGES"
       ],
-      "versionCode": 1
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#2F6B5F"
+      }
     },
     "extra": {
-      "apiBase": "https://grainever.huggingbe.cn"
-    }
+      "apiBase": "https://grainever.huggingbe.cn",
+      "eas": {
+        "projectId": "df22929d-e3f4-481c-b409-9fb0bfa4e95d"
+      }
+    },
+    "owner": "changqing_vip",
+    "plugins": [
+      "expo-asset"
+    ],
+    "icon": "./assets/icon.png"
   }
 }

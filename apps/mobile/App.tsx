@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -241,6 +241,75 @@ export default function App() {
   );
 }
 
+/* ---------------- 图片全图 / 语音播放 ---------------- */
+function ImageLightbox({ uri, onClose }: { uri: string | null; onClose: () => void }) {
+  return (
+    <Modal visible={!!uri} transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable style={s.lightbox} onPress={onClose}>
+        {uri ? <Image source={{ uri }} style={s.lightboxImg} resizeMode="contain" /> : null}
+        <Text style={s.lightboxHint}>点击任意位置关闭</Text>
+      </Pressable>
+    </Modal>
+  );
+}
+
+function VoicePlayer({ src }: { src: string }) {
+  const [playing, setPlaying] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState('');
+  const soundRef = useRef<Audio.Sound | null>(null);
+
+  useEffect(() => {
+    return () => {
+      void soundRef.current?.unloadAsync().catch(() => undefined);
+    };
+  }, []);
+
+  const toggle = async () => {
+    if (loading) return;
+    setErr('');
+    try {
+      if (!soundRef.current) {
+        setLoading(true);
+        await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true });
+        const { sound } = await Audio.Sound.createAsync({ uri: src }, { shouldPlay: true });
+        soundRef.current = sound;
+        sound.setOnPlaybackStatusUpdate((st) => {
+          if (!st.isLoaded) return;
+          setPlaying(st.isPlaying);
+          if (st.didJustFinish) {
+            setPlaying(false);
+            void sound.setPositionAsync(0).catch(() => undefined);
+          }
+        });
+        setPlaying(true);
+      } else if (playing) {
+        await soundRef.current.pauseAsync();
+        setPlaying(false);
+      } else {
+        await soundRef.current.playAsync();
+        setPlaying(true);
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '播放失败');
+      setPlaying(false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <TouchableOpacity style={s.voicePlayer} onPress={() => void toggle()} disabled={loading}>
+      <View style={s.voicePlayIcon}>
+        <Text style={s.voicePlayText}>{playing ? '❚❚' : '▶'}</Text>
+      </View>
+      <Text style={s.voiceText} numberOfLines={1}>
+        {loading ? '加载语音…' : err || (playing ? '正在播放语音' : '点击播放语音')}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
 /* ---------------- 捕捉屏 ---------------- */
 function CaptureScreen({
   fragments,
@@ -253,6 +322,7 @@ function CaptureScreen({
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState('');
+  const [viewerUri, setViewerUri] = useState<string | null>(null);
   const [recording, setRecording] = useState<Audio.Recording | null>(null);
 
   const sendText = async () => {
@@ -364,7 +434,12 @@ function CaptureScreen({
         {recent.map((f) => (
           <View key={f.id} style={s.bubbleWrap}>
             {f.kind === 'image' && typeof f.meta?.img === 'string' && (
-              <Image source={{ uri: fileUrl(f.meta.img) }} style={s.bubbleImg} />
+              <TouchableOpacity activeOpacity={0.85} onPress={() => setViewerUri(fileUrl(f.meta.img as string))}>
+                <Image source={{ uri: fileUrl(f.meta.img) }} style={s.bubbleImg} />
+              </TouchableOpacity>
+            )}
+            {f.kind === 'voice' && typeof f.meta?.audio === 'string' && (
+              <VoicePlayer src={fileUrl(f.meta.audio)} />
             )}
             <View style={s.bubble}>
               <Text style={s.bubbleText}>{f.content}</Text>
@@ -419,6 +494,7 @@ function CaptureScreen({
           </TouchableOpacity>
         </View>
       </View>
+      <ImageLightbox uri={viewerUri} onClose={() => setViewerUri(null)} />
     </View>
   );
 }
@@ -433,6 +509,7 @@ function TimelineScreen({
   loading: boolean;
   onRefresh: () => void;
 }) {
+  const [viewerUri, setViewerUri] = useState<string | null>(null);
   if (loading && !fragments.length) {
     return (
       <View style={s.center}>
@@ -441,6 +518,7 @@ function TimelineScreen({
     );
   }
   return (
+    <>
     <FlatList
       data={fragments}
       keyExtractor={(f) => f.id}
@@ -461,7 +539,15 @@ function TimelineScreen({
             <Text style={s.cardTime}>{fmtTime(item.created_at)}</Text>
           </View>
           {item.kind === 'image' && typeof item.meta?.img === 'string' && (
-            <Image source={{ uri: fileUrl(item.meta.img) }} style={s.cardImg} />
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setViewerUri(fileUrl(item.meta.img as string))}
+            >
+              <Image source={{ uri: fileUrl(item.meta.img) }} style={s.cardImg} />
+            </TouchableOpacity>
+          )}
+          {item.kind === 'voice' && typeof item.meta?.audio === 'string' && (
+            <VoicePlayer src={fileUrl(item.meta.audio)} />
           )}
           <Text style={s.cardText}>{item.content}</Text>
           <View style={s.cardFoot}>
@@ -475,6 +561,8 @@ function TimelineScreen({
         </View>
       )}
     />
+    <ImageLightbox uri={viewerUri} onClose={() => setViewerUri(null)} />
+    </>
   );
 }
 
@@ -1711,6 +1799,39 @@ const s = StyleSheet.create({
     gap: 8,
     marginTop: 12,
   },
+
+  lightbox: {
+    flex: 1,
+    backgroundColor: 'rgba(8,12,10,0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 16,
+  },
+  lightboxImg: { width: '100%', height: '82%' },
+  lightboxHint: { position: 'absolute', bottom: 34, fontSize: 11.5, color: 'rgba(255,255,255,0.72)' },
+  voicePlayer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    alignSelf: 'flex-start',
+    backgroundColor: T.pineSoft,
+    borderRadius: 999,
+    paddingVertical: 5,
+    paddingLeft: 4,
+    paddingRight: 12,
+    marginBottom: 8,
+    maxWidth: 240,
+  },
+  voicePlayIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: T.pine,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  voicePlayText: { color: '#fff', fontSize: 10, fontWeight: '700' },
+  voiceText: { fontSize: 12, color: T.pine, fontWeight: '600' },
 
   modalBackdrop: {
     flex: 1,

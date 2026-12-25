@@ -81,6 +81,9 @@ cargo test -p grainever-server
 # 桌面端类型检查
 pnpm --filter @grainever/desktop typecheck
 
+# 桌面端 Playwright 冒烟测试（自动启动 Vite，使用本机 Chrome）
+pnpm test:e2e
+
 # 端到端 AI 链路（需先启动本地服务端 + PostgreSQL + MinIO）
 python3 scripts/e2e_mock_ai.py
 
