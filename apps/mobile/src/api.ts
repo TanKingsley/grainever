@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
 import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@grainever/core';
 
@@ -451,11 +452,15 @@ export const api = {
     before?: string;
     limit?: number;
     projectId?: string;
+    from?: string;
+    to?: string;
   }): Promise<Fragment[]> {
     const q: string[] = [];
     if (opts?.before) q.push(`before=${encodeURIComponent(opts.before)}`);
     if (opts?.limit) q.push(`limit=${opts.limit}`);
     if (opts?.projectId) q.push(`project_id=${encodeURIComponent(opts.projectId)}`);
+    if (opts?.from) q.push(`from=${encodeURIComponent(opts.from)}`);
+    if (opts?.to) q.push(`to=${encodeURIComponent(opts.to)}`);
     return request<Fragment[]>(`/api/v1/fragments${q.length ? `?${q.join('&')}` : ''}`);
   },
   createFragment(input: CreateFragmentInput): Promise<Fragment> {
@@ -617,23 +622,57 @@ export const api = {
     });
   },
   async uploadFile(uri: string, name: string, type: string): Promise<UploadResult> {
-    const form = new FormData();
-    // React Native 的 FormData 支持 { uri, name, type } 形式的文件
-    form.append('file', { uri, name, type } as unknown as Blob);
-    const res = await fetch(apiBase + '/api/v1/uploads', {
-      method: 'POST',
-      body: form,
-      headers: headers(),
-    });
-    if (res.status === 401) {
+    const url = apiBase + '/api/v1/uploads';
+    let status = 0;
+    let bodyText = '';
+    try {
+      if (Platform.OS === 'web') {
+        const form = new FormData();
+        form.append('file', { uri, name, type } as unknown as Blob);
+        const res = await fetch(url, { method: 'POST', body: form, headers: headers() });
+        status = res.status;
+        bodyText = await res.text();
+      } else {
+        // 原生端使用 expo-file-system 的 multipart 上传，兼容 Android content:// 与 file:// URI
+        const res = await FileSystem.uploadAsync(url, uri, {
+          httpMethod: 'POST',
+          uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+          fieldName: 'file',
+          mimeType: type || 'application/octet-stream',
+          headers: headers(),
+        });
+        status = res.status;
+        bodyText = res.body;
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (/network|failed|timeout|unable to upload|connection/i.test(msg)) {
+        throw new TypeError(`Network request failed: ${msg}`);
+      }
+      throw e;
+    }
+    if (status === 401) {
       emitUnauthorized();
       throw new Error('登录状态已失效，请重新登录');
     }
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error((body as { error?: string }).error ?? `上传失败 (${res.status})`);
+    if (status < 200 || status >= 300) {
+      if (status === 413) {
+        throw new Error('文件过大或服务端上传限制不足：请确认 Nginx client_max_body_size 至少 30m');
+      }
+      let message = `上传失败 (${status})`;
+      try {
+        const parsed = JSON.parse(bodyText) as { error?: string };
+        if (parsed.error) message = parsed.error;
+      } catch {
+        /* 非 JSON 响应 */
+      }
+      throw new Error(message);
     }
-    return (await res.json()) as UploadResult;
+    try {
+      return JSON.parse(bodyText) as UploadResult;
+    } catch {
+      throw new Error('上传响应解析失败');
+    }
   },
   ocrImage(key: string): Promise<TextResult> {
     return request<TextResult>('/api/v1/ocr', { method: 'POST', body: JSON.stringify({ key }) });

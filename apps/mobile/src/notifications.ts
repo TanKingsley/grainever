@@ -4,6 +4,22 @@ import { Platform } from 'react-native';
 
 let configured = false;
 
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    p.then(
+      (v) => {
+        clearTimeout(timer);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(timer);
+        reject(e);
+      },
+    );
+  });
+}
+
 export function configureNotifications() {
   if (configured || Platform.OS === 'web') return;
   configured = true;
@@ -29,20 +45,34 @@ export async function getDevicePushToken(): Promise<{
   if (Platform.OS === 'web') return null;
   configureNotifications();
   try {
-    const current = await Notifications.getPermissionsAsync();
+    const current = await withTimeout(
+      Notifications.getPermissionsAsync(),
+      8000,
+      '检查通知权限超时，请重试',
+    );
     let status = current.status;
     if (status !== 'granted') {
-      const req = await Notifications.requestPermissionsAsync();
+      const req = await withTimeout(
+        Notifications.requestPermissionsAsync(),
+        15000,
+        '等待通知权限确认超时，请在系统设置中允许拾穗发送通知',
+      );
       status = req.status;
     }
     if (status !== 'granted') {
-      throw new Error('未授予通知权限，请在系统设置中允许拾穗发送通知');
+      throw new Error(
+        '未授予通知权限：请在系统设置 → 应用 → 拾穗 → 通知中允许，并确认 Android 13+ 已声明通知权限',
+      );
     }
     const extra = Constants.expoConfig?.extra as
       | { eas?: { projectId?: string } }
       | undefined;
     const projectId = extra?.eas?.projectId ?? 'df22929d-e3f4-481c-b409-9fb0bfa4e95d';
-    const res = await Notifications.getExpoPushTokenAsync({ projectId });
+    const res = await withTimeout(
+      Notifications.getExpoPushTokenAsync({ projectId }),
+      10000,
+      '获取推送令牌超时：请确认网络正常，且 EAS 已为 Android 配置 FCM v1 凭据并在支持 Google 服务的真机上使用',
+    );
     if (!res.data) throw new Error('未获取到推送令牌');
     return {
       token: res.data,

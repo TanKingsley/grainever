@@ -7,10 +7,12 @@ export default function SwipeRow({
   children,
   onDelete,
   disabled,
+  flat,
 }: {
   children: React.ReactNode;
   onDelete: () => void;
   disabled?: boolean;
+  flat?: boolean;
 }) {
   const translateX = useRef(new Animated.Value(0)).current;
   const openRef = useRef(false);
@@ -57,7 +59,7 @@ export default function SwipeRow({
   );
 
   return (
-    <View style={s.swipeWrap}>
+    <View style={[s.swipeWrap, flat && s.swipeWrapFlat]}>
       <View style={s.swipeActions}>
         <TouchableOpacity
           style={s.swipeDeleteBtn}

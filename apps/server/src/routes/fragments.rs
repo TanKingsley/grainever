@@ -44,6 +44,9 @@ pub struct ListParams {
     pub before: Option<DateTime<Utc>>,
     /// 按项目筛选：只返回归属于某个项目的碎片
     pub project_id: Option<Uuid>,
+    /// 按 created_at 时间范围筛选（用于按月查看）
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
     pub limit: Option<i64>,
 }
 
@@ -79,6 +82,22 @@ async fn list_fragments(
         .bind(project_id)
         .bind(limit)
         .bind(privacy_ok)
+        .fetch_all(&state.pool)
+        .await?
+    } else if params.from.is_some() || params.to.is_some() {
+        sqlx::query_as::<_, Fragment>(
+            "SELECT * FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL
+               AND ($4 OR is_private = FALSE)
+               AND ($2::timestamptz IS NULL OR created_at >= $2)
+               AND ($3::timestamptz IS NULL OR created_at < $3)
+             ORDER BY created_at DESC LIMIT $5",
+        )
+        .bind(user_id)
+        .bind(params.from)
+        .bind(params.to)
+        .bind(privacy_ok)
+        .bind(limit)
         .fetch_all(&state.pool)
         .await?
     } else if let Some(before) = params.before {

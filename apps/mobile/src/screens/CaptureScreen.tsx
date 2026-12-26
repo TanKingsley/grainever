@@ -13,7 +13,6 @@ import {
 } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { Audio } from 'expo-av';
-import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImageManipulator from 'expo-image-manipulator';
 import type { Fragment } from '@grainever/core';
@@ -34,6 +33,7 @@ export default function CaptureScreen({
   queue,
   onQueueItem,
   onRemoveQueueItem,
+  onInputFocusChange,
 }: {
   fragments: Fragment[];
   onCreated: (f: Fragment) => void;
@@ -51,6 +51,7 @@ export default function CaptureScreen({
     size?: number;
   }) => void;
   onRemoveQueueItem: (id: string) => void;
+  onInputFocusChange?: (focused: boolean) => void;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState('');
@@ -59,12 +60,12 @@ export default function CaptureScreen({
     | { kind: 'image'; uri: string; name: string; type: string }
     | { kind: 'file'; uri: string; name: string; type: string; size?: number };
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const [attachMenu, setAttachMenu] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [inputFocused, setInputFocused] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const [recCancel, setRecCancel] = useState(false);
+  const [recPreparing, setRecPreparing] = useState(false);
   const inputRef = useRef<TextInput>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
   const longPressRecRef = useRef(false);
@@ -117,7 +118,6 @@ export default function CaptureScreen({
     }
     if (attachments.length) {
       const list = [...attachments];
-      setAttachMenu(false);
       setUploadPct(0);
       setBusy(list.length > 1 ? `正在处理附件 1/${list.length}…` : '正在准备附件…');
       let doneCount = 0;
@@ -230,13 +230,13 @@ export default function CaptureScreen({
           return;
         }
         setAttachments(list.slice(doneCount));
-        onError(
-          e instanceof Error
-            ? e.message
-            : list[doneCount]?.kind === 'file'
-              ? '文件上传失败'
-              : '图片上传失败',
-        );
+        const rawMsg = e instanceof Error ? e.message : '';
+        const friendly =
+          /未知 kind|unknown kind/i.test(rawMsg)
+            ? '服务端版本过旧，暂不支持文件碎片，请先升级并重新部署服务端'
+            : rawMsg ||
+              (list[doneCount]?.kind === 'file' ? '文件上传失败' : '图片上传失败');
+        onError(friendly);
         return;
       } finally {
         setBusy('');
@@ -276,34 +276,10 @@ export default function CaptureScreen({
     }
   };
 
-  const pickImage = async () => {
-    setAttachMenu(false);
+  const pickFiles = async () => {
     if (busy || recording) return;
     const remaining = 9 - attachments.length;
     if (remaining <= 0) {
-      onError('一次最多添加 9 个附件');
-      return;
-    }
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.85,
-      allowsMultipleSelection: true,
-      selectionLimit: remaining,
-    });
-    if (res.canceled || !res.assets?.length) return;
-    const picked: PendingAttachment[] = res.assets.slice(0, remaining).map((asset) => ({
-      kind: 'image',
-      uri: asset.uri,
-      name: asset.fileName ?? 'image.jpg',
-      type: asset.mimeType ?? 'image/jpeg',
-    }));
-    setAttachments((prev) => [...prev, ...picked]);
-  };
-
-  const pickFile = async () => {
-    setAttachMenu(false);
-    if (busy || recording) return;
-    if (attachments.length >= 9) {
       onError('一次最多添加 9 个附件');
       return;
     }
@@ -311,35 +287,63 @@ export default function CaptureScreen({
       const res = await DocumentPicker.getDocumentAsync({
         type: '*/*',
         copyToCacheDirectory: true,
-        multiple: false,
+        multiple: true,
       });
       if (res.canceled || !res.assets?.length) return;
-      const asset = res.assets[0];
-      if (typeof asset.size === 'number' && asset.size > 25 * 1024 * 1024) {
-        onError('文件超过 25MB 限制');
-        return;
+      const next: PendingAttachment[] = [];
+      let skippedBig = 0;
+      for (const asset of res.assets) {
+        if (next.length >= remaining) break;
+        const name = asset.name || '文件';
+        const mime = asset.mimeType || '';
+        const isImage =
+          mime.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(name);
+        if (!isImage && typeof asset.size === 'number' && asset.size > 25 * 1024 * 1024) {
+          skippedBig += 1;
+          continue;
+        }
+        if (isImage) {
+          next.push({
+            kind: 'image',
+            uri: asset.uri,
+            name,
+            type: mime.startsWith('image/') ? mime : 'image/jpeg',
+          });
+        } else {
+          next.push({
+            kind: 'file',
+            uri: asset.uri,
+            name,
+            type: mime || 'application/octet-stream',
+            size: asset.size,
+          });
+        }
       }
-      setAttachments((prev) => [
-        ...prev,
-        {
-          kind: 'file',
-          uri: asset.uri,
-          name: asset.name || '文件',
-          type: asset.mimeType || 'application/octet-stream',
-          size: asset.size,
-        },
-      ]);
+      if (next.length) setAttachments((prev) => [...prev, ...next].slice(0, 9));
+      if (skippedBig > 0) onError(`${skippedBig} 个文件超过 25MB 已跳过`);
+      if (res.assets.length > remaining) {
+        onError('一次最多添加 9 个附件，多余文件已忽略');
+      }
     } catch (e) {
       onError(e instanceof Error ? e.message : '选择文件失败');
     }
   };
 
   const startRec = async () => {
-    if (busy || recordingRef.current || attachments.length > 0) return;
+    if (busy || recordingRef.current || recPreparing || attachments.length > 0) return;
+    setRecPreparing(true);
     try {
-      const perm = await Audio.requestPermissionsAsync();
+      let perm = await Audio.getPermissionsAsync();
       if (!perm.granted) {
-        onError('需要麦克风权限才能录音');
+        perm = await Audio.requestPermissionsAsync();
+      }
+      if (!perm.granted) {
+        onError('需要麦克风权限才能录音，请在系统设置 → 应用 → 拾穗 → 权限中开启麦克风');
+        return;
+      }
+      if (!pressActiveRef.current) {
+        onError('麦克风权限已就绪，请再次长按输入框开始说话');
         return;
       }
       if (attachments.length > 0) return;
@@ -352,6 +356,7 @@ export default function CaptureScreen({
         } catch {
           /* 忽略 */
         }
+        onError('已松开手指，请长按输入框开始说话');
         return;
       }
       recordingRef.current = rec;
@@ -363,6 +368,8 @@ export default function CaptureScreen({
       recTimerRef.current = setInterval(() => setRecSeconds((n) => n + 1), 1000);
     } catch (e) {
       onError('无法开始录音：' + String(e));
+    } finally {
+      setRecPreparing(false);
     }
   };
 
@@ -498,8 +505,8 @@ export default function CaptureScreen({
   return (
     <KeyboardAvoidingView
       style={s.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={8}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 8 : 0}
     >
       <ScrollView
         style={s.flex}
@@ -669,11 +676,11 @@ export default function CaptureScreen({
                 )}
                 <View style={s.attachInfo}>
                   <Text style={s.attachTitle} numberOfLines={1}>
-                    {att.kind === 'image' ? `图片 ${idx + 1}` : att.name}
+                    {att.name}
                   </Text>
                   <Text style={s.attachSub} numberOfLines={1}>
                     {att.kind === 'image'
-                      ? '待发送 · 点击缩略图查看'
+                      ? '图片 · 待发送'
                       : `${fmtFileSize(att.size ?? 0) || '文件'} · 待发送`}
                   </Text>
                 </View>
@@ -690,31 +697,6 @@ export default function CaptureScreen({
         </View>
       ) : null}
 
-      {attachMenu ? (
-        <View style={s.attachMenu}>
-          <TouchableOpacity
-            style={s.attachMenuItem}
-            onPress={() => void pickImage()}
-            activeOpacity={0.8}
-          >
-            <View style={[s.attachMenuIcon, { backgroundColor: T.pineSoft }]}>
-              <Feather name="image" size={18} color={T.pine} />
-            </View>
-            <Text style={s.attachMenuText}>选择图片</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={s.attachMenuItem}
-            onPress={() => void pickFile()}
-            activeOpacity={0.8}
-          >
-            <View style={[s.attachMenuIcon, { backgroundColor: T.warningSoft }]}>
-              <Feather name="file-text" size={18} color={T.warning} />
-            </View>
-            <Text style={s.attachMenuText}>上传文件</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
-
       {commandHint ? (
         <View style={s.commandHintBar}>
           <Text style={s.commandHintText}>将识别为：{commandHint}</Text>
@@ -723,19 +705,48 @@ export default function CaptureScreen({
 
       <View style={s.composer}>
         <View style={s.composerRow}>
-          <View style={s.inputPill}>
+          <View style={[s.inputPill, inputFocused && s.inputPillFocused]}>
             <TextInput
               ref={inputRef}
-              style={s.inputPillText}
-              placeholder="记下此刻的想法…"
-              placeholderTextColor={T.ink3}
+              {...(Platform.OS === 'web'
+                ? ({
+                    rows: Math.min(
+                      5,
+                      Math.max(
+                        1,
+                        text.split('\n').length + Math.floor(text.length / 16),
+                      ),
+                    ),
+                  } as object)
+                : {})}
+              style={[
+                s.inputPillText,
+                { textAlignVertical: text.includes('\n') ? 'top' : 'center' },
+                Platform.OS === 'web'
+                  ? ({ outlineStyle: 'none', resize: 'none' } as object)
+                  : null,
+              ]}
+              placeholder=""
               value={text}
               onChangeText={setText}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
+              onFocus={() => {
+                setInputFocused(true);
+                onInputFocusChange?.(true);
+              }}
+              onBlur={() => {
+                setInputFocused(false);
+                onInputFocusChange?.(false);
+              }}
               multiline
               editable={!recording && !busy}
+              underlineColorAndroid="transparent"
+              selectionColor={T.pine}
             />
+            {inputFocused && !text ? (
+              <View pointerEvents="none" style={s.inputPlaceholderWrap}>
+                <Text style={s.inputPlaceholderText}>记下此刻的想法…</Text>
+              </View>
+            ) : null}
             {!inputFocused && !text ? (
               <View
                 {...panResponder.panHandlers}
@@ -743,11 +754,13 @@ export default function CaptureScreen({
               >
                 {recording && !recCancel ? (
                   <View style={[s.recDot]} />
+                ) : recPreparing ? (
+                  <ActivityIndicator size="small" color={T.pine} />
                 ) : (
                   <Feather
                     name={recCancel ? 'x' : 'mic'}
-                    size={13}
-                    color={recCancel ? '#fff' : T.ink3}
+                    size={15}
+                    color={recCancel ? '#fff' : T.pine}
                   />
                 )}
                 <Text
@@ -761,7 +774,9 @@ export default function CaptureScreen({
                     ? recCancel
                       ? '松开取消录音'
                       : `正在录音 ${fmtRecTime(recSeconds)} · 上滑取消`
-                    : '轻点输入，长按说话'}
+                    : recPreparing
+                      ? '正在准备麦克风…'
+                      : '长按说话 · 轻点打字'}
                 </Text>
               </View>
             ) : null}
@@ -779,14 +794,13 @@ export default function CaptureScreen({
           <TouchableOpacity
             style={[
               s.plusRound,
-              attachMenu && { backgroundColor: T.pineSoft, borderColor: T.pineBorder },
-              (!!busy || !!recording || attachments.length > 0) && { opacity: 0.45 },
+              (!!busy || !!recording || attachments.length >= 9) && { opacity: 0.45 },
             ]}
-            disabled={!!busy || !!recording || attachments.length > 0}
-            onPress={() => setAttachMenu((v) => !v)}
-            accessibilityLabel="添加附件"
+            disabled={!!busy || !!recording || attachments.length >= 9}
+            onPress={() => void pickFiles()}
+            accessibilityLabel="添加图片或文件"
           >
-            <Feather name={attachMenu ? 'x' : 'paperclip'} size={18} color={attachMenu ? T.pine : T.ink2} />
+            <Feather name="plus" size={21} color={T.ink2} />
           </TouchableOpacity>
         </View>
       </View>

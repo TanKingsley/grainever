@@ -1,15 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
+  Pressable,
   RefreshControl,
   ScrollView,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import type { Category, Fragment } from '@grainever/core';
 import { api, type ReviewItem, type WeeklyReport } from '../api';
-import { fmtFullTime } from '../format';
+import { fmtFullTime, WEEKDAYS } from '../format';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
 import { ErrorRetry, SkeletonList } from '../components/Feedback';
@@ -145,6 +148,7 @@ export function ReportScreen({
   const [selectedSource, setSelectedSource] = useState<Fragment | null>(null);
   const [sourceBusy, setSourceBusy] = useState<string | null>(null);
   const [sourceErr, setSourceErr] = useState('');
+  const [periodPickerOpen, setPeriodPickerOpen] = useState(false);
 
   useEffect(() => {
     setSelectedId(null);
@@ -183,7 +187,11 @@ export function ReportScreen({
       setErr('');
       try {
         const list = await api.listReports(type);
-        setReports(list.filter((r) => (r.period_type ?? 'weekly') === type));
+        setReports(
+          list
+            .filter((r) => (r.period_type ?? 'weekly') === type)
+            .sort((a, b) => b.week_start.localeCompare(a.week_start)),
+        );
       } catch (e) {
         setErr(e instanceof Error ? e.message : '加载报告失败');
       } finally {
@@ -203,6 +211,7 @@ export function ReportScreen({
     setErr('');
     try {
       await api.generateReport(reportType, reportType === 'daily' ? yesterdayStr : undefined);
+      setSelectedId(null);
       await load(reportType);
     } catch (e) {
       setErr(e instanceof Error ? e.message : '生成报告失败');
@@ -216,6 +225,45 @@ export function ReportScreen({
     reports.find((r) => r.week_start === currentStart) ??
     reports[0] ??
     null;
+
+  const selectedIndex = selected
+    ? reports.findIndex((r) => r.id === selected.id)
+    : -1;
+  const canGoOlder = selectedIndex >= 0 && selectedIndex < reports.length - 1;
+  const canGoNewer = selectedIndex > 0;
+  const goOlder = () => {
+    if (canGoOlder) setSelectedId(reports[selectedIndex + 1].id);
+  };
+  const goNewer = () => {
+    if (canGoNewer) setSelectedId(reports[selectedIndex - 1].id);
+  };
+
+  const periodText = (r: WeeklyReport) =>
+    reportType === 'daily'
+      ? r.week_start
+      : `${r.week_start} ~ ${r.week_end}`;
+
+  const prettyDay = (dateStr: string) => {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1);
+    return `${m}月${d}日 · ${WEEKDAYS[dt.getDay()]}`;
+  };
+
+  const periodGroups = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; items: WeeklyReport[] }>();
+    for (const r of reports) {
+      const key = r.week_start.slice(0, 7);
+      const label = `${key.slice(0, 4)}年${Number(key.slice(5, 7))}月`;
+      let g = map.get(key);
+      if (!g) {
+        g = { key, label, items: [] };
+        map.set(key, g);
+      }
+      g.items.push(r);
+    }
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }, [reports]);
+
   const sum = selected?.summary ?? {};
   const digest = sum.digest;
   const lead = digest?.lead?.trim() || String(sum.summary ?? '').trim();
@@ -238,7 +286,15 @@ export function ReportScreen({
     >
       <View style={s.reportHead}>
         <View>
-          <Text style={s.sectionTitle}>{reportType === 'daily' ? '昨日日报' : '本周周报'}</Text>
+          <Text style={s.sectionTitle}>
+            {reportType === 'daily'
+              ? selected?.week_start === yesterdayStr
+                ? '昨日日报'
+                : '日报'
+              : selected?.week_start === mondayStr
+                ? '本周周报'
+                : '周报'}
+          </Text>
           <Text style={s.reviewSub}>
             {selected
               ? reportType === 'daily'
@@ -274,32 +330,36 @@ export function ReportScreen({
         ))}
       </View>
 
-      {reports.length > 1 ? (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.reportPeriodRow}
-        >
-          {reports.map((r) => {
-            const active = selected?.id === r.id;
-            return (
-              <TouchableOpacity
-                key={r.id}
-                style={[s.reportPeriodChip, active && s.reportPeriodChipOn]}
-                onPress={() => setSelectedId(r.id)}
-                activeOpacity={0.8}
-              >
-                <Text
-                  style={[s.reportPeriodText, active && s.reportPeriodTextOn]}
-                >
-                  {reportType === 'daily'
-                    ? r.week_start
-                    : `${r.week_start.slice(5)} ~ ${r.week_end.slice(5)}`}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+      {reports.length > 0 ? (
+        <View style={s.reportPeriodBar}>
+          <TouchableOpacity
+            style={[s.tlMonthArrow, !canGoOlder && { opacity: 0.3 }]}
+            disabled={!canGoOlder}
+            onPress={goOlder}
+            accessibilityLabel="更早的报告"
+          >
+            <Feather name="chevron-left" size={17} color={T.ink2} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={s.reportPeriodSelector}
+            onPress={() => setPeriodPickerOpen(true)}
+            activeOpacity={0.8}
+          >
+            <Feather name="calendar" size={14} color={T.pine} />
+            <Text style={s.reportPeriodSelectorText} numberOfLines={1}>
+              {selected ? periodText(selected) : reportType === 'daily' ? '选择日报' : '选择周报'}
+            </Text>
+            <Feather name="chevron-down" size={15} color={T.ink2} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[s.tlMonthArrow, !canGoNewer && { opacity: 0.3 }]}
+            disabled={!canGoNewer}
+            onPress={goNewer}
+            accessibilityLabel="更新的报告"
+          >
+            <Feather name="chevron-right" size={17} color={T.ink2} />
+          </TouchableOpacity>
+        </View>
       ) : null}
 
       {err ? <ErrorRetry message={err} onRetry={() => void load(reportType)} /> : null}
@@ -388,6 +448,82 @@ export function ReportScreen({
         setSelectedSource(f);
       }}
     />
+
+    <Modal
+      visible={periodPickerOpen}
+      transparent
+      animationType="slide"
+      onRequestClose={() => setPeriodPickerOpen(false)}
+    >
+      <View style={s.sheetBackdrop}>
+        <Pressable
+          style={s.sheetDismiss}
+          onPress={() => setPeriodPickerOpen(false)}
+        />
+        <View style={s.detailSheet}>
+          <View style={s.detailHandle} />
+          <View style={s.detailHead}>
+            <Text style={s.detailTitle}>
+              {reportType === 'daily' ? '选择日报' : '选择周报'} · {reports.length} 份
+            </Text>
+            <TouchableOpacity
+              style={s.detailClose}
+              onPress={() => setPeriodPickerOpen(false)}
+            >
+              <Text style={s.detailCloseText}>×</Text>
+            </TouchableOpacity>
+          </View>
+          <Text style={s.reportPickerHint}>
+            {reports.length > 5
+              ? `共 ${reports.length} 份 · 列表最多显示最近 5 条，上下滑动查看更多`
+              : `共 ${reports.length} 份`}
+          </Text>
+          <ScrollView
+            style={[s.detailScroll, { maxHeight: 272 }]}
+            showsVerticalScrollIndicator
+            contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
+          >
+            {periodGroups.map((g) => (
+              <View key={g.key} style={{ gap: 6 }}>
+                <Text style={s.reportMonthLabel}>{g.label}</Text>
+                {g.items.map((r) => {
+                  const on = selected?.id === r.id;
+                  return (
+                    <TouchableOpacity
+                      key={r.id}
+                      style={[s.monthOptionRow, on && s.monthOptionRowOn]}
+                      onPress={() => {
+                        setSelectedId(r.id);
+                        setPeriodPickerOpen(false);
+                      }}
+                    >
+                      <View style={s.monthOptionLeft}>
+                        <Text
+                          style={[
+                            s.monthOptionText,
+                            on && s.monthOptionTextOn,
+                          ]}
+                        >
+                          {reportType === 'daily'
+                            ? prettyDay(r.week_start)
+                            : `${r.week_start.slice(5)} ~ ${r.week_end.slice(5)}`}
+                        </Text>
+                        {r.week_start === currentStart ? (
+                          <Text style={s.monthOptionBadge}>
+                            {reportType === 'daily' ? '昨天' : '本周'}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {on ? <Feather name="check" size={16} color={T.pine} /> : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ))}
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
     </View>
   );
 }

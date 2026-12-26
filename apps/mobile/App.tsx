@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Keyboard,
   Modal,
   Platform,
   SafeAreaView,
@@ -88,6 +89,8 @@ export default function App() {
   const [showAiConfig, setShowAiConfig] = useState(false);
   const [showCalendar, setShowCalendar] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const [composerFocused, setComposerFocused] = useState(false);
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState('');
@@ -502,6 +505,19 @@ export default function App() {
     configureNotifications();
   }, []);
 
+  // 键盘弹出时隐藏底部 Tab 栏，把空间让给输入框
+  useEffect(() => {
+    const show = () => setKeyboardVisible(true);
+    const hide = () => setKeyboardVisible(false);
+    const subs = [
+      Keyboard.addListener('keyboardWillShow', show),
+      Keyboard.addListener('keyboardWillHide', hide),
+      Keyboard.addListener('keyboardDidShow', show),
+      Keyboard.addListener('keyboardDidHide', hide),
+    ];
+    return () => subs.forEach((sub) => sub.remove());
+  }, []);
+
   // 已开启推送时，登录后在后台刷新本机 Expo Push Token 绑定
   useEffect(() => {
     if (gate !== 'app' || !loggedIn || !pushEnabled || pushSyncingRef.current) return;
@@ -733,7 +749,7 @@ export default function App() {
             onPress={() => setShowProjects(true)}
             accessibilityLabel="项目"
           >
-            <Feather name="folder" size={17} color={T.ink2} />
+            <Feather name="layers" size={17} color={T.ink2} />
           </TouchableOpacity>
           <TouchableOpacity
             style={s.loginBtn}
@@ -779,6 +795,7 @@ export default function App() {
             queue={queue}
             onQueueItem={enqueueItem}
             onRemoveQueueItem={removeQueueItem}
+            onInputFocusChange={setComposerFocused}
           />
         </View>
         {tab === 'timeline' && (
@@ -803,6 +820,7 @@ export default function App() {
         )}
       </View>
 
+      {!keyboardVisible && !composerFocused ? (
       <View style={s.tabbarWrap}>
         <View style={s.tabbarBg} />
         <View style={s.tabbar}>
@@ -841,6 +859,7 @@ export default function App() {
           })}
         </View>
       </View>
+      ) : null}
 
       <Modal visible={searchOpen} animationType="slide" onRequestClose={() => setSearchOpen(false)}>
         <SafeAreaView style={s.root}>
