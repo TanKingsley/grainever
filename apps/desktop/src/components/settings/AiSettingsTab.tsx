@@ -90,6 +90,8 @@ export default function AiSettingsTab({
   const [capTests, setCapTests] = useState<Partial<Record<AiCap, { testing: boolean; result?: CapTestResult }>>>({});
   const [backfillBusy, setBackfillBusy] = useState(false);
   const [backfillMsg, setBackfillMsg] = useState('');
+  const [retranscribeBusy, setRetranscribeBusy] = useState(false);
+  const [retranscribeMsg, setRetranscribeMsg] = useState('');
 
 
     const applyAi = (s: AiSettings) => {
@@ -152,6 +154,22 @@ export default function AiSettingsTab({
         ...t,
         [cap]: { testing: false, result: { ok: false, detail: e instanceof Error ? e.message : '测试失败' } },
       }));
+    }
+  };
+
+  const retranscribeVoice = async () => {
+    if (retranscribeBusy) return;
+    setRetranscribeBusy(true);
+    setRetranscribeMsg('');
+    try {
+      const r = await api.retranscribeVoice();
+      setRetranscribeMsg(
+        r.queued > 0 ? `已加入后台重转写队列：${r.queued} 条语音` : '没有需要重新转写的历史占位语音',
+      );
+    } catch (e) {
+      setRetranscribeMsg(e instanceof Error ? e.message : '发起重转写失败');
+    } finally {
+      setRetranscribeBusy(false);
     }
   };
 
@@ -299,6 +317,20 @@ export default function AiSettingsTab({
                             <span className="st-test-err">✗ {capTest.result.detail}</span>
                           ))}
                       </div>
+
+                      {selectedCap === 'asr' && (
+                        <div className="st-embed-foot">
+                          <button
+                            className="st-ghost-btn"
+                            disabled={retranscribeBusy || !capActive}
+                            title={!capActive ? '请先配置 ASR 模型并保存' : ''}
+                            onClick={() => void retranscribeVoice()}
+                          >
+                            {retranscribeBusy ? '处理中…' : '重新转写历史占位语音'}
+                          </button>
+                          {retranscribeMsg && <span className="st-foot-msg">{retranscribeMsg}</span>}
+                        </div>
+                      )}
 
                       {selectedCap === 'embed' && (
                         <div className="st-embed-foot">

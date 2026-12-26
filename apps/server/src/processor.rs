@@ -297,7 +297,12 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
             let dur = meta_str(&meta, "dur").unwrap_or_else(|| "0:00".into());
             let supplement = meta_str(&meta, "supplement").unwrap_or_default();
             let supplement = supplement.trim().to_string();
-            let mut transcribed = false;
+            let already_transcribed = meta
+                .get("transcribed")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let mut transcribed = already_transcribed;
+            if !already_transcribed {
             if let (Some(key), Some(storage)) = (meta_str(&meta, "audioKey"), state.storage.as_ref()) {
                 match storage.get(&key).await {
                     Ok((bytes, ct)) => {
@@ -332,6 +337,7 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
                     }
                     Err(e) => tracing::warn!("[异步加工] 读取音频失败 fragment={id}: {e}"),
                 }
+            }
             }
             if !transcribed {
                 if is_placeholder(&content) {

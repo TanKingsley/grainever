@@ -887,7 +887,8 @@ pub fn spawn_scheduler(state: AppState) {
                 }
 
                 // ── ② 外部推送：独立开关 + 日报/周报独立推送时间，绑定已配置且勾选的推送源 ──
-                if map.get("push.auto").map(|s| s.as_str()) == Some("true") {
+                let has_mobile_push = crate::push::has_mobile_push_tokens(&state, uid).await;
+                if map.get("push.auto").map(|s| s.as_str()) == Some("true") || has_mobile_push {
                     let legacy_push_time = map.get("push.push_time").cloned().unwrap_or_default();
                     let push_daily_time = map
                         .get("push.daily_time")

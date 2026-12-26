@@ -1,7 +1,7 @@
 // 拾穗 · 前后端共享的数据模型（字段与 apps/server 的 fragments 表一一对应）
 
 export type Category = 'proj' | 'think' | 'know' | 'todo';
-export type FragmentKind = 'voice' | 'text' | 'image' | 'link';
+export type FragmentKind = 'voice' | 'text' | 'image' | 'link' | 'file';
 export type FragmentStatus = 'processing' | 'done' | 'failed';
 
 export const CATS: Record<Category, { label: string; color: string; soft: string; icon: string }> = {

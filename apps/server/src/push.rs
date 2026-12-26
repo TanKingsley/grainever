@@ -220,6 +220,113 @@ async fn send_email(map: &HashMap<String, String>, p: &ReportPush) -> Result<Str
     ))
 }
 
+fn truncate_chars(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// 发送 Expo Push 到用户已注册的移动端设备，自动清理 Expo 返回的无效令牌
+pub async fn send_expo_push(
+    state: &AppState,
+    user_id: Uuid,
+    payload: &ReportPush,
+) -> Result<String, String> {
+    let tokens: Vec<String> = sqlx::query_scalar("SELECT token FROM push_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|e| format!("读取移动端推送令牌失败: {e}"))?;
+    if tokens.is_empty() {
+        return Err("未注册移动端设备".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let body_text = truncate_chars(payload.text.trim(), 180);
+    let mut ok = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+    for chunk in tokens.chunks(100) {
+        let msgs: Vec<Value> = chunk
+            .iter()
+            .map(|token| {
+                json!({
+                    "to": token,
+                    "title": payload.title,
+                    "body": body_text,
+                    "sound": "default",
+                    "channelId": "grainever",
+                    "data": { "url": payload.url }
+                })
+            })
+            .collect();
+        let resp = client
+            .post("https://exp.host/--/api/v2/push/send")
+            .header("Accept", "application/json")
+            .header("Content-Type", "application/json")
+            .json(&msgs)
+            .send()
+            .await
+            .map_err(|e| format!("请求 Expo 推送失败: {e}"))?;
+        let status = resp.status();
+        let v: Value = resp.json().await.unwrap_or(Value::Null);
+        if !status.is_success() {
+            errors.push(format!("Expo 推送返回 {}: {v}", status));
+            continue;
+        }
+        if let Some(tickets) = v.get("data").and_then(|d| d.as_array()) {
+            for (i, ticket) in tickets.iter().enumerate() {
+                let ticket_status = ticket.get("status").and_then(|s| s.as_str()).unwrap_or("");
+                if ticket_status == "ok" {
+                    ok += 1;
+                    continue;
+                }
+                let msg = ticket
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Expo ticket error");
+                let details_error = ticket
+                    .get("details")
+                    .and_then(|d| d.get("error"))
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("");
+                errors.push(msg.to_string());
+                if details_error == "DeviceNotRegistered" {
+                    if let Some(token) = chunk.get(i) {
+                        let _ = sqlx::query("DELETE FROM push_tokens WHERE token = $1")
+                            .bind(token)
+                            .execute(&state.pool)
+                            .await;
+                    }
+                }
+            }
+        } else {
+            // 兼容某些响应未带 data 数组的情况
+            ok += chunk.len();
+        }
+    }
+    if ok > 0 {
+        Ok(format!("已推送到 {ok} 台移动设备"))
+    } else {
+        Err(errors
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "Expo 推送失败".into()))
+    }
+}
+
+pub async fn has_mobile_push_tokens(state: &AppState, user_id: Uuid) -> bool {
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM push_tokens WHERE user_id = $1")
+        .bind(user_id)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or(0);
+    count > 0
+}
+
 pub async fn send_push(
     _state: &AppState,
     channel: &str,
@@ -274,22 +381,32 @@ pub async fn push_report(
         url,
     };
     let map = load_settings_map(&state.pool, user_id).await?;
+    let auto_enabled = map.get("push.auto").map(|s| s.as_str()) == Some("true");
+    let want_mobile = match &channels {
+        Some(c) if !c.is_empty() => c.iter().any(|x| x == "mobile"),
+        _ => true,
+    };
+    let had_mobile_tokens = has_mobile_push_tokens(state, user_id).await;
     let targets: Vec<String> = match channels {
-        Some(c) if !c.is_empty() => c,
+        Some(c) if !c.is_empty() => c.into_iter().filter(|c| c != "mobile").collect(),
         _ => {
-            let enabled = |cap: &str| map.get(&format!("push.{cap}_enabled")).map(|v| v != "false").unwrap_or(true);
-            let has = |key: &str| !map.get(key).map(|s| s.trim().is_empty()).unwrap_or(true);
-            CHANNELS
-                .iter()
-                .filter(|ch| match **ch {
-                    "feishu" => enabled("feishu") && has("push.feishu_webhook"),
-                    "dingtalk" => enabled("dingtalk") && has("push.dingtalk_webhook"),
-                    "wecom" => enabled("wecom") && has("push.wecom_webhook"),
-                    "email" => enabled("email") && has("push.email_host"),
-                    _ => false,
-                })
-                .map(|c| c.to_string())
-                .collect()
+            if !auto_enabled {
+                Vec::new()
+            } else {
+                let enabled = |cap: &str| map.get(&format!("push.{cap}_enabled")).map(|v| v != "false").unwrap_or(true);
+                let has = |key: &str| !map.get(key).map(|s| s.trim().is_empty()).unwrap_or(true);
+                CHANNELS
+                    .iter()
+                    .filter(|ch| match **ch {
+                        "feishu" => enabled("feishu") && has("push.feishu_webhook"),
+                        "dingtalk" => enabled("dingtalk") && has("push.dingtalk_webhook"),
+                        "wecom" => enabled("wecom") && has("push.wecom_webhook"),
+                        "email" => enabled("email") && has("push.email_host"),
+                        _ => false,
+                    })
+                    .map(|c| c.to_string())
+                    .collect()
+            }
         }
     };
     tracing::info![
@@ -305,6 +422,12 @@ pub async fn push_report(
             Err(e) => results.push((ch, false, e)),
         }
     }
+    if want_mobile && had_mobile_tokens {
+        match send_expo_push(state, user_id, &payload).await {
+            Ok(detail) => results.push(("mobile".into(), true, detail)),
+            Err(e) => results.push(("mobile".into(), false, e)),
+        }
+    }
     Ok(results)
 }
 
@@ -316,7 +439,8 @@ pub async fn auto_push_if_enabled(
     period_start: chrono::NaiveDate,
 ) -> anyhow::Result<usize> {
     let map = load_settings_map(&state.pool, user_id).await?;
-    if map.get("push.auto").map(|s| s.as_str()) != Some("true") {
+    let has_mobile = has_mobile_push_tokens(state, user_id).await;
+    if map.get("push.auto").map(|s| s.as_str()) != Some("true") && !has_mobile {
         return Ok(0);
     }
     let id: Option<Uuid> = sqlx::query_scalar(

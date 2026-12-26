@@ -1,6 +1,6 @@
 # 拾穗 GrainEver · 产品能力架构
 
-> 版本：v0.1.19 时间线按月窗口、固定头部仅列表滚动与样式融合 · 更新日期：2026-12-26
+> 版本：v0.1.20 移动端完整功能与前端拆分重构、文件/推送/日历项目与离线优化 · 更新日期：2026-12-26
 > 定位：个人碎片沉淀助手——随手丢下的语音 / 文字 / 图片 / 链接 / 微信消息统一进入云端碎片库，由 AI 归类沉淀，并在需要时被再次看见。
 
 ---
@@ -70,7 +70,7 @@
 | 托盘菜单「记一条碎片」 | 显示主窗口、切回时间线并聚焦输入栏 |
 | 命令面板 | `⌘K / Ctrl+K` 打开：搜索、跳转页面、打开设置、唤出宠物 |
 | 微信消息源 | 测试号（sandbox）/ 个人订阅号（subscription）回调：SHA1 验签、明文 XML 解析、幂等 `wx:{channel}:{msg_id}`、图片转存 MinIO；支持被动 XML 回复或客服消息主动回执 |
-| 移动端 | 气泡式捕捉（文字 / 图片 / 录音）、时间线、检索、周统计；服务器地址可配置；401 回登录页；私密碎片不展示 |
+| 移动端 | 气泡式捕捉（文字 / 多图压缩与进度 / 文件先预览后发送 / 录音计时与上滑取消 / 草稿持久化）、行内指令、按天分组与分类筛选的时间线（分页加载更早）、碎片详情/编辑/删除、待办快捷新建、重温、日报/周报、检索问答（命中可点开详情、搜索历史）、日历日程、项目列表/摘要/碎片、隐私空间密码锁（新增/取消私密/删除 + 加密日记读写/草稿/AI 写作辅助）、AI 四类模型配置与测试、移动端推送、离线缓存与文字/图片/语音待同步队列、浅色/深色主题；服务器地址可配置；401 回登录页 |
 
 ### 3.2 AI 加工链路
 
@@ -196,9 +196,16 @@
 
 ### 3.9 移动端现状
 
-- Expo 51 / React Native 0.74，已补 `index.js`、`metro.config.js`（pnpm monorepo）与 `@babel/runtime`，Android bundle 导出通过
-- 已支持：可配置服务器地址、全屏登录页（密码/注册/忘记密码）、401 回登录、私密碎片过滤、附件 token 鉴权、回到前台与 30 秒轮询刷新、捕捉/时间线/检索/周统计
-- 未完成：真机测试、EAS 签名构建、离线缓存与队列、隐私页/密码锁、主题、主题页、待办看板、重温、服务端报告页、推送通知、AI 模型配置入口
+- Expo 51 / React Native 0.74，已补 `index.js`、`metro.config.js`（pnpm monorepo）与 `@babel/runtime`，Android Hermes bundle 与 Web export 均通过；已通过 EAS 构建 Android APK（官网提供下载）
+- 已支持：可配置服务器地址、全屏登录页（密码/注册/邀请码/忘记密码）、401 回登录、附件 token 鉴权、回到前台与 30 秒轮询刷新
+- 捕捉：草稿持久化、键盘避让、图片与文件先预览再发送（通用文件为 `file` 类型，保留文件名/MIME/大小并可下载）、录音计时与上滑取消、行内指令（`/todo` `/proj` `/know` `/think` `/项目名` `#主题` `/privacy`）实时提示
+- 浏览：时间线按天分组、分类筛选与按月份跳转、待同步条目入列表、左滑删除、`before` 游标分页加载更早；碎片详情与编辑（正文/分类/主题/标签/截止说明/所属项目/待办截止日期时间）、二次确认删除、图片全屏、语音进度播放（全局单播）；待办快捷新建与勾选、重温反馈、日报/周报查看与生成（历史报告期、下拉刷新、来源点击进详情）、检索问答（命中可点开详情、本地搜索历史）
+- 隐私与离线：隐私空间密码锁（设置/解锁/锁定/新增私密/取消私密/删除 + 日记按日编辑/保存/删除/显式生成草稿与 AI 写作辅助，隐私令牌仅内存保存）、普通碎片本地缓存、文字/图片/语音离线待同步队列（联网幂等补推，离线期间 15 秒探测恢复，登出/切服/未登录启动自动清理防串号）
+- 日历与项目：顶部「日历」提供月历网格与日程列表双视图、新建/删除；顶部「项目」支持项目新建/编辑/归档/恢复、项目摘要、项目内碎片与项目问答
+- 移动端推送：账户弹窗开启后注册 Expo Push Token；服务端 `push_tokens` 表 + Expo Push API，日报/周报自动推送时一并发到已绑定设备
+- 外观：跟随系统 / 浅色 / 深色主题，本地持久化，全屏登录页与账户弹窗均可切换
+- AI 配置：账户弹窗进入四类能力（对话 / Embedding / ASR / 视觉）配置页，支持 Base / Key / 模型编辑、逐项测试与保存后热更新
+- 外部准备：除 iOS TestFlight（需 Apple 证书）外，移动端功能已补齐；推送正式可用需在 EAS 配置 FCM/APNs 凭据并部署迁移 0036
 
 ---
 
@@ -238,7 +245,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 | 数据库 | PostgreSQL 16 + pg_trgm（trigram 模糊检索；pgvector 预留未启用） |
 | 对象存储 | MinIO（S3 兼容） |
 | AI | OpenAI 兼容接口：chat / embeddings / audio transcriptions / vision；每个用户独立配置 |
-| 移动端 | Expo 51、React Native 0.74、expo-av、expo-image-picker、AsyncStorage |
+| 移动端 | Expo 51、React Native 0.74、expo-av、expo-image-picker、AsyncStorage；生产 APK 通过 EAS 构建 |
 | 部署 | Docker Compose（本地 db+minio；生产 db+minio+server+caddy HTTPS）；Caddy 自动证书 |
 | 工程 | pnpm workspace monorepo、Cargo workspace |
 
@@ -282,7 +289,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
   账户     GET /api/v1/me             PUT /api/v1/me（昵称/头像）
            PUT /api/v1/me/password    设置/修改密码
            GET/PUT /api/v1/privacy/lock  POST /api/v1/privacy/lock/verify 隐私密码
-  碎片     GET/POST /api/v1/fragments  PATCH/DELETE /api/v1/fragments/{id}（支持 content/raw_text 编辑）
+  碎片     GET/POST /api/v1/fragments（支持 since 增量 / before 向前分页 / limit）  PATCH/DELETE /api/v1/fragments/{id}（支持 content/raw_text 编辑）
            GET /api/v1/search   GET /api/v1/weekly   POST /api/v1/fragments/{id}/open
   采集     POST /api/v1/uploads        GET /api/v1/files/{*key}（用户归属校验）
            POST /api/v1/links/fetch   POST /api/v1/ocr   POST /api/v1/transcribe
@@ -304,7 +311,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 
 ## 5. 测试与质量
 
-- **后端单元测试**：`cargo test -p grainever-server`，36 个用例全过
+- **后端单元测试**：`cargo test -p grainever-server`，49 个用例全过
   覆盖：分类规则与摘要截断、多 provider 独立性、JSON 清洗、HTML 围栏/事件属性剥离、JWT、PBKDF2 哈希校验、设置覆盖与掩码、检索词剥离与余弦、链接解析/正文提取、报告周期/模板/Base URL 归一化、微信验签与被动回复等
 - **接口实测（curl）**：注册白名单 403 / 加入白名单注册成功；默认账号登录；私密字段加密/解密及切换私密回明文；登录失败第 10 次锁定；验证码第 10 次错误作废；找回密码 request/confirm 流程；`AUTH_REQUIRED=true` 401、CORS 白名单、非管理员/用户 AI 配置隔离与跨设备共享
 - **前端**：`pnpm typecheck`（core/desktop/mobile）、`vite build`、Tauri release 打包均通过；`expo export --platform android` 成功生成 Hermes bundle
@@ -317,7 +324,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 
 1. **公网部署未实机验证**：`server.Dockerfile` 未真正 build，生产 compose/HTTPS/域名/微信回调需在真实服务器验收
 2. **真实 SMTP 投递未自动化验证**：找回密码与邮箱推送已用真实 SMTP 手工触达，但发信到达率/垃圾箱过滤依赖邮箱服务商；生产需配置 `PUBLIC_BASE_URL` 为公网 HTTPS 地址
-3. **移动端为轻量版**：未真机验证、未配 EAS；缺离线队列、隐私页/锁、主题、主题页、待办、重温、服务端报告页、推送通知；AI 配置需在桌面端完成（移动端共享生效）
+3. **移动端功能已补齐**：具备离线缓存/队列（文字/图片/语音）、碎片编辑与项目分配、分页时间线、隐私空间密码锁与加密日记/AI 写作辅助、日历、项目、AI 模型配置、移动端推送、深色主题、待办、重温、日报/周报、搜索历史与行内指令；正式推送需配置 FCM/APNs，iOS 需 Apple 证书后 TestFlight 分发，发布前需持续真机回归
 4. **Windows / Linux 桌面端未适配**：宠物窗口行为、剪贴板（非 macOS 返回 None）、PDF Chrome 路径、快捷键、图标、签名均待处理
 5. **发布运维**：Tauri updater endpoints/pubkey 未配置；macOS 未公证；Windows 未签名；监控告警未接入
 6. **加密范围**：私密字段与 MinIO 对象存储附件均已使用 AES-256-GCM 加密（服务端透明解密；服务器运行时仍可读取原文）；`DATA_ENCRYPTION_KEY` / `JWT_SECRET` 修改会导致已有密文字段与附件不可读，需要固定并备份
@@ -334,7 +341,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 
 1. 公网实机部署验收：镜像构建、HTTPS、域名、`PUBLIC_BASE_URL`、微信回调、SMTP 找回密码、备份恢复演练
 2. 桌面端 Windows / Linux 适配与签名打包；Tauri updater 发布流程
-3. 移动端真机测试与 EAS 构建；按需补离线缓存、隐私页、主题与完整浏览页
+3. 移动端配置 FCM/APNs 与证书，完成新版本 APK / TestFlight 真机回归分发
 4. 发布运维：监控告警、密钥管理、定期备份校验
 5. 体验深化：检索排序、主题与报告可视化、标签编辑、Markdown 导入
 6. 工程整洁：逐步清理旧 `styles.css` 叠加层，补充更多端到端自动化测试

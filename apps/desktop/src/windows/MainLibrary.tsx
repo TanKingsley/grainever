@@ -54,6 +54,7 @@ const KIND_TABS: { k: string; v: FragmentKind | 'all' }[] = [
   { k: '文字', v: 'text' },
   { k: '图片', v: 'image' },
   { k: '链接', v: 'link' },
+  { k: '文件', v: 'file' },
 ];
 
 function monthKeyOf(iso: string | Date): string {

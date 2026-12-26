@@ -61,6 +61,8 @@ export default function FragmentDrawer({
   const img = typeof meta.img === 'string' ? meta.img : '';
   const audio = typeof meta.audio === 'string' ? meta.audio : '';
   const link = meta.link && typeof meta.link === 'object' ? (meta.link as LinkInfo) : null;
+  const fileHref = typeof meta.file === 'string' ? meta.file : '';
+  const fileName = typeof meta.name === 'string' ? meta.name : '文件';
   const pending = !!(meta.pending || meta.pendingUpdate);
   const pendingLabel = meta.pending ? '待同步（本地）' : meta.pendingUpdate ? '待同步（修改）' : '';
 
@@ -247,6 +249,19 @@ export default function FragmentDrawer({
           {f.kind === 'voice' && audio && (
             <div className="drawer-media drawer-audio">
               <audio controls preload="none" src={fileUrl(audio)} />
+            </div>
+          )}
+          {f.kind === 'file' && fileHref && (
+            <div className="drawer-link">
+              <span className="drawer-link-ic">
+                <Icon name="file" size={16} />
+              </span>
+              <div>
+                <a className="t" href={fileUrl(fileHref)} target="_blank" rel="noreferrer" download={fileName}>
+                  {fileName}
+                </a>
+                <div className="d">文件 · 点击下载</div>
+              </div>
             </div>
           )}
           {f.kind === 'link' && link && (

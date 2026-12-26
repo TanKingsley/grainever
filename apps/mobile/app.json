@@ -39,8 +39,13 @@
     },
     "owner": "changqing_vip",
     "plugins": [
-      "expo-asset"
+      "expo-asset",
+      "expo-notifications"
     ],
-    "icon": "./assets/icon.png"
+    "icon": "./assets/icon.png",
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/icon.png"
+    }
   }
 }

@@ -15,7 +15,8 @@ use crate::state::{AppState, SyncEvent};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/fragments", get(list_fragments).post(create_fragment))
-        .route("/api/v1/fragments/{id}", patch(update_fragment).delete(delete_fragment))
+        .route("/api/v1/fragments/retranscribe-voice", post(retranscribe_voice))
+        .route("/api/v1/fragments/{id}", get(get_fragment).patch(update_fragment).delete(delete_fragment))
         .route(
             "/api/v1/fragments/{id}/dismiss-project-suggestion",
             post(dismiss_project_suggestion),
@@ -39,6 +40,10 @@ pub(crate) fn broadcast_fragment(state: &AppState, user_id: Uuid, action: &str, 
 pub struct ListParams {
     /// 增量同步：只返回 updated_at 晚于该时间（含软删除记录）的碎片
     pub since: Option<DateTime<Utc>>,
+    /// 向前分页：只返回 created_at 早于该时间（不含私密，除非带隐私令牌）的碎片
+    pub before: Option<DateTime<Utc>>,
+    /// 按项目筛选：只返回归属于某个项目的碎片
+    pub project_id: Option<Uuid>,
     pub limit: Option<i64>,
 }
 
@@ -59,6 +64,32 @@ async fn list_fragments(
         )
         .bind(user_id)
         .bind(since)
+        .bind(limit)
+        .bind(privacy_ok)
+        .fetch_all(&state.pool)
+        .await?
+    } else if let Some(project_id) = params.project_id {
+        sqlx::query_as::<_, Fragment>(
+            "SELECT * FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL AND project_id = $2
+               AND ($4 OR is_private = FALSE)
+             ORDER BY created_at DESC LIMIT $3",
+        )
+        .bind(user_id)
+        .bind(project_id)
+        .bind(limit)
+        .bind(privacy_ok)
+        .fetch_all(&state.pool)
+        .await?
+    } else if let Some(before) = params.before {
+        sqlx::query_as::<_, Fragment>(
+            "SELECT * FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL AND created_at < $2
+               AND ($4 OR is_private = FALSE)
+             ORDER BY created_at DESC LIMIT $3",
+        )
+        .bind(user_id)
+        .bind(before)
         .bind(limit)
         .bind(privacy_ok)
         .fetch_all(&state.pool)
@@ -105,7 +136,7 @@ async fn create_fragment(
     if body.content.trim().is_empty() {
         return Err(AppError::BadRequest("content 不能为空".into()));
     }
-    if !["voice", "text", "image", "link"].contains(&body.kind.as_str()) {
+    if !["voice", "text", "image", "link", "file"].contains(&body.kind.as_str()) {
         return Err(AppError::BadRequest(format!("未知 kind: {}", body.kind)));
     }
 
@@ -573,4 +604,76 @@ async fn weekly_summary(
         "by_category": by_cat,
         "generated_at": Utc::now(),
     })))
+}
+
+
+/// 重新转写历史占位语音（仅普通碎片，不含私密；需要已配置 ASR）
+async fn retranscribe_voice(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let has_asr = state
+        .llm_for(user_id)
+        .await
+        .as_deref()
+        .map(|l| l.has_asr())
+        .unwrap_or(false);
+    if !has_asr {
+        return Err(AppError::BadRequest(
+            "请先配置并保存语音识别（ASR）模型后再重新转写".into(),
+        ));
+    }
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND kind = 'voice'
+           AND meta ? 'audioKey'
+           AND (content LIKE '%待配置 ASR 转写%' OR content LIKE '%正在转写语音%' OR content LIKE '%语音已保存%')
+         ORDER BY created_at DESC
+         LIMIT 50",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut queued = 0usize;
+    for id in ids {
+        let updated = sqlx::query(
+            "UPDATE fragments
+             SET status = 'processing', meta = COALESCE(meta, '{}'::jsonb) - 'transcribed'
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND is_private = FALSE",
+        )
+        .bind(id)
+        .bind(user_id)
+        .execute(&state.pool)
+        .await?;
+        if updated.rows_affected() > 0 {
+            queued += 1;
+            let st = state.clone();
+            tokio::spawn(async move {
+                crate::processor::process_fragment(st, id, user_id).await;
+            });
+        }
+    }
+    Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+
+async fn get_fragment(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Fragment>> {
+    let mut frag = sqlx::query_as::<_, Fragment>(
+        "SELECT * FROM fragments WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    decrypt_fragment(&state.cipher, &mut frag);
+    if frag.is_private {
+        require_privacy(&state, user_id, &headers).await?;
+    }
+    Ok(Json(frag))
 }

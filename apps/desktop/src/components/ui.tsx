@@ -79,6 +79,7 @@ const KIND_META: Record<FragmentKind, { icon: IconName; label: string }> = {
   text: { icon: 'pen', label: '文字' },
   image: { icon: 'scan', label: '图片' },
   link: { icon: 'link', label: '链接' },
+  file: { icon: 'file', label: '文件' },
 };
 
 export function kindMeta(f: Fragment): { icon: IconName; label: string } {
@@ -117,6 +118,7 @@ const KIND_LABEL: Record<string, string> = {
   text: '文字',
   image: '图片',
   link: '链接',
+  file: '文件',
 };
 
 interface MiniLink {

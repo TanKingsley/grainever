@@ -718,6 +718,11 @@ export const api = {
   extractMemories() {
     return request<{ extracted: number; memories: Memory[] }>('/api/v1/memories/extract', { method: 'POST' });
   },
+  retranscribeVoice() {
+    return request<{ queued: number }>('/api/v1/fragments/retranscribe-voice', {
+      method: 'POST',
+    });
+  },
   testAiSettings(input: TestAiSettingsInput) {
     return request<{ results: Partial<Record<AiCap, CapTestResult>> }>('/api/v1/settings/ai/test', {
       method: 'POST',

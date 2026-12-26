@@ -14,6 +14,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/settings/push", get(get_push_settings).put(save_push_settings))
         .route("/api/v1/settings/push/test", post(test_push))
         .route("/api/v1/weekly/reports/{id}/push", post(push_weekly_report))
+        .route("/api/v1/push/register", post(register_push_token))
+        .route("/api/v1/push/unregister", post(unregister_push_token))
 }
 
 fn eff(map: &std::collections::HashMap<String, String>, key: &str) -> String {
@@ -354,3 +356,71 @@ async fn push_weekly_report(
 // 让未使用告警消失：保留类型引用以备扩展
 #[allow(dead_code)]
 pub fn _payload_type(_: ReportPush, _: fn(&AppState) -> ReportPush) {}
+
+
+#[derive(Deserialize, Default)]
+struct PushTokenIn {
+    #[serde(default)]
+    token: String,
+    #[serde(default)]
+    platform: Option<String>,
+    #[serde(default)]
+    device_name: Option<String>,
+}
+
+async fn register_push_token(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(body): Json<PushTokenIn>,
+) -> AppResult<Json<serde_json::Value>> {
+    let token = body.token.trim();
+    let valid = (token.starts_with("ExpoPushToken[") || token.starts_with("ExponentPushToken["))
+        && token.ends_with(']')
+        && token.chars().count() <= 300;
+    if !valid {
+        return Err(AppError::BadRequest("无效的 Expo 推送令牌".into()));
+    }
+    let platform = body
+        .platform
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| ["android", "ios"].contains(&s))
+        .unwrap_or("android");
+    let device_name = body
+        .device_name
+        .as_deref()
+        .map(|s| s.trim().chars().take(100).collect::<String>())
+        .filter(|s| !s.is_empty());
+    sqlx::query(
+        "INSERT INTO push_tokens (user_id, token, platform, device_name)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (token) DO UPDATE SET
+            user_id = EXCLUDED.user_id,
+            platform = EXCLUDED.platform,
+            device_name = COALESCE(EXCLUDED.device_name, push_tokens.device_name),
+            updated_at = now()",
+    )
+    .bind(user_id)
+    .bind(token)
+    .bind(platform)
+    .bind(device_name)
+    .execute(&state.pool)
+    .await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn unregister_push_token(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+    Json(body): Json<PushTokenIn>,
+) -> AppResult<Json<serde_json::Value>> {
+    let token = body.token.trim();
+    if !token.is_empty() {
+        sqlx::query("DELETE FROM push_tokens WHERE user_id = $1 AND token = $2")
+            .bind(user_id)
+            .bind(token)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}

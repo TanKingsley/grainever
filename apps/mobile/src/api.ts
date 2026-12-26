@@ -84,9 +84,12 @@ function devicePlatform() {
 
 const TOKEN_KEY = 'grainever-token';
 const DEVICE_KEY = 'grainever-device-id';
+const USER_ID_KEY = 'grainever-user-id';
 
 let tokenCache: string | null = null;
 let deviceCache: string | null = null;
+let userIdCache: string | null = null;
+let privacyTokenCache: string | null = null;
 
 export async function loadToken() {
   tokenCache = await AsyncStorage.getItem(TOKEN_KEY);
@@ -103,6 +106,35 @@ async function loadDeviceId(): Promise<string | undefined> {
   return deviceCache ?? undefined;
 }
 
+export async function loadUserId() {
+  if (userIdCache) return userIdCache;
+  try {
+    userIdCache = await AsyncStorage.getItem(USER_ID_KEY);
+  } catch {
+    userIdCache = null;
+  }
+  return userIdCache;
+}
+
+async function saveUserId(id: string | undefined) {
+  if (!id) return;
+  userIdCache = id;
+  try {
+    await AsyncStorage.setItem(USER_ID_KEY, id);
+  } catch {
+    /* 忽略 */
+  }
+}
+
+export async function clearUserId() {
+  userIdCache = null;
+  try {
+    await AsyncStorage.removeItem(USER_ID_KEY);
+  } catch {
+    /* 忽略 */
+  }
+}
+
 async function saveDeviceId(id: string | undefined) {
   if (!id) return;
   deviceCache = id;
@@ -115,8 +147,27 @@ async function saveDeviceId(id: string | undefined) {
 
 export async function setToken(token: string | null) {
   tokenCache = token;
+  if (!token) privacyTokenCache = null;
   if (token) await AsyncStorage.setItem(TOKEN_KEY, token);
   else await AsyncStorage.removeItem(TOKEN_KEY);
+}
+
+/** 隐私令牌仅保存在内存中，离开隐私页或退出登录即清除 */
+export function setPrivacyToken(token: string | null) {
+  privacyTokenCache = token;
+}
+
+export function clearPrivacyToken() {
+  privacyTokenCache = null;
+}
+
+/** 判断是否为网络不可达类错误（fetch 抛 TypeError；HTTP 错误为普通 Error） */
+export function isOfflineError(e: unknown): boolean {
+  if (e instanceof TypeError) return true;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /Failed to fetch|Load failed|NetworkError|network request failed|fetch failed|请求超时|timed out/i.test(
+    msg,
+  );
 }
 
 type UnauthorizedListener = () => void;
@@ -140,7 +191,10 @@ function emitUnauthorized() {
 }
 
 function headers(): Record<string, string> {
-  return tokenCache ? { Authorization: `Bearer ${tokenCache}` } : {};
+  const h: Record<string, string> = {};
+  if (tokenCache) h.Authorization = `Bearer ${tokenCache}`;
+  if (privacyTokenCache) h['X-Privacy-Token'] = privacyTokenCache;
+  return h;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -182,6 +236,41 @@ export interface ReviewItem {
   review?: ReviewDigest | null;
 }
 
+export interface ReportDigest {
+  lead?: string;
+  paragraphs?: string[];
+  actions?: string[];
+  citations?: { lead?: number[]; paragraphs?: number[][]; actions?: number[][] };
+}
+
+export interface ReportSource {
+  ref: number;
+  id: string;
+  cat?: string | null;
+  topic?: string | null;
+  summary?: string;
+  created_at?: string;
+}
+
+export interface WeeklyReport {
+  id: string;
+  period_type?: 'daily' | 'weekly';
+  week_start: string;
+  week_end: string;
+  summary: {
+    total?: number;
+    delta_label?: string;
+    summary?: string;
+    digest?: ReportDigest | null;
+    digest_source?: string;
+    themes?: Array<{ topic?: string; name?: string; count?: number } | string>;
+    todos?: Array<{ content?: string; done?: boolean; due_label?: string | null }>;
+    sources?: ReportSource[];
+    [key: string]: unknown;
+  };
+  generated_at: string;
+}
+
 export interface AskResponse {
   answer: string;
   answer_source: string;
@@ -197,6 +286,143 @@ export interface LinkInfo {
   summary: string;
 }
 
+export type AiCap = 'chat' | 'embed' | 'asr' | 'vision';
+
+export interface ProviderSettings {
+  base: string;
+  api_key_masked: string;
+  api_key_set: boolean;
+  model: string;
+}
+
+export interface AiSettings {
+  providers: Record<AiCap, ProviderSettings>;
+  active: { llm: boolean; embedding: boolean; asr: boolean; vision: boolean };
+}
+
+export interface SaveProviderInput {
+  base: string;
+  api_key?: string;
+  model: string;
+}
+
+export type SaveAiSettingsInput = Record<AiCap, SaveProviderInput>;
+
+export interface CapTestResult {
+  ok: boolean;
+  skipped?: boolean;
+  detail?: string;
+  ms?: number;
+}
+
+export interface Diary {
+  id: string;
+  day: string;
+  title: string;
+  content: string;
+  mood: string;
+  tags: string[];
+  is_private: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiaryInput {
+  title?: string;
+  content?: string;
+  mood?: string;
+  tags?: string[];
+  is_private?: boolean;
+}
+
+export interface DiaryDraft {
+  day: string;
+  content: string;
+  generated_by: string;
+  context?: { fragments: number; events: number; todos: number };
+}
+
+export interface DiaryAssistInput {
+  action: 'title' | 'organize' | 'continue' | 'question';
+  day?: string;
+  title?: string;
+  content?: string;
+}
+
+export interface DiaryAssistResult {
+  text?: string;
+  options?: string[];
+}
+
+export interface ProjectSummaryContent {
+  generated_by: string;
+  overview: string;
+  progress: string[];
+  open_questions: string[];
+  next_steps: string[];
+}
+
+export interface ProjectChatRecord {
+  id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  sources?: Fragment[];
+  answer_source?: string;
+  created_at?: string;
+}
+
+export interface ProjectSummary {
+  project_id: string;
+  summary: ProjectSummaryContent;
+  generated_at: string;
+  stale: boolean;
+}
+
+export interface CalendarEventOccurrence {
+  id: string;
+  calendar_id: string;
+  title: string;
+  description: string;
+  location: string;
+  start_at: string;
+  end_at: string;
+  all_day: boolean;
+  recurrence: string;
+  recurrence_until: string | null;
+  reminder_minutes: number;
+  source_fragment_id: string | null;
+  color: string | null;
+  is_recurring?: boolean;
+  occurrence_start?: string;
+  occurrence_end?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface CalendarEventInput {
+  calendar_id?: string;
+  title: string;
+  description?: string;
+  location?: string;
+  start_at: string;
+  end_at: string;
+  all_day?: boolean;
+  recurrence?: string;
+  recurrence_until?: string | null;
+  reminder_minutes?: number;
+  source_fragment_id?: string | null;
+  color?: string | null;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  aliases?: string[];
+  color?: string;
+  description?: string;
+  archived_at?: string | null;
+}
+
 export interface UploadResult {
   key: string;
   url: string;
@@ -207,17 +433,30 @@ export interface TextResult {
   configured: boolean;
 }
 
+export interface AuthStatus {
+  auth_required: boolean;
+  email_otp_enabled: boolean;
+  sms_otp_enabled: boolean;
+  dev_mode?: boolean;
+}
+
 export const api = {
   health() {
     return request<{ ok: boolean }>('/health');
   },
-  authStatus() {
-    return request<{ auth_required: boolean; email_otp_enabled: boolean; sms_otp_enabled: boolean }>(
-      '/api/v1/auth/status',
-    );
+  authStatus(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/v1/auth/status');
   },
-  listFragments(): Promise<Fragment[]> {
-    return request<Fragment[]>('/api/v1/fragments');
+  listFragments(opts?: {
+    before?: string;
+    limit?: number;
+    projectId?: string;
+  }): Promise<Fragment[]> {
+    const q: string[] = [];
+    if (opts?.before) q.push(`before=${encodeURIComponent(opts.before)}`);
+    if (opts?.limit) q.push(`limit=${opts.limit}`);
+    if (opts?.projectId) q.push(`project_id=${encodeURIComponent(opts.projectId)}`);
+    return request<Fragment[]>(`/api/v1/fragments${q.length ? `?${q.join('&')}` : ''}`);
   },
   createFragment(input: CreateFragmentInput): Promise<Fragment> {
     return request<Fragment>('/api/v1/fragments', { method: 'POST', body: JSON.stringify(input) });
@@ -226,6 +465,155 @@ export const api = {
     return request<Fragment>(`/api/v1/fragments/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
+    });
+  },
+  getFragment(id: string): Promise<Fragment> {
+    return request<Fragment>(`/api/v1/fragments/${encodeURIComponent(id)}`);
+  },
+  deleteFragment(id: string): Promise<Fragment> {
+    return request<Fragment>(`/api/v1/fragments/${id}`, { method: 'DELETE' });
+  },
+  listProjects(includeArchived = false): Promise<Project[]> {
+    return request<Project[]>(
+      `/api/v1/projects${includeArchived ? '?include_archived=1' : ''}`,
+    );
+  },
+  createProject(input: {
+    name: string;
+    description?: string;
+    color?: string;
+  }): Promise<Project> {
+    return request<Project>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateProject(
+    id: string,
+    input: {
+      name?: string;
+      description?: string;
+      aliases?: string[];
+      color?: string;
+      archived?: boolean;
+    },
+  ): Promise<Project> {
+    return request<Project>(`/api/v1/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    });
+  },
+  listProjectChat(projectId: string): Promise<ProjectChatRecord[]> {
+    return request<ProjectChatRecord[]>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat`,
+    );
+  },
+  clearProjectChat(projectId: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(
+      `/api/v1/projects/${encodeURIComponent(projectId)}/chat`,
+      { method: 'DELETE' },
+    );
+  },
+  getProjectSummary(id: string, refresh = false): Promise<ProjectSummary> {
+    return request<ProjectSummary>(
+      `/api/v1/projects/${encodeURIComponent(id)}/summary${refresh ? '?refresh=1' : ''}`,
+    );
+  },
+  listEvents(from: string, to: string): Promise<CalendarEventOccurrence[]> {
+    return request<CalendarEventOccurrence[]>(
+      `/api/v1/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`,
+    );
+  },
+  createEvent(input: CalendarEventInput): Promise<CalendarEventOccurrence> {
+    return request<CalendarEventOccurrence>('/api/v1/events', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteEvent(id: string): Promise<{ ok?: boolean }> {
+    return request<{ ok?: boolean }>(`/api/v1/events/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+  listDiaries(from?: string, to?: string): Promise<Diary[]> {
+    const q: string[] = [];
+    if (from) q.push(`from=${encodeURIComponent(from)}`);
+    if (to) q.push(`to=${encodeURIComponent(to)}`);
+    return request<Diary[]>(`/api/v1/diaries${q.length ? `?${q.join('&')}` : ''}`);
+  },
+  saveDiary(day: string, input: DiaryInput): Promise<Diary> {
+    return request<Diary>(`/api/v1/diaries/${encodeURIComponent(day)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  deleteDiary(day: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/api/v1/diaries/${encodeURIComponent(day)}`, {
+      method: 'DELETE',
+    });
+  },
+  generateDiaryDraft(day: string): Promise<DiaryDraft> {
+    return request<DiaryDraft>(`/api/v1/diaries/${encodeURIComponent(day)}/generate-draft`, {
+      method: 'POST',
+    });
+  },
+  registerPushToken(
+    token: string,
+    platform: 'android' | 'ios',
+    device_name?: string,
+  ): Promise<{ ok: boolean }> {
+    return request('/api/v1/push/register', {
+      method: 'POST',
+      body: JSON.stringify({ token, platform, device_name }),
+    });
+  },
+  unregisterPushToken(token: string): Promise<{ ok: boolean }> {
+    return request('/api/v1/push/unregister', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  },
+  retranscribeVoice(): Promise<{ queued: number }> {
+    return request<{ queued: number }>('/api/v1/fragments/retranscribe-voice', {
+      method: 'POST',
+    });
+  },
+  assistDiary(input: DiaryAssistInput): Promise<DiaryAssistResult> {
+    return request<DiaryAssistResult>('/api/v1/diary-assist', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  getAiSettings(): Promise<AiSettings> {
+    return request<AiSettings>('/api/v1/settings/ai');
+  },
+  saveAiSettings(input: SaveAiSettingsInput): Promise<AiSettings> {
+    return request<AiSettings>('/api/v1/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  testAiSettings(
+    input: SaveAiSettingsInput & { targets?: AiCap[] },
+  ): Promise<{ results: Partial<Record<AiCap, CapTestResult>> }> {
+    return request('/api/v1/settings/ai/test', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  privacyLockStatus(): Promise<{ configured: boolean }> {
+    return request('/api/v1/privacy/lock');
+  },
+  setupPrivacyLock(input: {
+    current_password?: string;
+    new_password: string;
+  }): Promise<{ ok: boolean; privacy_token?: string }> {
+    return request('/api/v1/privacy/lock', { method: 'PUT', body: JSON.stringify(input) });
+  },
+  verifyPrivacyLock(password: string): Promise<{ ok: boolean; privacy_token?: string }> {
+    return request('/api/v1/privacy/lock/verify', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
     });
   },
   async uploadFile(uri: string, name: string, type: string): Promise<UploadResult> {
@@ -265,8 +653,20 @@ export const api = {
       body: JSON.stringify({ action }),
     });
   },
-  ask(q: string): Promise<AskResponse> {
-    return request<AskResponse>('/api/v1/ask', { method: 'POST', body: JSON.stringify({ q }) });
+  listReports(type: 'daily' | 'weekly'): Promise<WeeklyReport[]> {
+    return request(`/api/v1/reports?type=${type}`);
+  },
+  generateReport(type: 'daily' | 'weekly', date?: string) {
+    return request<{ period_type: string; week_start: string; week_end: string; summary: WeeklyReport['summary'] }>(
+      '/api/v1/reports/generate',
+      { method: 'POST', body: JSON.stringify(date ? { type, date } : { type }) },
+    );
+  },
+  ask(q: string, projectId?: string): Promise<AskResponse> {
+    return request<AskResponse>('/api/v1/ask', {
+      method: 'POST',
+      body: JSON.stringify(projectId ? { q, project_id: projectId } : { q }),
+    });
   },
   requestOtp(target: string): Promise<{ ok: boolean; dev_code?: string }> {
     return request('/api/v1/auth/request-otp', { method: 'POST', body: JSON.stringify({ target }) });
@@ -283,6 +683,7 @@ export const api = {
       }),
     });
     await saveDeviceId(r.device_id);
+    await saveUserId(r.user_id);
     return r;
   },
   async loginPassword(target: string, password: string): Promise<{ token: string; user_id: string; device_id: string }> {
@@ -297,6 +698,7 @@ export const api = {
       }),
     });
     await saveDeviceId(r.device_id);
+    await saveUserId(r.user_id);
     return r;
   },
   requestPasswordReset(target: string) {
@@ -327,6 +729,7 @@ export const api = {
       }),
     });
     await saveDeviceId(r.device_id);
+    await saveUserId(r.user_id);
     return r;
   },
 };

@@ -1,0 +1,568 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Modal,
+  SafeAreaView,
+  ScrollView,
+  StatusBar,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
+import { api, type CalendarEventOccurrence } from '../api';
+import { dayLabel, dayPad2, fmtClock, localDayStr, WEEKDAYS } from '../format';
+import { T } from '../theme';
+import { s } from '../styles';
+import DateTimeField from '../components/DateTimeField';
+
+const WEEK_HEAD = ['一', '二', '三', '四', '五', '六', '日'];
+
+export default function CalendarModal({
+  visible,
+  onClose,
+}: {
+  visible: boolean;
+  onClose: () => void;
+}) {
+  const today = localDayStr(new Date());
+  const defaultTime = () => {
+    const d = new Date();
+    d.setMinutes(0, 0, 0);
+    d.setHours(d.getHours() + 1);
+    return `${dayPad2(d.getHours())}:${dayPad2(d.getMinutes())}`;
+  };
+  const [viewMode, setViewMode] = useState<'month' | 'agenda'>('month');
+  const [events, setEvents] = useState<CalendarEventOccurrence[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [title, setTitle] = useState('');
+  const [date, setDate] = useState(today);
+  const [time, setTime] = useState(defaultTime);
+  const [location, setLocation] = useState('');
+  const [allDay, setAllDay] = useState(false);
+  const [recurrence, setRecurrence] = useState<'' | 'daily' | 'weekly' | 'monthly'>('');
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [monthCursor, setMonthCursor] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
+  const [selectedMonthDay, setSelectedMonthDay] = useState(today);
+
+  const loadRange = useCallback(async (from: Date, to: Date) => {
+    setLoading(true);
+    setErr('');
+    try {
+      const list = await api.listEvents(from.toISOString(), to.toISOString());
+      setEvents([...list].sort((a, b) => +new Date(a.start_at) - +new Date(b.start_at)));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加载日程失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const loadCurrent = useCallback(() => {
+    if (viewMode === 'month') {
+      const y = monthCursor.getFullYear();
+      const m = monthCursor.getMonth();
+      return loadRange(new Date(y, m, 1), new Date(y, m + 1, 1));
+    }
+    const now = new Date();
+    return loadRange(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate()),
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + 30, 23, 59, 59),
+    );
+  }, [viewMode, monthCursor, loadRange]);
+
+  useEffect(() => {
+    if (!visible) return;
+    setDate(today);
+    setTime(defaultTime());
+    setErr('');
+    setConfirmId(null);
+    const d = new Date();
+    setMonthCursor(new Date(d.getFullYear(), d.getMonth(), 1));
+    setSelectedMonthDay(today);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    void loadCurrent();
+  }, [visible, loadCurrent]);
+
+  const eventDayKey = (ev: CalendarEventOccurrence) =>
+    localDayStr(new Date(ev.occurrence_start ?? ev.start_at));
+
+  const dayCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const ev of events) {
+      const key = eventDayKey(ev);
+      map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    return map;
+  }, [events]);
+
+  const monthCells = useMemo(() => {
+    const y = monthCursor.getFullYear();
+    const m = monthCursor.getMonth();
+    const first = new Date(y, m, 1);
+    const offset = (first.getDay() + 6) % 7; // Monday first
+    const start = new Date(y, m, 1 - offset);
+    const cells: { key: string; day: number; inMonth: boolean; count: number }[] = [];
+    for (let i = 0; i < 42; i++) {
+      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+      const key = localDayStr(d);
+      cells.push({
+        key,
+        day: d.getDate(),
+        inMonth: d.getMonth() === m,
+        count: dayCounts.get(key) ?? 0,
+      });
+    }
+    return cells;
+  }, [monthCursor, dayCounts]);
+
+  const selectedDayEvents = useMemo(
+    () => events.filter((ev) => eventDayKey(ev) === selectedMonthDay),
+    [events, selectedMonthDay],
+  );
+
+  const sections = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; title: string; sub: string; data: CalendarEventOccurrence[] }
+    >();
+    for (const ev of events) {
+      const d = new Date(ev.occurrence_start ?? ev.start_at);
+      const key = localDayStr(d);
+      let sec = map.get(key);
+      if (!sec) {
+        sec = { key, title: dayLabel(d), sub: WEEKDAYS[d.getDay()], data: [] };
+        map.set(key, sec);
+      }
+      sec.data.push(ev);
+    }
+    return Array.from(map.values());
+  }, [events]);
+
+  const add = async () => {
+    if (busy) return;
+    const t = title.trim();
+    if (!t) {
+      setErr('请输入日程标题');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+      setErr('日期格式应为 YYYY-MM-DD');
+      return;
+    }
+    const [y, m, d] = date.trim().split('-').map(Number);
+    let start: Date;
+    let end: Date;
+    if (allDay) {
+      start = new Date(y, m - 1, d, 0, 0, 0, 0);
+      end = new Date(y, m - 1, d + 1, 0, 0, 0, 0);
+    } else {
+      const mt = time.trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!mt) {
+        setErr('时间格式应为 HH:mm');
+        return;
+      }
+      start = new Date(y, m - 1, d, Number(mt[1]), Number(mt[2]), 0, 0);
+      if (Number.isNaN(start.getTime())) {
+        setErr('日期或时间无效');
+        return;
+      }
+      end = new Date(start.getTime() + 3600 * 1000);
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      await api.createEvent({
+        title: t,
+        location: location.trim(),
+        start_at: start.toISOString(),
+        end_at: end.toISOString(),
+        all_day: allDay,
+        recurrence,
+        reminder_minutes: 5,
+      });
+      setTitle('');
+      setLocation('');
+      setAllDay(false);
+      setRecurrence('');
+      await loadCurrent();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '创建日程失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async (id: string) => {
+    if (busyId) return;
+    setBusyId(id);
+    setErr('');
+    try {
+      await api.deleteEvent(id);
+      setEvents((prev) => prev.filter((e) => e.id !== id));
+      setConfirmId(null);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '删除日程失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const moveMonth = (delta: number) => {
+    const d = new Date(monthCursor.getFullYear(), monthCursor.getMonth() + delta, 1);
+    setMonthCursor(d);
+    setSelectedMonthDay(localDayStr(d));
+    setConfirmId(null);
+  };
+
+  const renderEvent = (ev: CalendarEventOccurrence) => {
+    const d = new Date(ev.occurrence_start ?? ev.start_at);
+    const e = new Date(ev.occurrence_end ?? ev.end_at);
+    const timeText = ev.all_day
+      ? '全天'
+      : `${fmtClock(ev.occurrence_start ?? ev.start_at)} - ${dayPad2(e.getHours())}:${dayPad2(e.getMinutes())}`;
+    return (
+      <View key={`${ev.id}-${ev.occurrence_start ?? ev.start_at}`} style={s.card}>
+        <View style={s.cardTop}>
+          <View style={s.chip}>
+            <View style={[s.dot, { backgroundColor: ev.color || T.pine }]} />
+            <Text style={s.calEventTitle} numberOfLines={2}>
+              {ev.title}
+            </Text>
+          </View>
+          <Text style={s.cardTime}>{timeText}</Text>
+        </View>
+        <Text style={s.detailMetaLine}>
+          {d.getFullYear() !== new Date().getFullYear()
+            ? `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`
+            : `${d.getMonth() + 1}月${d.getDate()}日`}
+          {ev.location ? ` · ${ev.location}` : ''}
+          {ev.recurrence
+            ? ` · 重复：${
+                ev.recurrence === 'daily'
+                  ? '每天'
+                  : ev.recurrence === 'weekly'
+                    ? '每周'
+                    : ev.recurrence === 'biweekly'
+                      ? '每两周'
+                      : ev.recurrence === 'monthly'
+                        ? '每月'
+                        : ev.recurrence
+              }`
+            : ''}
+        </Text>
+        {ev.description ? <Text style={s.cardText}>{ev.description}</Text> : null}
+        {confirmId === ev.id ? (
+          <View style={s.detailActions}>
+            <TouchableOpacity
+              style={s.detailBtn}
+              disabled={busyId === ev.id}
+              onPress={() => setConfirmId(null)}
+            >
+              <Text style={s.detailBtnText}>取消</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.detailBtn, s.detailBtnDanger]}
+              disabled={busyId === ev.id}
+              onPress={() => void remove(ev.id)}
+            >
+              <Text style={s.detailBtnSolidText}>
+                {busyId === ev.id ? '删除中…' : '确认删除'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity
+            style={s.calDeleteBtn}
+            disabled={!!busyId}
+            onPress={() => setConfirmId(ev.id)}
+          >
+            <Text style={s.calDeleteText}>删除日程</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
+  const monthTitle = `${monthCursor.getFullYear()}年${monthCursor.getMonth() + 1}月`;
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={s.root}>
+        <StatusBar
+          barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+          backgroundColor={T.paper}
+        />
+        <View style={s.privacyHead}>
+          <TouchableOpacity style={s.privacyBack} onPress={onClose}>
+            <Text style={s.searchBackText}>‹ 返回</Text>
+          </TouchableOpacity>
+          <Text style={s.privacyTitle}>日历</Text>
+          <TouchableOpacity style={s.smallBtn} disabled={loading} onPress={() => void loadCurrent()}>
+            <Text style={s.smallBtnText}>{loading ? '…' : '刷新'}</Text>
+          </TouchableOpacity>
+        </View>
+
+        <ScrollView
+          contentContainerStyle={s.privacyScroll}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={s.segTabs}>
+            {(
+              [
+                ['month', '月历'],
+                ['agenda', '日程列表'],
+              ] as const
+            ).map(([k, label]) => (
+              <TouchableOpacity
+                key={k}
+                style={[s.segTab, viewMode === k && s.segTabOn]}
+                onPress={() => {
+                  setViewMode(k);
+                  setConfirmId(null);
+                }}
+              >
+                <Text style={[s.segTabText, viewMode === k && s.segTabTextOn]}>
+                  {label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <View style={s.aiSummaryCard}>
+            <Text style={s.privacySummaryTitle}>
+              {viewMode === 'month'
+                ? `${monthTitle} · ${events.length} 条日程`
+                : `未来 30 天 · ${events.length} 条日程`}
+            </Text>
+            <Text style={s.hint}>
+              点击日期查看当天日程；移动端提供简单新建与删除，重复规则、提醒等高级编辑可在桌面端完成。
+            </Text>
+          </View>
+
+          {viewMode === 'month' ? (
+            <>
+              <View style={s.card}>
+                <View style={s.calMonthHead}>
+                  <TouchableOpacity style={s.diaryNavBtn} onPress={() => moveMonth(-1)}>
+                    <Text style={s.diaryNavText}>‹</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.calMonthTitleWrap}
+                    onPress={() => {
+                      const d = new Date();
+                      setMonthCursor(new Date(d.getFullYear(), d.getMonth(), 1));
+                      setSelectedMonthDay(today);
+                    }}
+                  >
+                    <Text style={s.calMonthTitle}>{monthTitle}</Text>
+                    <Text style={s.hint}>点击回到本月</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={s.diaryNavBtn} onPress={() => moveMonth(1)}>
+                    <Text style={s.diaryNavText}>›</Text>
+                  </TouchableOpacity>
+                </View>
+                <View style={s.calWeekRow}>
+                  {WEEK_HEAD.map((w) => (
+                    <Text key={w} style={s.calWeekText}>
+                      {w}
+                    </Text>
+                  ))}
+                </View>
+                <View style={s.calGrid}>
+                  {monthCells.map((cell) => {
+                    const selected = cell.key === selectedMonthDay;
+                    const isToday = cell.key === today;
+                    return (
+                      <TouchableOpacity
+                        key={cell.key}
+                        style={s.calCell}
+                        onPress={() => {
+                          setSelectedMonthDay(cell.key);
+                          setDate(cell.key);
+                          if (!cell.inMonth) {
+                            const d = new Date(cell.key.replace(/-/g, '/'));
+                            if (!Number.isNaN(d.getTime())) {
+                              setMonthCursor(new Date(d.getFullYear(), d.getMonth(), 1));
+                            }
+                          }
+                          setConfirmId(null);
+                        }}
+                      >
+                        <View
+                          style={[
+                            s.calDayCircle,
+                            selected && s.calDayCircleOn,
+                            !cell.inMonth && { opacity: 0.35 },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              s.calDayText,
+                              selected && s.calDayTextOn,
+                              isToday && !selected && s.calDayTextToday,
+                            ]}
+                          >
+                            {cell.day}
+                          </Text>
+                        </View>
+                        {cell.count > 0 ? (
+                          <View style={s.calDotsRow}>
+                            {Array.from({ length: Math.min(3, cell.count) }).map((_, i) => (
+                              <View
+                                key={i}
+                                style={[
+                                  s.calDot,
+                                  { backgroundColor: selected ? '#fff' : T.pine },
+                                ]}
+                              />
+                            ))}
+                          </View>
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+
+              {loading && events.length === 0 ? (
+                <ActivityIndicator color={T.pine} style={{ marginTop: 12 }} />
+              ) : (
+                <View style={{ gap: 8 }}>
+                  <View style={s.tlDayHead}>
+                    <Text style={s.tlDayTitle}>
+                      {dayLabel(new Date(selectedMonthDay.replace(/-/g, '/')))}
+                    </Text>
+                    <Text style={s.tlDaySub}>{selectedDayEvents.length} 条日程</Text>
+                  </View>
+                  {selectedDayEvents.length === 0 ? (
+                    <Text style={s.emptyText}>这一天还没有日程，可在下方新建。</Text>
+                  ) : (
+                    selectedDayEvents.map(renderEvent)
+                  )}
+                </View>
+              )}
+            </>
+          ) : loading && events.length === 0 ? (
+            <ActivityIndicator color={T.pine} style={{ marginTop: 16 }} />
+          ) : events.length === 0 ? (
+            <Text style={s.emptyText}>未来 30 天还没有日程。</Text>
+          ) : (
+            sections.map((sec) => (
+              <View key={sec.key} style={{ gap: 8 }}>
+                <View style={s.tlDayHead}>
+                  <Text style={s.tlDayTitle}>{sec.title}</Text>
+                  <Text style={s.tlDaySub}>
+                    {sec.sub} · {sec.data.length} 条
+                  </Text>
+                </View>
+                {sec.data.map(renderEvent)}
+              </View>
+            ))
+          )}
+
+          <View style={s.card}>
+            <View style={s.cardTop}>
+              <Text style={s.aiFieldTitle}>新建日程</Text>
+              {date ? (
+                <Text style={s.hint}>
+                  日期已选 {date} · 可修改
+                </Text>
+              ) : null}
+            </View>
+            <TextInput
+              style={s.modalInput}
+              placeholder="日程标题，如：周会"
+              placeholderTextColor={T.ink3}
+              value={title}
+              onChangeText={(t) => {
+                setTitle(t);
+                if (err) setErr('');
+              }}
+              editable={!busy}
+            />
+            <View style={s.calRow}>
+              <View style={s.flex}>
+                <Text style={s.aiFieldLabel}>日期</Text>
+                <DateTimeField mode="date" value={date} onChange={setDate} disabled={busy} />
+              </View>
+              {!allDay ? (
+                <View style={{ width: 112 }}>
+                  <Text style={s.aiFieldLabel}>开始时间</Text>
+                  <DateTimeField
+                    mode="time"
+                    value={time}
+                    onChange={setTime}
+                    disabled={busy}
+                  />
+                </View>
+              ) : null}
+            </View>
+            <TextInput
+              style={s.modalInput}
+              placeholder="地点（可选）"
+              placeholderTextColor={T.ink3}
+              value={location}
+              onChangeText={setLocation}
+              editable={!busy}
+            />
+            <Text style={s.aiFieldLabel}>重复 / 全天</Text>
+            <View style={s.diaryAssistRow}>
+              <TouchableOpacity
+                style={[s.editCatChip, allDay && s.editCatChipOn]}
+                disabled={busy}
+                onPress={() => setAllDay((v) => !v)}
+              >
+                <Text style={[s.editCatText, allDay && s.editCatChipTextOn]}>全天</Text>
+              </TouchableOpacity>
+              {(
+                [
+                  ['', '不重复'],
+                  ['daily', '每天'],
+                  ['weekly', '每周'],
+                  ['monthly', '每月'],
+                ] as const
+              ).map(([k, label]) => (
+                <TouchableOpacity
+                  key={k || 'none'}
+                  style={[s.editCatChip, recurrence === k && s.editCatChipOn]}
+                  disabled={busy}
+                  onPress={() => setRecurrence(k)}
+                >
+                  <Text
+                    style={[s.editCatText, recurrence === k && s.editCatChipTextOn]}
+                  >
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {err ? <Text style={s.hintErr}>{err}</Text> : null}
+            <View style={s.detailActions}>
+              <TouchableOpacity
+                style={[s.primaryBtn, s.flex, busy && { opacity: 0.5 }]}
+                disabled={busy}
+                onPress={() => void add()}
+              >
+                <Text style={[s.primaryBtnText, { textAlign: 'center' }]}>
+                  {busy ? '创建中…' : '添加日程'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}

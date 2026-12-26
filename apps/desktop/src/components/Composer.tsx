@@ -23,7 +23,8 @@ function fmtSec(sec: number) {
 
 type PendingAttachment =
   | { kind: 'image'; url: string; key: string; name: string }
-  | { kind: 'voice'; url: string; key: string; dur: string };
+  | { kind: 'voice'; url: string; key: string; dur: string }
+  | { kind: 'file'; url: string; key: string; name: string; size: number; mime: string };
 
 /**
  * 多模态采集框：文字 / 链接抓取 / 图片 OCR / 语音录音
@@ -52,6 +53,7 @@ export default function Composer({
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const anyFileRef = useRef<HTMLInputElement>(null);
   const linkRef = useRef<HTMLInputElement>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -218,6 +220,24 @@ export default function Composer({
             ...over,
           },
         });
+      } else if (attachment?.kind === 'file') {
+        f = await createWithOffline({
+          client_id: crypto.randomUUID(),
+          kind: 'file',
+          content: content || attachment.name,
+          raw_text: content || attachment.name,
+          source: '电脑',
+          is_private: effectivePrivate,
+          meta: {
+            file: attachment.url,
+            fileKey: attachment.key,
+            name: attachment.name,
+            mime: attachment.mime,
+            size: attachment.size,
+            src: '文件',
+            ...over,
+          },
+        });
       } else {
         f = await createWithOffline({
           client_id: crypto.randomUUID(),
@@ -289,6 +309,35 @@ export default function Composer({
       taRef.current?.focus();
     } catch (e) {
       onError(e instanceof Error ? e.message : '图片上传失败');
+    } finally {
+      setProcessing('');
+      setUploading(false);
+    }
+  };
+
+  const onPickAnyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || locked) return;
+    if (file.size > 25 * 1024 * 1024) {
+      onError('文件超过 25MB 限制');
+      return;
+    }
+    setUploading(true);
+    setProcessing('正在上传文件…');
+    try {
+      const up = await api.uploadFile(file, file.name);
+      setAttachment({
+        kind: 'file',
+        url: up.url,
+        key: up.key,
+        name: file.name,
+        size: file.size,
+        mime: file.type || 'application/octet-stream',
+      });
+      taRef.current?.focus();
+    } catch (e) {
+      onError(e instanceof Error ? e.message : '文件上传失败');
     } finally {
       setProcessing('');
       setUploading(false);
@@ -423,13 +472,24 @@ export default function Composer({
             <img src={fileUrl(attachment.url)} alt="待发送图片" />
           ) : (
             <span className="cap-attach-ic">
-              <Icon name="mic" size={14} />
+              <Icon name={attachment.kind === 'file' ? 'file' : 'mic'} size={14} />
             </span>
           )}
           <div className="cap-attach-info">
-            <b>{attachment.kind === 'image' ? attachment.name : `语音 ${attachment.dur}`}</b>
+            <b>
+              {attachment.kind === 'image'
+                ? attachment.name
+                : attachment.kind === 'file'
+                  ? attachment.name
+                  : `语音 ${attachment.dur}`}
+            </b>
             <span>
-              {attachment.kind === 'image' ? '图片已上传' : '语音已上传'} · 可补充文字后存入
+              {attachment.kind === 'image'
+                ? '图片已上传'
+                : attachment.kind === 'file'
+                  ? `${(attachment.size / 1024).toFixed(1)} KB · 文件已上传`
+                  : '语音已上传'}{' '}
+              · 可补充文字后存入
             </span>
           </div>
           <button
@@ -453,6 +513,12 @@ export default function Composer({
         accept="image/*"
         style={{ display: 'none' }}
         onChange={(e) => void onPickFile(e)}
+      />
+      <input
+        ref={anyFileRef}
+        type="file"
+        style={{ display: 'none' }}
+        onChange={(e) => void onPickAnyFile(e)}
       />
 
       {linkMode ? (
@@ -548,6 +614,15 @@ export default function Composer({
               <button className="tool" title="图片 / 白板 OCR" disabled={locked} onClick={() => fileRef.current?.click()}>
                 <Icon name="image" size={15} />
                 <span className="tool-label">图片</span>
+              </button>
+              <button
+                className="tool"
+                title="上传任意文件（PDF / 文档 / 压缩包，最大 25MB）"
+                disabled={locked}
+                onClick={() => anyFileRef.current?.click()}
+              >
+                <Icon name="file" size={15} />
+                <span className="tool-label">文件</span>
               </button>
               <button
                 className="tool"
