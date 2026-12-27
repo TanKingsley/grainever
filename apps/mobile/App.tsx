@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   AppState,
   Keyboard,
   Modal,
@@ -46,14 +47,19 @@ import {
 } from './src/offline';
 import {
   applyThemeMode,
+  loadFontChoice,
   loadThemeChoice,
+  saveFontChoice,
   saveThemeChoice,
   T,
+  type FontChoice,
   type ThemeChoice,
   type ThemeMode,
 } from './src/theme';
 import { applyStyles, s } from './src/styles';
 import { Toast } from './src/components/Feedback';
+import ErrorBoundary from './src/components/ErrorBoundary';
+import { tapHaptic } from './src/haptics';
 import BrandLogo from './src/components/BrandLogo';
 import CaptureScreen from './src/screens/CaptureScreen';
 import TimelineScreen from './src/screens/TimelineScreen';
@@ -77,7 +83,7 @@ const TABS: { k: Tab; label: string; icon: FeatherName }[] = [
   { k: 'report', label: '报告', icon: 'bar-chart-2' },
 ];
 
-export default function App() {
+function AppContent() {
   const [fragments, setFragments] = useState<Fragment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -91,6 +97,7 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(false);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const [composerFocused, setComposerFocused] = useState(false);
+  const bodyOpacity = useRef(new Animated.Value(1)).current;
   const [pushEnabled, setPushEnabled] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState('');
@@ -111,13 +118,15 @@ export default function App() {
   }, [error, notice]);
   const systemScheme = useColorScheme();
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>('system');
+  const [fontChoice, setFontChoice] = useState<FontChoice>('normal');
   const effectiveMode: ThemeMode =
     themeChoice === 'system' ? (systemScheme === 'dark' ? 'dark' : 'light') : themeChoice;
   applyThemeMode(effectiveMode);
-  applyStyles(effectiveMode);
+  applyStyles(effectiveMode, fontChoice);
   const [queue, setQueue] = useState<PendingTextItem[]>([]);
   const [offline, setOffline] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<{ done: number; total: number } | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const queueRef = useRef<PendingTextItem[]>([]);
@@ -142,19 +151,27 @@ export default function App() {
   }, []);
 
   /** 发送离线队列：使用 client_id 幂等补推；网络错误保留队列，服务端拒绝的条目标记失败并跳过 */
-  const flushQueue = useCallback(async () => {
+  const flushQueue = useCallback(async (onlyId?: string) => {
     if (syncingRef.current || !queueRef.current.length) return;
+    const initialItems = onlyId
+      ? queueRef.current.filter((x) => x.id === onlyId)
+      : [...queueRef.current];
+    if (!initialItems.length) return;
     syncingRef.current = true;
     setSyncing(true);
     let synced = 0;
     let privateSynced = 0;
     let failed = 0;
     let offlineHit = false;
-    const initialCount = queueRef.current.length;
+    const initialCount = initialItems.length;
+    setSyncProgress({ done: 0, total: initialCount });
     try {
       let processed = 0;
-      while (queueRef.current.length && processed < initialCount) {
-        const item = queueRef.current[0];
+      while (processed < initialCount) {
+        const item = onlyId
+          ? queueRef.current.find((x) => x.id === onlyId)
+          : queueRef.current[0];
+        if (!item) break;
         try {
           let f: Fragment;
           if (item.kind === 'image' || item.kind === 'voice' || item.kind === 'file') {
@@ -221,6 +238,24 @@ export default function App() {
               is_private: item.is_private || undefined,
               meta,
             });
+          } else if (item.kind === 'link') {
+            const url = item.content.trim();
+            const domain = url.split('://')[1]?.split('/')[0] ?? '';
+            const meta: Record<string, unknown> = {
+              link: { url, domain, title: domain || url },
+              src: '网页链接',
+              offline: true,
+            };
+            if (item.override && Object.keys(item.override).length) meta.override = item.override;
+            f = await api.createFragment({
+              client_id: item.id,
+              kind: 'link',
+              content: url,
+              raw_text: item.raw_text ?? url,
+              source: '手机',
+              is_private: item.is_private || undefined,
+              meta,
+            });
           } else {
             const meta: Record<string, unknown> = { src: '文字', offline: true };
             if (item.override && Object.keys(item.override).length) meta.override = item.override;
@@ -231,14 +266,16 @@ export default function App() {
               raw_text: item.raw_text ?? item.content,
               source: '手机',
               is_private: item.is_private || undefined,
+              due_at: item.due_at ?? undefined,
               meta,
             });
           }
-          const remaining = queueRef.current.slice(1);
+          const remaining = queueRef.current.filter((x) => x.id !== item.id);
           queueRef.current = remaining;
           setQueue(remaining);
           await savePendingQueue(remaining);
           processed += 1;
+          setSyncProgress({ done: processed, total: initialCount });
           synced += 1;
           if (f.is_private) {
             privateSynced += 1;
@@ -254,15 +291,28 @@ export default function App() {
             break;
           }
           failed += 1;
+          const rawMsg = e instanceof Error ? e.message : '';
+          const localMissing =
+            item.kind && item.kind !== 'text'
+              ? /no such file|not found|does not exist|cannot read|unable to upload|missing|本地文件/i.test(
+                  rawMsg,
+                )
+              : false;
           const failedItem: PendingTextItem = {
             ...item,
-            last_error: e instanceof Error ? e.message : '同步失败',
+            last_error: localMissing
+              ? '本地附件已失效（可能被系统清理），请移除后重新上传'
+              : rawMsg || '同步失败',
             failed_at: new Date().toISOString(),
           };
-          const remaining = [...queueRef.current.slice(1), failedItem];
+          const remaining = onlyId
+            ? queueRef.current.map((x) => (x.id === item.id ? failedItem : x))
+            : [...queueRef.current.filter((x) => x.id !== item.id), failedItem];
           queueRef.current = remaining;
           setQueue(remaining);
           await savePendingQueue(remaining);
+          setSyncProgress({ done: processed, total: initialCount });
+          if (onlyId) break;
         }
       }
       if (!offlineHit) {
@@ -298,8 +348,25 @@ export default function App() {
     } finally {
       syncingRef.current = false;
       setSyncing(false);
+      setSyncProgress(null);
     }
   }, []);
+
+  const retryQueueItem = useCallback(
+    async (id: string) => {
+      const idx = queueRef.current.findIndex((x) => x.id === id);
+      if (idx < 0) return;
+      const item: PendingTextItem = { ...queueRef.current[idx] };
+      delete item.last_error;
+      delete item.failed_at;
+      const next = queueRef.current.map((x, i) => (i === idx ? item : x));
+      queueRef.current = next;
+      setQueue(next);
+      await savePendingQueue(next);
+      void flushQueue(id);
+    },
+    [flushQueue],
+  );
 
   const removeQueueItem = useCallback((id: string) => {
     const next = queueRef.current.filter((x) => x.id !== id);
@@ -321,6 +388,7 @@ export default function App() {
       name?: string;
       mime?: string;
       size?: number;
+      due_at?: string;
     }) => {
       const trimmed = input.content.trim();
       if (!trimmed && !input.uri) return;
@@ -336,6 +404,7 @@ export default function App() {
         name: input.name,
         mime: input.mime,
         size: input.size,
+        due_at: input.due_at,
       };
       const next = [...queueRef.current, item];
       queueRef.current = next;
@@ -491,6 +560,7 @@ export default function App() {
       setQueue(queued);
       cacheReadyRef.current = true;
       setThemeChoice(await loadThemeChoice());
+      setFontChoice(await loadFontChoice());
       setPushEnabled(await loadPushEnabled());
       await checkGate();
     })();
@@ -648,7 +718,10 @@ export default function App() {
     setFragments((fs) => fs.map((x) => (x.id === f.id ? f : x)));
   };
 
-  const addTodo = async (content: string): Promise<'ok' | 'queued'> => {
+  const addTodo = async (
+    content: string,
+    dueAt?: string | null,
+  ): Promise<'ok' | 'queued'> => {
     const trimmed = content.trim();
     if (!trimmed) throw new Error('请输入待办内容');
     try {
@@ -658,6 +731,7 @@ export default function App() {
         content: trimmed,
         raw_text: trimmed,
         source: '手机',
+        due_at: dueAt ?? undefined,
         meta: { src: '文字', override: { cat: 'todo' } },
       });
       if (f.is_private) {
@@ -669,11 +743,28 @@ export default function App() {
       return 'ok';
     } catch (e) {
       if (isOfflineError(e)) {
-        enqueueItem({ content: trimmed, raw_text: trimmed, override: { cat: 'todo' } });
+        enqueueItem({
+          content: trimmed,
+          raw_text: trimmed,
+          override: { cat: 'todo' },
+          due_at: dueAt ?? undefined,
+        });
         return 'queued';
       }
       throw e;
     }
+  };
+
+  const switchTab = (next: Tab) => {
+    if (next === tab) return;
+    tapHaptic();
+    setTab(next);
+    bodyOpacity.setValue(0);
+    Animated.timing(bodyOpacity, {
+      toValue: 1,
+      duration: 180,
+      useNativeDriver: true,
+    }).start();
   };
 
   if (gate === 'checking') {
@@ -734,6 +825,7 @@ export default function App() {
             style={s.headerIconBtn}
             onPress={() => setSearchOpen(true)}
             accessibilityLabel="搜索"
+            hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
           >
             <Feather name="search" size={17} color={T.ink2} />
           </TouchableOpacity>
@@ -767,7 +859,9 @@ export default function App() {
           <View style={s.offlineDot} />
           <Text style={s.offlineText}>
             {syncing
-              ? '正在同步待发送碎片…'
+              ? syncProgress
+                ? `正在同步待发送碎片 ${syncProgress.done}/${syncProgress.total}…`
+                : '正在同步待发送碎片…'
               : offline
                 ? queue.length > 0
                   ? `离线模式 · ${queue.length} 条待同步${
@@ -786,7 +880,7 @@ export default function App() {
         </View>
       ) : null}
 
-      <View style={s.body}>
+      <Animated.View style={[s.body, { opacity: bodyOpacity }]}>
         <View style={[s.flex, tab !== 'capture' && { display: 'none' }]}>
           <CaptureScreen
             fragments={fragments}
@@ -795,7 +889,10 @@ export default function App() {
             queue={queue}
             onQueueItem={enqueueItem}
             onRemoveQueueItem={removeQueueItem}
+            onRetryQueueItem={retryQueueItem}
             onInputFocusChange={setComposerFocused}
+            onUpdate={replaceFragment}
+            onDelete={removeFragment}
           />
         </View>
         {tab === 'timeline' && (
@@ -812,13 +909,20 @@ export default function App() {
           />
         )}
         {tab === 'todo' && (
-          <TodoScreen fragments={fragments} onToggle={toggleTodo} onAddTodo={addTodo} />
+          <TodoScreen
+            fragments={fragments}
+            onToggle={toggleTodo}
+            onAddTodo={addTodo}
+            onUpdate={replaceFragment}
+            onDelete={removeFragment}
+            onRefresh={refresh}
+          />
         )}
         {tab === 'review' && <ReviewScreen />}
         {tab === 'report' && (
           <ReportScreen onDelete={removeFragment} onUpdate={replaceFragment} />
         )}
-      </View>
+      </Animated.View>
 
       {!keyboardVisible && !composerFocused ? (
       <View style={s.tabbarWrap}>
@@ -831,7 +935,7 @@ export default function App() {
                 <TouchableOpacity
                   key={t.k}
                   style={s.tabCenter}
-                  onPress={() => setTab(t.k)}
+                  onPress={() => switchTab(t.k)}
                   activeOpacity={0.85}
                   accessibilityLabel="记录"
                 >
@@ -848,7 +952,7 @@ export default function App() {
               <TouchableOpacity
                 key={t.k}
                 style={[s.tabItem, on && s.tabItemOn]}
-                onPress={() => setTab(t.k)}
+                onPress={() => switchTab(t.k)}
                 activeOpacity={0.75}
                 accessibilityLabel={t.label}
               >
@@ -924,6 +1028,11 @@ export default function App() {
           setThemeChoice(c);
           void saveThemeChoice(c);
         }}
+        fontChoice={fontChoice}
+        onFontChoice={(c) => {
+          setFontChoice(c);
+          void saveFontChoice(c);
+        }}
         pushEnabled={pushEnabled}
         pushBusy={pushBusy}
         pushMsg={pushMsg}
@@ -949,5 +1058,13 @@ export default function App() {
       />
       <Toast message={error || notice} type={error ? 'error' : 'info'} />
     </SafeAreaView>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
   );
 }

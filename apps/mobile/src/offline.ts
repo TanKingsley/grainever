@@ -30,7 +30,7 @@ export interface PendingOverride {
   project?: string;
 }
 
-export type PendingKind = 'text' | 'image' | 'voice' | 'file';
+export type PendingKind = 'text' | 'image' | 'voice' | 'file' | 'link';
 
 export interface PendingTextItem {
   id: string;
@@ -45,6 +45,7 @@ export interface PendingTextItem {
   name?: string;
   mime?: string;
   size?: number;
+  due_at?: string;
   last_error?: string;
   failed_at?: string;
 }

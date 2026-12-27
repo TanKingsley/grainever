@@ -16,6 +16,7 @@ import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
 import { ImageLightbox, VoicePlayer } from './Media';
 import FileAttachment from './FileAttachment';
+import LinkAttachment from './LinkAttachment';
 import DateTimeField from './DateTimeField';
 
 /* ---------------- 碎片详情 / 编辑 ---------------- */
@@ -159,7 +160,42 @@ export default function FragmentDetailModal({
       setEditing(false);
       setMsg('已保存修改，摘要与标签会在后台更新');
     } catch (e) {
-      setErr(e instanceof Error ? e.message : '保存失败，请稍后重试');
+      const errObj = e as Error & {
+        status?: number;
+        body?: { conflict?: boolean; current?: Fragment };
+      };
+      if (errObj.status === 409 && errObj.body?.current) {
+        const serverCurrent = errObj.body.current;
+        try {
+          await api.createFragment({
+            client_id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            kind: 'text',
+            content,
+            raw_text: content,
+            source: '手机',
+            meta: {
+              src: '冲突副本',
+              conflictCopy: true,
+              override: {
+                cat: editCat,
+                ...(editTopic.trim() ? { topic: editTopic.trim() } : {}),
+              },
+            },
+          });
+          setCurrent(serverCurrent);
+          onUpdated(serverCurrent);
+          setEditing(false);
+          setMsg('该碎片已在其他设备修改：已保留服务器最新版本，你的修改已另存为「冲突副本」');
+        } catch (copyErr) {
+          setErr(
+            copyErr instanceof Error
+              ? `检测到冲突，但保存副本失败：${copyErr.message}`
+              : '检测到冲突，保存冲突副本失败',
+          );
+        }
+      } else {
+        setErr(e instanceof Error ? e.message : '保存失败，请稍后重试');
+      }
     } finally {
       setSaving(false);
     }
@@ -191,7 +227,13 @@ export default function FragmentDetailModal({
             <View style={s.detailHandle} />
             <View style={s.detailHead}>
               <Text style={s.detailTitle}>{editing ? '编辑碎片' : '碎片详情'}</Text>
-              <TouchableOpacity style={s.detailClose} onPress={close} disabled={busy}>
+              <TouchableOpacity
+                style={s.detailClose}
+                onPress={close}
+                disabled={busy}
+                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                accessibilityLabel="关闭"
+              >
                 <Text style={s.detailCloseText}>×</Text>
               </TouchableOpacity>
             </View>
@@ -444,6 +486,7 @@ export default function FragmentDetailModal({
                       <VoicePlayer src={fileUrl(detail.meta.audio)} />
                     ) : null}
                     {detail.kind === 'file' ? <FileAttachment meta={detail.meta} /> : null}
+                    {detail.kind === 'link' ? <LinkAttachment meta={detail.meta} /> : null}
                     <View style={s.detailContentCard}>
                       <Text style={s.detailLabel}>内容</Text>
                       <Text style={s.detailContent}>{detail.content}</Text>

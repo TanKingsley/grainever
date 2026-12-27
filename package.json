@@ -16,9 +16,18 @@
     "local:status": "./scripts/local.sh status",
     "local:logs": "./scripts/local.sh logs",
     "build:desktop:dmg": "./scripts/build-desktop-dmg.sh",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "lint": "eslint apps/mobile/App.tsx apps/mobile/src --ext .ts,.tsx",
+    "format:check": "prettier --check apps/mobile/App.tsx apps/mobile/src",
+    "test:mobile": "pnpm --filter @grainever/mobile test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.48.2"
+    "@playwright/test": "^1.48.2",
+    "@typescript-eslint/eslint-plugin": "7.18.0",
+    "@typescript-eslint/parser": "7.18.0",
+    "eslint": "8.57.1",
+    "eslint-plugin-react-hooks": "4.6.2",
+    "prettier": "^3.10.3",
+    "vitest": "2.1.9"
   }
 }

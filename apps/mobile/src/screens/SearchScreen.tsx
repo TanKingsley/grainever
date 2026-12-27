@@ -7,17 +7,45 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
 import type { Fragment } from '@grainever/core';
 import { api, fileUrl } from '../api';
 import { clearSearchHistory, loadSearchHistory, saveSearchHistory } from '../offline';
 import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
+import { tapHaptic } from '../haptics';
 import FragmentDetailModal from '../components/FragmentDetailModal';
 import { ImageLightbox, VoicePlayer } from '../components/Media';
 import FileAttachment from '../components/FileAttachment';
-import { SkeletonList } from '../components/Feedback';
+import LinkAttachment from '../components/LinkAttachment';
+import { EmptyState, SkeletonList } from '../components/Feedback';
 
 /* ---------------- 检索 ---------------- */
+const SEARCH_SUGGESTIONS = [
+  '上周记了什么？',
+  '这个月有哪些待办？',
+  '我最近在想什么？',
+];
+
+function renderHighlighted(text: string, query: string) {
+  const terms = query
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  if (!terms.length) return text;
+  const lower = terms.map((t) => t.toLowerCase());
+  const escaped = terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const parts = text.split(new RegExp(`(${escaped.join('|')})`, 'gi'));
+  return parts.map((part, i) =>
+    lower.includes(part.toLowerCase()) ? (
+      <Text key={i} style={s.searchHitMark}>
+        {part}
+      </Text>
+    ) : (
+      part
+    ),
+  );
+}
 export default function SearchScreen({
   onBack,
   onDelete,
@@ -55,6 +83,7 @@ export default function SearchScreen({
     if (!text || loading) return;
     if (queryOverride !== undefined) setQ(text);
     remember(text);
+    tapHaptic();
     setLoading(true);
     try {
       const res = await api.ask(text);
@@ -73,6 +102,14 @@ export default function SearchScreen({
   const clearHistory = () => {
     setHistory([]);
     void clearSearchHistory();
+  };
+
+  const removeHistory = (item: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((x) => x !== item);
+      void saveSearchHistory(next);
+      return next;
+    });
   };
 
   return (
@@ -109,15 +146,41 @@ export default function SearchScreen({
             </View>
             <View style={s.historyChips}>
               {history.map((h) => (
+                <View key={h} style={s.historyChipWrap}>
+                  <TouchableOpacity
+                    style={s.historyChipMain}
+                    onPress={() => void run(h)}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={s.historyChipText} numberOfLines={1}>
+                      {h}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.historyChipRemove}
+                    onPress={() => removeHistory(h)}
+                    accessibilityLabel={`删除历史 ${h}`}
+                    hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                  >
+                    <Feather name="x" size={11} color={T.ink3} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          </View>
+        ) : null}
+        {!asked && !loading ? (
+          <View style={s.card}>
+            <Text style={s.sectionTitle}>试试这样问</Text>
+            <View style={s.historyChips}>
+              {SEARCH_SUGGESTIONS.map((item) => (
                 <TouchableOpacity
-                  key={h}
+                  key={item}
                   style={s.historyChip}
-                  onPress={() => void run(h)}
+                  onPress={() => void run(item)}
                   activeOpacity={0.8}
                 >
-                  <Text style={s.historyChipText} numberOfLines={1}>
-                    {h}
-                  </Text>
+                  <Text style={s.historyChipText}>{item}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -128,6 +191,36 @@ export default function SearchScreen({
           <View style={s.answerCard}>
             <Text style={s.answerLabel}>拾穗的回答 · 基于你的原文</Text>
             <Text style={s.answerText}>{answer}</Text>
+            {hits.length > 0 ? (
+              <View style={s.searchAnswerSources}>
+                <Text style={s.searchAnswerSourcesLabel}>
+                  引用来源 · 点击查看原文
+                </Text>
+                {hits.slice(0, 5).map((h, idx) => (
+                  <TouchableOpacity
+                    key={h.id}
+                    style={s.searchSourceChip}
+                    activeOpacity={0.75}
+                    onPress={() => setSelected(h)}
+                  >
+                    <Text style={s.searchSourceNum}>[{idx + 1}]</Text>
+                    <Text style={s.searchSourceText} numberOfLines={1}>
+                      {catLabel(h.cat)} · {h.content}
+                    </Text>
+                    <Feather name="chevron-right" size={13} color={T.ink3} />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {!loading && asked && hits.length === 0 ? (
+          <View style={s.card}>
+            <EmptyState
+              icon="search"
+              title="没有找到相关碎片"
+              hint="换个关键词试试，或者先去「记录」记一条；也可以点击上方最近搜索"
+            />
           </View>
         ) : null}
         {!loading && hits.length > 0 ? (
@@ -159,7 +252,8 @@ export default function SearchScreen({
               <VoicePlayer src={fileUrl(h.meta.audio as string)} />
             ) : null}
             {h.kind === 'file' ? <FileAttachment meta={h.meta} /> : null}
-            <Text style={s.cardText}>{h.content}</Text>
+            {h.kind === 'link' ? <LinkAttachment meta={h.meta} /> : null}
+            <Text style={s.cardText}>{renderHighlighted(h.content, q)}</Text>
           </TouchableOpacity>
         ))}
       </ScrollView>

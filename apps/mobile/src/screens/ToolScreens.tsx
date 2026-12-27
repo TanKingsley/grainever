@@ -27,6 +27,7 @@ import { fmtFullTime } from '../format';
 import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
 import FragmentDetailModal from '../components/FragmentDetailModal';
+import { EmptyState, ErrorRetry, SkeletonList } from '../components/Feedback';
 
 /* ---------------- AI 模型配置 ---------------- */
 const AI_CAPS: {
@@ -422,6 +423,7 @@ export function ProjectsModal({
   const [detailMsg, setDetailMsg] = useState('');
   const [selectedFrag, setSelectedFrag] = useState<Fragment | null>(null);
   const [editingProject, setEditingProject] = useState(false);
+  const [collapsedSummary, setCollapsedSummary] = useState<Record<string, boolean>>({});
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editAliases, setEditAliases] = useState('');
@@ -433,6 +435,8 @@ export function ProjectsModal({
   const [chatErr, setChatErr] = useState('');
   const [clearConfirm, setClearConfirm] = useState(false);
   const openSeq = useRef(0);
+  const chatScrollRef = useRef<ScrollView>(null);
+  const chatAutoScrollRef = useRef(false);
 
   const loadProjects = useCallback(async (archived: boolean) => {
     setLoading(true);
@@ -458,6 +462,7 @@ export function ProjectsModal({
     setErr('');
     setEditingProject(false);
     setConfirmArchive(false);
+    setCollapsedSummary({});
     setChat([]);
     setChatInput('');
     setChatErr('');
@@ -488,6 +493,7 @@ export function ProjectsModal({
       if (seq !== openSeq.current) return;
       setSummary(sum);
       setFragments(frags.filter((f) => !f.is_private));
+      chatAutoScrollRef.current = true;
       setChat(history);
     } catch (e) {
       if (seq !== openSeq.current) return;
@@ -611,6 +617,16 @@ export function ProjectsModal({
     }
   };
 
+  const scrollChatToEnd = () => {
+    chatAutoScrollRef.current = true;
+    setTimeout(() => {
+      if (chatAutoScrollRef.current) {
+        chatAutoScrollRef.current = false;
+        chatScrollRef.current?.scrollToEnd({ animated: true });
+      }
+    }, 80);
+  };
+
   const askProject = async (preset?: string) => {
     if (!selectedProject || chatBusy) return;
     const q = (preset ?? chatInput).trim();
@@ -620,6 +636,7 @@ export function ProjectsModal({
     setChatBusy(true);
     const tempId = `local-${Date.now()}`;
     setChat((prev) => [...prev, { id: tempId, role: 'user', content: q }]);
+    scrollChatToEnd();
     try {
       const res = await api.ask(q, selectedProject.id);
       setChat((prev) => [
@@ -632,6 +649,7 @@ export function ProjectsModal({
           answer_source: res.answer_source,
         },
       ]);
+      scrollChatToEnd();
     } catch (e) {
       setChatErr(e instanceof Error ? e.message : '项目问答失败');
     } finally {
@@ -749,11 +767,19 @@ export function ProjectsModal({
             </View>
 
             {loading && projects.length === 0 ? (
-              <ActivityIndicator color={T.pine} style={{ marginTop: 16 }} />
+              <SkeletonList rows={2} padded={false} />
             ) : projects.length === 0 ? (
-              <Text style={s.emptyText}>
-                {showArchived ? '还没有项目。' : '还没有项目，在上方新建，或在记录页用 /项目名 指令创建。'}
-              </Text>
+              <View style={s.card}>
+                <EmptyState
+                  icon="layers"
+                  title="还没有项目"
+                  hint={
+                    showArchived
+                      ? '没有已归档的项目'
+                      : '在上方新建项目，或在记录页用 /项目名 指令创建'
+                  }
+                />
+              </View>
             ) : (
               projects.map((p) => (
                 <TouchableOpacity
@@ -770,7 +796,12 @@ export function ProjectsModal({
                         <Text style={s.projectBadge}>已归档</Text>
                       ) : null}
                     </View>
-                    <Text style={s.src}>›</Text>
+                    <View style={s.projectHeadRow}>
+                      {typeof p.fragment_count === 'number' ? (
+                        <Text style={s.src}>{p.fragment_count} 条碎片</Text>
+                      ) : null}
+                      <Text style={s.src}>›</Text>
+                    </View>
                   </View>
                   {p.description ? (
                     <Text style={s.cardText}>{p.description}</Text>
@@ -886,7 +917,14 @@ export function ProjectsModal({
               </View>
             ) : null}
 
-            {detailErr ? <Text style={s.hintErr}>{detailErr}</Text> : null}
+            {detailErr ? (
+              <ErrorRetry
+                message={detailErr}
+                onRetry={() => {
+                  if (selectedProject) void openProject(selectedProject);
+                }}
+              />
+            ) : null}
 
             <View style={s.card}>
               <View style={s.cardTop}>
@@ -894,7 +932,7 @@ export function ProjectsModal({
                 {summary?.stale ? <Text style={s.reviewDue}>有新碎片</Text> : null}
               </View>
               {detailLoading && !summary ? (
-                <ActivityIndicator color={T.pine} style={{ marginVertical: 8 }} />
+                <SkeletonList rows={1} padded={false} />
               ) : summary ? (
                 <>
                   <Text style={s.cardText}>
@@ -902,32 +940,83 @@ export function ProjectsModal({
                   </Text>
                   {summary.summary.progress?.length ? (
                     <View style={s.projectSection}>
-                      <Text style={s.detailLabel}>进展</Text>
-                      {summary.summary.progress.map((x, i) => (
-                        <Text key={i} style={s.projectBullet}>
-                          · {x}
-                        </Text>
-                      ))}
+                      <TouchableOpacity
+                        style={s.projectSectionHead}
+                        onPress={() =>
+                          setCollapsedSummary((prev) => ({
+                            ...prev,
+                            progress: !prev.progress,
+                          }))
+                        }
+                      >
+                        <Text style={s.detailLabel}>进展</Text>
+                        <Feather
+                          name={collapsedSummary.progress ? 'chevron-right' : 'chevron-down'}
+                          size={14}
+                          color={T.ink3}
+                        />
+                      </TouchableOpacity>
+                      {!collapsedSummary.progress
+                        ? summary.summary.progress.map((x, i) => (
+                            <Text key={i} style={s.projectBullet}>
+                              · {x}
+                            </Text>
+                          ))
+                        : null}
                     </View>
                   ) : null}
                   {summary.summary.open_questions?.length ? (
                     <View style={s.projectSection}>
-                      <Text style={s.detailLabel}>待解问题</Text>
-                      {summary.summary.open_questions.map((x, i) => (
-                        <Text key={i} style={s.projectBullet}>
-                          · {x}
-                        </Text>
-                      ))}
+                      <TouchableOpacity
+                        style={s.projectSectionHead}
+                        onPress={() =>
+                          setCollapsedSummary((prev) => ({
+                            ...prev,
+                            open: !prev.open,
+                          }))
+                        }
+                      >
+                        <Text style={s.detailLabel}>待解问题</Text>
+                        <Feather
+                          name={collapsedSummary.open ? 'chevron-right' : 'chevron-down'}
+                          size={14}
+                          color={T.ink3}
+                        />
+                      </TouchableOpacity>
+                      {!collapsedSummary.open
+                        ? summary.summary.open_questions.map((x, i) => (
+                            <Text key={i} style={s.projectBullet}>
+                              · {x}
+                            </Text>
+                          ))
+                        : null}
                     </View>
                   ) : null}
                   {summary.summary.next_steps?.length ? (
                     <View style={s.projectSection}>
-                      <Text style={s.detailLabel}>下一步</Text>
-                      {summary.summary.next_steps.map((x, i) => (
-                        <Text key={i} style={s.projectBullet}>
-                          · {x}
-                        </Text>
-                      ))}
+                      <TouchableOpacity
+                        style={s.projectSectionHead}
+                        onPress={() =>
+                          setCollapsedSummary((prev) => ({
+                            ...prev,
+                            next: !prev.next,
+                          }))
+                        }
+                      >
+                        <Text style={s.detailLabel}>下一步</Text>
+                        <Feather
+                          name={collapsedSummary.next ? 'chevron-right' : 'chevron-down'}
+                          size={14}
+                          color={T.ink3}
+                        />
+                      </TouchableOpacity>
+                      {!collapsedSummary.next
+                        ? summary.summary.next_steps.map((x, i) => (
+                            <Text key={i} style={s.projectBullet}>
+                              · {x}
+                            </Text>
+                          ))
+                        : null}
                     </View>
                   ) : null}
                   <Text style={s.hint}>
@@ -967,11 +1056,27 @@ export function ProjectsModal({
                 回答仅基于本项目普通碎片，不含私密内容；对话会保存在项目问答历史中。
               </Text>
               {detailLoading && chat.length === 0 ? (
-                <ActivityIndicator color={T.pine} style={{ marginVertical: 8 }} />
+                <SkeletonList rows={1} padded={false} />
               ) : chat.length === 0 ? (
-                <Text style={s.emptyText}>还没有问答记录，在下方问一个关于项目的问题。</Text>
+                <EmptyState
+                  icon="message-circle"
+                  title="还没有问答记录"
+                  hint="在下方问一个关于项目的问题，回答只基于项目内的普通碎片"
+                />
               ) : (
-                <View style={s.chatList}>
+                <ScrollView
+                  ref={chatScrollRef}
+                  style={s.chatScroll}
+                  contentContainerStyle={s.chatList}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator
+                  onContentSizeChange={() => {
+                    if (chatAutoScrollRef.current) {
+                      chatAutoScrollRef.current = false;
+                      chatScrollRef.current?.scrollToEnd({ animated: true });
+                    }
+                  }}
+                >
                   {chat.map((m) => {
                     const isUser = m.role === 'user';
                     return (
@@ -986,9 +1091,22 @@ export function ProjectsModal({
                             {m.content}
                           </Text>
                           {!isUser && m.sources && m.sources.length > 0 ? (
-                            <Text style={s.chatMeta}>
-                              基于 {m.sources.length} 条原文
-                            </Text>
+                            <View style={s.chatSources}>
+                              <Text style={s.chatMeta}>引用原文 · 点击查看：</Text>
+                              {m.sources.map((src, si) => (
+                                <TouchableOpacity
+                                  key={src.id ?? `${m.id}-${si}`}
+                                  style={s.chatSourceChip}
+                                  activeOpacity={0.75}
+                                  onPress={() => setSelectedFrag(src)}
+                                >
+                                  <Text style={s.chatSourceText} numberOfLines={1}>
+                                    {si + 1}. {catLabel(src.cat)} ·{' '}
+                                    {src.topic || src.content.slice(0, 12)}
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
                           ) : null}
                         </View>
                       </View>
@@ -1001,7 +1119,7 @@ export function ProjectsModal({
                       </View>
                     </View>
                   ) : null}
-                </View>
+                </ScrollView>
               )}
               {chatErr ? <Text style={s.hintErr}>{chatErr}</Text> : null}
               <View style={s.chatInputRow}>
@@ -1045,11 +1163,13 @@ export function ProjectsModal({
             <View style={s.card}>
               <Text style={s.sectionTitle}>项目碎片 · {fragments.length}</Text>
               {detailLoading && fragments.length === 0 ? (
-                <ActivityIndicator color={T.pine} style={{ marginVertical: 8 }} />
+                <SkeletonList rows={1} padded={false} />
               ) : fragments.length === 0 ? (
-                <Text style={s.emptyText}>
-                  这个项目下还没有普通碎片，可在记录时用 /项目名 或编辑碎片归属。
-                </Text>
+                <EmptyState
+                  icon="file-text"
+                  title="项目还没有普通碎片"
+                  hint="记录时用 /项目名，或在碎片详情里把所属项目改为它"
+                />
               ) : (
                 fragments.map((f) => (
                   <TouchableOpacity

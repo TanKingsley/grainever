@@ -53,6 +53,8 @@ pub struct Project {
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[sqlx(default)]
+    pub fragment_count: i64,
 }
 
 fn validate_color(color: &str) -> String {
@@ -116,18 +118,26 @@ async fn list_projects(
     let include_archived = matches!(q.include_archived.as_deref(), Some("1") | Some("true"));
     let rows = if include_archived {
         sqlx::query_as::<_, Project>(
-            "SELECT * FROM projects
-             WHERE user_id = $1
-             ORDER BY (archived_at IS NOT NULL) ASC, created_at ASC",
+            "SELECT p.id, p.user_id, p.name, p.aliases, p.color, p.description,
+                    p.archived_at, p.created_at, p.updated_at,
+                    (SELECT COUNT(*) FROM fragments f
+                     WHERE f.project_id = p.id AND f.deleted_at IS NULL AND f.is_private = FALSE) AS fragment_count
+             FROM projects p
+             WHERE p.user_id = $1
+             ORDER BY (p.archived_at IS NOT NULL) ASC, p.created_at ASC",
         )
         .bind(user_id)
         .fetch_all(&state.pool)
         .await?
     } else {
         sqlx::query_as::<_, Project>(
-            "SELECT * FROM projects
-             WHERE user_id = $1 AND archived_at IS NULL
-             ORDER BY created_at ASC",
+            "SELECT p.id, p.user_id, p.name, p.aliases, p.color, p.description,
+                    p.archived_at, p.created_at, p.updated_at,
+                    (SELECT COUNT(*) FROM fragments f
+                     WHERE f.project_id = p.id AND f.deleted_at IS NULL AND f.is_private = FALSE) AS fragment_count
+             FROM projects p
+             WHERE p.user_id = $1 AND p.archived_at IS NULL
+             ORDER BY p.created_at ASC",
         )
         .bind(user_id)
         .fetch_all(&state.pool)

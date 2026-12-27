@@ -15,14 +15,26 @@ import type { Category, Fragment } from '@grainever/core';
 import { CATS } from '@grainever/core';
 import { api, fileUrl } from '../api';
 import { dayLabel, fmtClock, WEEKDAYS } from '../format';
+import {
+  defaultMonthForYear,
+  MIN_MONTH_KEY,
+  MIN_START_MONTH,
+  MIN_YEAR,
+  monthKeyOf,
+  monthLabelOf,
+  monthRange,
+  monthsForYear,
+  padMonth,
+  shiftMonthKey,
+} from '../logic';
 import type { PendingTextItem } from '../offline';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
 import FragmentDetailModal from '../components/FragmentDetailModal';
 import { ImageLightbox, VoicePlayer } from '../components/Media';
 import FileAttachment from '../components/FileAttachment';
-import SwipeRow from '../components/SwipeRow';
-import { SkeletonList } from '../components/Feedback';
+import LinkAttachment from '../components/LinkAttachment';
+import { EmptyState, SkeletonList } from '../components/Feedback';
 
 const TL_FILTERS: { key: 'all' | Category; label: string }[] = [
   { key: 'all', label: '全部' },
@@ -31,52 +43,6 @@ const TL_FILTERS: { key: 'all' | Category; label: string }[] = [
   { key: 'proj', label: CATS.proj.label },
   { key: 'todo', label: CATS.todo.label },
 ];
-
-function monthKeyOf(iso: string) {
-  const d = new Date(iso);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function monthLabelOf(key: string) {
-  const [y, m] = key.split('-');
-  return `${y}年${Number(m)}月`;
-}
-
-function monthRange(key: string) {
-  const [y, m] = key.split('-').map(Number);
-  return {
-    from: new Date(y, m - 1, 1, 0, 0, 0, 0).toISOString(),
-    to: new Date(y, m, 1, 0, 0, 0, 0).toISOString(),
-  };
-}
-
-function shiftMonthKey(key: string, delta: number) {
-  const [y, m] = key.split('-').map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-const MIN_YEAR = 2026;
-const MIN_MONTH_KEY = '2026-12';
-const MIN_START_MONTH = 12;
-
-function padMonth(m: number) {
-  return String(m).padStart(2, '0');
-}
-
-function defaultMonthForYear(year: number, currentYear: number, currentMonthNum: number) {
-  if (year === MIN_YEAR) return MIN_START_MONTH;
-  if (year === currentYear) return currentMonthNum;
-  return 1;
-}
-
-function monthsForYear(year: number, currentYear: number, currentMonthNum: number) {
-  const from = year === MIN_YEAR ? MIN_START_MONTH : 1;
-  const to = year === currentYear ? currentMonthNum : 12;
-  const out: number[] = [];
-  for (let m = to; m >= from; m--) out.push(m);
-  return out;
-}
 
 function PendingHeader({ queue }: { queue: PendingTextItem[] }) {
   if (!queue.length) return null;
@@ -98,7 +64,9 @@ function PendingHeader({ queue }: { queue: PendingTextItem[] }) {
                       ? 'image'
                       : p.kind === 'file'
                         ? 'file-text'
-                        : 'edit-3'
+                        : p.kind === 'link'
+                          ? 'link'
+                          : 'edit-3'
                 }
                 size={12}
                 color={T.warning}
@@ -110,7 +78,9 @@ function PendingHeader({ queue }: { queue: PendingTextItem[] }) {
                     ? '图片'
                     : p.kind === 'file'
                       ? '文件'
-                      : '文字'}{' '}
+                      : p.kind === 'link'
+                        ? '链接'
+                        : '文字'}{' '}
                 · 待同步
               </Text>
             </View>
@@ -139,6 +109,79 @@ function PendingHeader({ queue }: { queue: PendingTextItem[] }) {
     </View>
   );
 }
+
+const TimelineItem = React.memo(
+  function TimelineItem({
+    item,
+    onOpen,
+    onOpenImage,
+  }: {
+    item: Fragment;
+    onOpen: (f: Fragment) => void;
+    onOpenImage: (url: string) => void;
+  }) {
+    return (
+      <View style={s.tlItemRow}>
+        <View style={s.tlRail}>
+          <View style={s.tlRailLine} />
+          <Text style={s.tlRailTime}>{fmtClock(item.created_at)}</Text>
+          <View style={[s.tlRailDot, { backgroundColor: catColor(item.cat) }]} />
+        </View>
+        <View style={s.tlCardCol}>
+            <TouchableOpacity
+              style={s.tlFlatRow}
+              activeOpacity={0.78}
+              onPress={() => onOpen(item)}
+            >
+              <View style={s.cardTop}>
+                <View style={s.chip}>
+                  <View style={[s.dot, { backgroundColor: catColor(item.cat) }]} />
+                  <Text style={[s.chipText, { color: catColor(item.cat) }]}>
+                    {catLabel(item.cat)}
+                    {item.topic ? ` · #${item.topic}` : ''}
+                  </Text>
+                </View>
+                {item.status === 'processing' ? (
+                  <Text style={s.src}>AI 理解中…</Text>
+                ) : null}
+              </View>
+              {item.kind === 'image' && typeof item.meta?.img === 'string' && (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => onOpenImage(fileUrl(item.meta.img as string))}
+                >
+                  <Image
+                    source={{ uri: fileUrl(item.meta.img) }}
+                    style={[s.cardImg, s.tlImg]}
+                  />
+                </TouchableOpacity>
+              )}
+              {item.kind === 'voice' && typeof item.meta?.audio === 'string' && (
+                <VoicePlayer src={fileUrl(item.meta.audio)} />
+              )}
+              {item.kind === 'file' ? <FileAttachment meta={item.meta} /> : null}
+              {item.kind === 'link' ? <LinkAttachment meta={item.meta} /> : null}
+              <Text style={s.cardText} numberOfLines={4}>
+                {item.content}
+              </Text>
+              <View style={s.cardFoot}>
+                {item.tags.slice(0, 3).map((t) => (
+                  <Text key={t} style={s.tag}>
+                    #{t}
+                  </Text>
+                ))}
+                <Text style={s.src}>{item.source}</Text>
+              </View>
+            </TouchableOpacity>
+        </View>
+      </View>
+    );
+  },
+  (prev, next) =>
+    prev.item.id === next.item.id &&
+    prev.item.updated_at === next.item.updated_at &&
+    prev.item.done === next.item.done,
+);
 
 export default function TimelineScreen({
   fragments,
@@ -174,13 +217,31 @@ export default function TimelineScreen({
   const [pickYear, setPickYear] = useState(() => Number(monthKeyOf(new Date().toISOString()).slice(0, 4)));
   const [pickMonth, setPickMonth] = useState(() => Number(monthKeyOf(new Date().toISOString()).slice(5, 7)));
   const [selected, setSelected] = useState<Fragment | null>(null);
-  const [swipeBusyId, setSwipeBusyId] = useState<string | null>(null);
   const [dayToggled, setDayToggled] = useState<Record<string, boolean>>({});
+  const [showBackTop, setShowBackTop] = useState(false);
   const monthSeq = useRef(0);
+  const monthCacheRef = useRef(new Map<string, Fragment[]>());
+  const backTopRef = useRef(false);
+  const listRef = useRef<
+    SectionList<
+      Fragment,
+      { key: string; title: string; sub: string; data: Fragment[]; open: boolean; total: number }
+    >
+  >(null);
   const fragmentsRef = useRef(fragments);
   fragmentsRef.current = fragments;
 
-  const loadMonth = useCallback(async (m: string) => {
+  const loadMonth = useCallback(async (m: string, force = false) => {
+    if (!force) {
+      const cached = monthCacheRef.current.get(m);
+      if (cached) {
+        monthSeq.current += 1;
+        setMonthFragments(cached);
+        setMonthLoading(false);
+        setMonthErr('');
+        return;
+      }
+    }
     const seq = ++monthSeq.current;
     setMonthLoading(true);
     setMonthErr('');
@@ -188,9 +249,11 @@ export default function TimelineScreen({
     try {
       const list = await api.listFragments({ from, to, limit: 1000 });
       if (seq !== monthSeq.current) return;
-      setMonthFragments(
-        list.filter((f) => !f.is_private && monthKeyOf(f.created_at) === m),
+      const visible = list.filter(
+        (f) => !f.is_private && monthKeyOf(f.created_at) === m,
       );
+      monthCacheRef.current.set(m, visible);
+      setMonthFragments(visible);
     } catch (e) {
       if (seq !== monthSeq.current) return;
       setMonthErr(e instanceof Error ? e.message : '加载该月份失败');
@@ -204,12 +267,23 @@ export default function TimelineScreen({
 
   useEffect(() => {
     setDayToggled({});
+    backTopRef.current = false;
+    setShowBackTop(false);
     if (monthFilter === 'all') {
       monthSeq.current += 1;
       setMonthLoading(false);
       setMonthErr('');
       return;
     }
+    const cached = monthCacheRef.current.get(monthFilter);
+    if (cached) {
+      monthSeq.current += 1;
+      setMonthFragments(cached);
+      setMonthLoading(false);
+      setMonthErr('');
+      return;
+    }
+    setMonthFragments([]);
     void loadMonth(monthFilter);
   }, [monthFilter, loadMonth]);
 
@@ -297,31 +371,74 @@ export default function TimelineScreen({
     return m;
   }, [monthBase]);
 
-  const handleDelete = async (id: string) => {
-    await onDelete(id);
-    setMonthFragments((prev) => prev.filter((f) => f.id !== id));
-  };
+  const handleDelete = useCallback(
+    async (id: string) => {
+      await onDelete(id);
+      for (const [k, list] of monthCacheRef.current.entries()) {
+        const next = list.filter((f) => f.id !== id);
+        if (next.length !== list.length) monthCacheRef.current.set(k, next);
+      }
+      setMonthFragments((prev) => prev.filter((f) => f.id !== id));
+    },
+    [onDelete],
+  );
 
-  const handleUpdate = (f: Fragment) => {
-    onUpdate(f);
-    setMonthFragments((prev) => prev.map((x) => (x.id === f.id ? f : x)));
-  };
+  const handleUpdate = useCallback(
+    (f: Fragment) => {
+      onUpdate(f);
+      setMonthFragments((prev) => {
+        const next = prev.map((x) => (x.id === f.id ? f : x));
+        if (monthFilter !== 'all') monthCacheRef.current.set(monthFilter, next);
+        return next;
+      });
+    },
+    [onUpdate, monthFilter],
+  );
 
-  const deleteBySwipe = async (id: string) => {
-    if (swipeBusyId) return;
-    setSwipeBusyId(id);
-    try {
-      await handleDelete(id);
-    } catch {
-      /* App 全局 Toast 已提示 */
-    } finally {
-      setSwipeBusyId(null);
-    }
-  };
+  const openDetail = useCallback((f: Fragment) => setSelected(f), []);
+  const openImage = useCallback((url: string) => setViewerUri(url), []);
 
   const handleRefresh = () => {
     onRefresh();
-    if (monthFilter !== 'all') void loadMonth(monthFilter);
+    if (monthFilter !== 'all') void loadMonth(monthFilter, true);
+  };
+
+  const onListScroll = (e: {
+    nativeEvent: { contentOffset: { y: number } };
+  }) => {
+    const show = e.nativeEvent.contentOffset.y > 200;
+    if (show !== backTopRef.current) {
+      backTopRef.current = show;
+      setShowBackTop(show);
+    }
+  };
+
+  const scrollToTop = () => {
+    const ref = listRef.current as unknown as {
+      getScrollResponder?: () => {
+        scrollTo?: (opts: { y: number; animated?: boolean }) => void;
+      };
+      scrollToLocation?: (opts: {
+        sectionIndex: number;
+        itemIndex: number;
+        viewOffset?: number;
+        animated?: boolean;
+      }) => void;
+    };
+    try {
+      const responder = ref?.getScrollResponder?.();
+      if (responder?.scrollTo) {
+        responder.scrollTo({ y: 0, animated: true });
+        return;
+      }
+    } catch {
+      /* fallthrough */
+    }
+    try {
+      ref?.scrollToLocation?.({ sectionIndex: 0, itemIndex: 0, viewOffset: 0, animated: true });
+    } catch {
+      /* ignore */
+    }
   };
 
   if (
@@ -432,6 +549,10 @@ export default function TimelineScreen({
       ) : null}
 
       <SectionList
+        key={`timeline-${monthFilter}`}
+        ref={listRef}
+        onScroll={onListScroll}
+        scrollEventThrottle={16}
         sections={visibleSections}
         keyExtractor={(f) => f.id}
         stickySectionHeadersEnabled={false}
@@ -440,13 +561,23 @@ export default function TimelineScreen({
         onRefresh={handleRefresh}
         ListHeaderComponent={<PendingHeader queue={queue} />}
         ListEmptyComponent={
-          <Text style={s.emptyText}>
-            {monthFilter !== 'all'
-              ? `${monthLabelOf(monthFilter)}还没有记录`
-              : filter === 'all'
-                ? '还没有碎片，去「记录」记一条。'
-                : '当前筛选下还没有碎片。'}
-          </Text>
+          <EmptyState
+            icon="clock"
+            title={
+              monthFilter !== 'all'
+                ? `${monthLabelOf(monthFilter)}还没有记录`
+                : filter === 'all'
+                  ? '还没有碎片'
+                  : '当前筛选下还没有碎片'
+            }
+            hint={
+              monthFilter !== 'all'
+                ? '可以切换其他月份，或查看全部月份'
+                : '去「记录」记一条，或下拉刷新'
+            }
+            actionLabel={monthFilter !== 'all' ? '查看全部月份' : undefined}
+            onAction={monthFilter !== 'all' ? () => setMonthFilter('all') : undefined}
+          />
         }
         ListFooterComponent={
           filtered.length === 0 ? null : monthFilter !== 'all' ? (
@@ -502,59 +633,11 @@ export default function TimelineScreen({
           </TouchableOpacity>
         )}
         renderItem={({ item }) => (
-          <View style={s.tlItemRow}>
-            <View style={s.tlRail}>
-              <View style={s.tlRailLine} />
-              <Text style={s.tlRailTime}>{fmtClock(item.created_at)}</Text>
-              <View style={[s.tlRailDot, { backgroundColor: catColor(item.cat) }]} />
-            </View>
-            <View style={s.tlCardCol}>
-              <SwipeRow
-                flat
-                onDelete={() => void deleteBySwipe(item.id)}
-                disabled={swipeBusyId === item.id}
-              >
-                <TouchableOpacity
-                  style={s.tlFlatRow}
-                  activeOpacity={0.78}
-                  onPress={() => setSelected(item)}
-                >
-                  <View style={s.cardTop}>
-                    <View style={s.chip}>
-                      <View style={[s.dot, { backgroundColor: catColor(item.cat) }]} />
-                      <Text style={[s.chipText, { color: catColor(item.cat) }]}>
-                        {catLabel(item.cat)}
-                        {item.topic ? ` · #${item.topic}` : ''}
-                      </Text>
-                    </View>
-                  </View>
-                  {item.kind === 'image' && typeof item.meta?.img === 'string' && (
-                    <TouchableOpacity
-                      activeOpacity={0.85}
-                      onPress={() => setViewerUri(fileUrl(item.meta.img as string))}
-                    >
-                      <Image source={{ uri: fileUrl(item.meta.img) }} style={s.cardImg} />
-                    </TouchableOpacity>
-                  )}
-                  {item.kind === 'voice' && typeof item.meta?.audio === 'string' && (
-                    <VoicePlayer src={fileUrl(item.meta.audio)} />
-                  )}
-                  {item.kind === 'file' ? <FileAttachment meta={item.meta} /> : null}
-                  <Text style={s.cardText} numberOfLines={4}>
-                    {item.content}
-                  </Text>
-                  <View style={s.cardFoot}>
-                    {item.tags.slice(0, 3).map((t) => (
-                      <Text key={t} style={s.tag}>
-                        #{t}
-                      </Text>
-                    ))}
-                    <Text style={s.src}>{item.source}</Text>
-                  </View>
-                </TouchableOpacity>
-              </SwipeRow>
-            </View>
-          </View>
+          <TimelineItem
+            item={item}
+            onOpen={openDetail}
+            onOpenImage={openImage}
+          />
         )}
       />
 
@@ -564,6 +647,16 @@ export default function TimelineScreen({
         onDelete={handleDelete}
         onUpdated={handleUpdate}
       />
+      {showBackTop ? (
+        <TouchableOpacity
+          style={s.backTopBtn}
+          onPress={scrollToTop}
+          activeOpacity={0.85}
+          accessibilityLabel="回到顶部"
+        >
+          <Feather name="arrow-up" size={18} color={T.pine} />
+        </TouchableOpacity>
+      ) : null}
       <ImageLightbox uri={viewerUri} onClose={() => setViewerUri(null)} />
 
       <Modal

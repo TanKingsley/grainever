@@ -313,8 +313,14 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
                             match llm.transcribe(bytes, &filename, &mime).await {
                                 Ok(text) if !text.trim().is_empty() => {
                                     let transcribed_text = text.trim().to_string();
+                                    // 客户端可能已经先转写并放入正文/附言（旧版桌面宠物不会带 transcribed 标记），
+                                    // 若附言里已包含转写文本就不再重复追加
+                                    let already_in_supplement = !supplement.is_empty()
+                                        && supplement.contains(&transcribed_text);
                                     raw_text = if supplement.is_empty() {
                                         transcribed_text.clone()
+                                    } else if already_in_supplement {
+                                        supplement.clone()
                                     } else {
                                         format!("{supplement}\n{transcribed_text}")
                                     };
@@ -350,6 +356,8 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
                     raw_text = content.clone();
                 }
                 set_meta(&mut meta, "src", json!("语音"));
+            } else if already_transcribed && !supplement.is_empty() {
+                set_meta(&mut meta, "src", json!(format!("语音 {dur} · 附言")));
             }
             if let Some(obj) = meta.as_object_mut() {
                 obj.remove("supplement");

@@ -90,9 +90,15 @@ export function SkeletonBlock({
   );
 }
 
-export function SkeletonList({ rows = 4 }: { rows?: number }) {
+export function SkeletonList({
+  rows = 4,
+  padded = true,
+}: {
+  rows?: number;
+  padded?: boolean;
+}) {
   return (
-    <View style={s.skeletonWrap}>
+    <View style={[s.skeletonWrap, !padded && { padding: 0 }]}>
       {Array.from({ length: rows }).map((_, i) => (
         <View key={i} style={s.skeletonCard}>
           <View style={s.skeletonTopRow}>
@@ -125,6 +131,35 @@ export function ErrorRetry({
       <TouchableOpacity style={s.ghostBtn} onPress={onRetry}>
         <Text style={s.ghostBtnText}>重试</Text>
       </TouchableOpacity>
+    </View>
+  );
+}
+
+export function EmptyState({
+  icon = 'inbox',
+  title,
+  hint,
+  actionLabel,
+  onAction,
+}: {
+  icon?: React.ComponentProps<typeof Feather>['name'];
+  title: string;
+  hint?: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}) {
+  return (
+    <View style={s.emptyState}>
+      <View style={s.emptyStateIcon}>
+        <Feather name={icon} size={22} color={T.pine} />
+      </View>
+      <Text style={s.emptyStateTitle}>{title}</Text>
+      {hint ? <Text style={s.emptyStateHint}>{hint}</Text> : null}
+      {actionLabel && onAction ? (
+        <TouchableOpacity style={s.emptyStateBtn} onPress={onAction} activeOpacity={0.8}>
+          <Text style={s.emptyStateBtnText}>{actionLabel}</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }

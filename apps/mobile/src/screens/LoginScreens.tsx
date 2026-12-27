@@ -11,17 +11,19 @@ import {
   View,
 } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
+import Constants from 'expo-constants';
 import {
   api,
   extractInviteToken,
   type AuthStatus,
+  type MeResponse,
   getApiBase,
   loadToken,
   setApiBase,
   setToken,
   testServer,
 } from '../api';
-import { T, type ThemeChoice } from '../theme';
+import { T, type FontChoice, type ThemeChoice } from '../theme';
 import { s } from '../styles';
 import BrandLogo from '../components/BrandLogo';
 
@@ -468,9 +470,13 @@ export function LoginScreen({
 export function ThemeSetting({
   choice,
   onChange,
+  fontChoice,
+  onFontChoice,
 }: {
   choice: ThemeChoice;
   onChange: (c: ThemeChoice) => void;
+  fontChoice?: FontChoice;
+  onFontChoice?: (c: FontChoice) => void;
 }) {
   const opts: [ThemeChoice, string][] = [
     ['system', '跟随系统'],
@@ -498,6 +504,41 @@ export function ThemeSetting({
           );
         })}
       </View>
+      {fontChoice && onFontChoice ? (
+        <>
+          <View style={s.pushLabelRow}>
+            <Feather name="type" size={13} color={T.ink2} />
+            <Text style={s.serverLabel}>字体大小</Text>
+          </View>
+          <View style={s.appearanceRow}>
+            {(
+              [
+                ['normal', '标准'],
+                ['large', '大号'],
+              ] as const
+            ).map(([k, label]) => {
+              const active = fontChoice === k;
+              return (
+                <TouchableOpacity
+                  key={k}
+                  style={[s.appearanceChip, active && s.appearanceChipOn]}
+                  onPress={() => onFontChoice(k)}
+                  activeOpacity={0.8}
+                >
+                  <Text
+                    style={[
+                      s.appearanceChipText,
+                      active && s.appearanceChipTextOn,
+                    ]}
+                  >
+                    {label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </>
+      ) : null}
     </View>
   );
 }
@@ -520,6 +561,8 @@ export function LoginModal({
   pushBusy,
   pushMsg,
   onTogglePush,
+  fontChoice,
+  onFontChoice,
 }: {
   visible: boolean;
   onClose: () => void;
@@ -536,6 +579,8 @@ export function LoginModal({
   pushBusy: boolean;
   pushMsg: string;
   onTogglePush: () => void;
+  fontChoice: FontChoice;
+  onFontChoice: (c: FontChoice) => void;
 }) {
   const [mode, setMode] = useState<'password' | 'register' | 'otp'>('password');
   const [target, setTarget] = useState('');
@@ -552,6 +597,19 @@ export function LoginModal({
   const [serverBusy, setServerBusy] = useState(false);
   const [serverMsg, setServerMsg] = useState('');
   const [serverErr, setServerErr] = useState('');
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [meLoading, setMeLoading] = useState(false);
+  const [accountPanel, setAccountPanel] = useState<'profile' | 'password' | null>(null);
+  const [editName, setEditName] = useState('');
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileMsg, setProfileMsg] = useState('');
+  const [profileErr, setProfileErr] = useState('');
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [confirmPw, setConfirmPw] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMsg, setPwMsg] = useState('');
+  const [pwErr, setPwErr] = useState('');
 
   useEffect(() => {
     if (visible) {
@@ -560,8 +618,93 @@ export function LoginModal({
       setHint('');
       setServerDraft(getApiBase());
       setServerErr('');
+      setAccountPanel(null);
+      setProfileMsg('');
+      setProfileErr('');
+      setPwMsg('');
+      setPwErr('');
+      setCurPw('');
+      setNewPw('');
+      setConfirmPw('');
     }
   }, [visible]);
+
+  useEffect(() => {
+    if (!visible || !hasToken) return;
+    let alive = true;
+    setMeLoading(true);
+    api
+      .getMe()
+      .then((r) => {
+        if (!alive) return;
+        setMe(r);
+        setEditName(r.user.display_name || r.user.username || '');
+      })
+      .catch(() => {
+        /* 加载账户资料失败不阻塞其他设置 */
+      })
+      .finally(() => {
+        if (alive) setMeLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [visible, hasToken]);
+
+  const saveProfile = async () => {
+    if (profileBusy) return;
+    const name = editName.trim();
+    if (!name) {
+      setProfileErr('昵称不能为空');
+      return;
+    }
+    setProfileBusy(true);
+    setProfileErr('');
+    setProfileMsg('');
+    try {
+      const r = await api.updateProfile({ display_name: name });
+      setMe(r);
+      setProfileMsg('昵称已更新');
+    } catch (e) {
+      setProfileErr(e instanceof Error ? e.message : '保存昵称失败');
+    } finally {
+      setProfileBusy(false);
+    }
+  };
+
+  const savePassword = async () => {
+    if (pwBusy) return;
+    if (me?.has_password && !curPw) {
+      setPwErr('请输入当前密码');
+      return;
+    }
+    if (newPw.length < 6) {
+      setPwErr('新密码至少 6 位');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      setPwErr('两次输入的新密码不一致');
+      return;
+    }
+    setPwBusy(true);
+    setPwErr('');
+    setPwMsg('');
+    try {
+      await api.changePassword({
+        current_password: me?.has_password ? curPw : undefined,
+        new_password: newPw,
+      });
+      setCurPw('');
+      setNewPw('');
+      setConfirmPw('');
+      setMe((prev) => (prev ? { ...prev, has_password: true } : prev));
+      setPwMsg('登录密码已修改');
+    } catch (e) {
+      setPwErr(e instanceof Error ? e.message : '修改密码失败');
+    } finally {
+      setPwBusy(false);
+    }
+  };
 
   const finish = async (r: { token: string }) => {
     await setToken(r.token);
@@ -713,8 +856,145 @@ export function LoginModal({
             <Text style={s.modalTitle}>{hasToken ? '账户设置' : '登录拾穗'}</Text>
             {hasToken ? (
               <>
-                <Text style={s.emptyText}>已登录当前服务器。</Text>
-                <ThemeSetting choice={themeChoice} onChange={onThemeChoice} />
+                <View style={s.accountProfileCard}>
+                  <View style={s.accountProfileAvatar}>
+                    <Feather name="user" size={18} color={T.pine} />
+                  </View>
+                  <View style={s.accountRowMain}>
+                    <Text style={s.accountRowTitle}>
+                      {meLoading && !me
+                        ? '加载账户信息…'
+                        : me?.user.display_name || me?.user.username || '拾穗用户'}
+                    </Text>
+                    <Text style={s.accountRowSub}>
+                      {me?.user.email || me?.user.phone || me?.user.username || '已登录当前服务器'}
+                    </Text>
+                  </View>
+                  <View style={s.accountProfileActions}>
+                    <TouchableOpacity
+                      style={s.smallBtn}
+                      onPress={() => {
+                        setAccountPanel(accountPanel === 'profile' ? null : 'profile');
+                        setProfileErr('');
+                        setProfileMsg('');
+                      }}
+                    >
+                      <Text style={s.smallBtnText}>昵称</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={s.smallBtn}
+                      onPress={() => {
+                        setAccountPanel(accountPanel === 'password' ? null : 'password');
+                        setPwErr('');
+                        setPwMsg('');
+                      }}
+                    >
+                      <Text style={s.smallBtnText}>密码</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+
+                {accountPanel === 'profile' ? (
+                  <View style={s.localCard}>
+                    <Text style={s.aiFieldLabel}>显示昵称</Text>
+                    <TextInput
+                      style={s.modalInput}
+                      value={editName}
+                      onChangeText={setEditName}
+                      placeholder="输入新的昵称"
+                      placeholderTextColor={T.ink3}
+                      editable={!profileBusy}
+                    />
+                    {profileMsg ? <Text style={s.hintOk}>{profileMsg}</Text> : null}
+                    {profileErr ? <Text style={s.hintErr}>{profileErr}</Text> : null}
+                    <View style={s.detailActions}>
+                      <TouchableOpacity
+                        style={s.ghostBtn}
+                        disabled={profileBusy}
+                        onPress={() => setAccountPanel(null)}
+                      >
+                        <Text style={s.ghostBtnText}>取消</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.primaryBtn, profileBusy && { opacity: 0.5 }]}
+                        disabled={profileBusy}
+                        onPress={() => void saveProfile()}
+                      >
+                        <Text style={s.primaryBtnText}>
+                          {profileBusy ? '保存中…' : '保存昵称'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
+
+                {accountPanel === 'password' ? (
+                  <View style={s.localCard}>
+                    <Text style={s.aiFieldLabel}>修改登录密码</Text>
+                    {me?.has_password ? (
+                      <TextInput
+                        style={s.modalInput}
+                        value={curPw}
+                        onChangeText={setCurPw}
+                        placeholder="当前密码"
+                        placeholderTextColor={T.ink3}
+                        secureTextEntry
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        editable={!pwBusy}
+                      />
+                    ) : null}
+                    <TextInput
+                      style={s.modalInput}
+                      value={newPw}
+                      onChangeText={setNewPw}
+                      placeholder="新密码（至少 6 位）"
+                      placeholderTextColor={T.ink3}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      editable={!pwBusy}
+                    />
+                    <TextInput
+                      style={s.modalInput}
+                      value={confirmPw}
+                      onChangeText={setConfirmPw}
+                      placeholder="再次输入新密码"
+                      placeholderTextColor={T.ink3}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      editable={!pwBusy}
+                    />
+                    {pwMsg ? <Text style={s.hintOk}>{pwMsg}</Text> : null}
+                    {pwErr ? <Text style={s.hintErr}>{pwErr}</Text> : null}
+                    <View style={s.detailActions}>
+                      <TouchableOpacity
+                        style={s.ghostBtn}
+                        disabled={pwBusy}
+                        onPress={() => setAccountPanel(null)}
+                      >
+                        <Text style={s.ghostBtnText}>取消</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[s.primaryBtn, pwBusy && { opacity: 0.5 }]}
+                        disabled={pwBusy}
+                        onPress={() => void savePassword()}
+                      >
+                        <Text style={s.primaryBtnText}>
+                          {pwBusy ? '保存中…' : '修改密码'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ) : null}
+
+                <ThemeSetting
+                  choice={themeChoice}
+                  onChange={onThemeChoice}
+                  fontChoice={fontChoice}
+                  onFontChoice={onFontChoice}
+                />
                 <TouchableOpacity style={s.accountRow} activeOpacity={0.8} onPress={onOpenPrivacy}>
                   <View style={[s.accountIcon, { backgroundColor: T.pineSoft }]}>
                     <Feather name="lock" size={16} color={T.pine} />
@@ -768,6 +1048,12 @@ export function LoginModal({
                     </TouchableOpacity>
                   ) : null}
                 </View>
+                <Text style={s.hint}>
+                  拾穗移动端 v{Constants.expoConfig?.version ?? '0.1.0'}
+                  {Constants.expoConfig?.android?.versionCode
+                    ? ` · 构建 ${Constants.expoConfig.android.versionCode}`
+                    : ''}
+                </Text>
                 {serverBlock}
                 <View style={s.modalRow}>
                   <TouchableOpacity style={s.ghostBtn} onPress={onClose}>

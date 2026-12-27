@@ -3,6 +3,7 @@ import { CATS, type Category } from '@grainever/core';
 
 export type ThemeMode = 'light' | 'dark';
 export type ThemeChoice = 'system' | ThemeMode;
+export type FontChoice = 'normal' | 'large';
 
 export interface Palette {
   mode: ThemeMode;
@@ -85,7 +86,7 @@ export const DARK_PALETTE: Palette = {
   card: '#1B231F',
   ink: '#E8EEE9',
   ink2: '#AAB8B0',
-  ink3: '#77877E',
+  ink3: '#8A9A91',
   line: '#2C3732',
   pine: '#82BBA3',
   pineSolid: '#3D7562',
@@ -121,6 +122,7 @@ export function applyThemeMode(mode: ThemeMode) {
 }
 
 const THEME_KEY = 'grainever-theme-choice';
+const FONT_KEY = 'grainever-font-choice';
 
 export async function loadThemeChoice(): Promise<ThemeChoice> {
   try {
@@ -152,4 +154,22 @@ export function fmtTime(iso: string) {
   const d = new Date(iso);
   const p = (n: number) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}.${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export async function loadFontChoice(): Promise<FontChoice> {
+  try {
+    const saved = await AsyncStorage.getItem(FONT_KEY);
+    if (saved === 'normal' || saved === 'large') return saved;
+  } catch {
+    /* 忽略 */
+  }
+  return 'normal';
+}
+
+export async function saveFontChoice(choice: FontChoice) {
+  try {
+    await AsyncStorage.setItem(FONT_KEY, choice);
+  } catch {
+    /* 忽略 */
+  }
 }

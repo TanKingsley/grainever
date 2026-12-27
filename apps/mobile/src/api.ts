@@ -209,7 +209,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error((body as { error?: string }).error ?? `请求失败 (${res.status})`);
+    const err = new Error(
+      (body as { error?: string }).error ?? `请求失败 (${res.status})`,
+    ) as Error & { status?: number; body?: unknown };
+    err.status = res.status;
+    err.body = body;
+    throw err;
   }
   return (await res.json()) as T;
 }
@@ -387,6 +392,8 @@ export interface CalendarEventOccurrence {
   location: string;
   start_at: string;
   end_at: string;
+  base_start_at?: string;
+  base_end_at?: string;
   all_day: boolean;
   recurrence: string;
   recurrence_until: string | null;
@@ -422,6 +429,7 @@ export interface Project {
   color?: string;
   description?: string;
   archived_at?: string | null;
+  fragment_count?: number;
 }
 
 export interface UploadResult {
@@ -432,6 +440,29 @@ export interface UploadResult {
 export interface TextResult {
   text: string | null;
   configured: boolean;
+}
+
+export interface MeDevice {
+  id: string;
+  name: string;
+  platform: string;
+  last_seen_at: string;
+}
+
+export interface MeUser {
+  id: string;
+  email?: string | null;
+  phone?: string | null;
+  username?: string | null;
+  display_name?: string | null;
+  avatar_url?: string | null;
+}
+
+export interface MeResponse {
+  user: MeUser;
+  has_password: boolean;
+  devices: MeDevice[];
+  auth_required: boolean;
 }
 
 export interface AuthStatus {
@@ -447,6 +478,21 @@ export const api = {
   },
   authStatus(): Promise<AuthStatus> {
     return request<AuthStatus>('/api/v1/auth/status');
+  },
+  getMe(): Promise<MeResponse> {
+    return request<MeResponse>('/api/v1/me');
+  },
+  updateProfile(input: { display_name?: string; avatar_url?: string }): Promise<MeResponse> {
+    return request<MeResponse>('/api/v1/me', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+  changePassword(input: { current_password?: string; new_password: string }): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>('/api/v1/me/password', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
   },
   listFragments(opts?: {
     before?: string;
@@ -532,6 +578,12 @@ export const api = {
   createEvent(input: CalendarEventInput): Promise<CalendarEventOccurrence> {
     return request<CalendarEventOccurrence>('/api/v1/events', {
       method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  updateEvent(id: string, input: CalendarEventInput): Promise<CalendarEventOccurrence> {
+    return request<CalendarEventOccurrence>(`/api/v1/events/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(input),
     });
   },

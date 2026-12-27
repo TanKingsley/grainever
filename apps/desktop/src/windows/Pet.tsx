@@ -84,7 +84,7 @@ export default function Pet() {
 
   type PetAttachment =
     | { kind: 'image'; url: string; key: string; name: string }
-    | { kind: 'voice'; url: string; key: string; dur: string }
+    | { kind: 'voice'; url: string; key: string; dur: string; transcribed?: boolean }
     | { kind: 'link'; url: string };
   const [attachment, setAttachment] = useState<PetAttachment | null>(null);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
@@ -966,7 +966,7 @@ export default function Pet() {
         raw = '';
       }
       if (raw) setText((prev) => (prev.trim() ? prev.trimEnd() + '\n' + raw : raw));
-      setAttachment({ kind: 'voice', url: up.url, key: up.key, dur });
+      setAttachment({ kind: 'voice', url: up.url, key: up.key, dur, ...(raw ? { transcribed: true } : {}) });
       setStatus(raw ? '语音已转写，可编辑补充后发送' : '语音已插入，可直接发送');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : '语音上传失败');
@@ -1027,6 +1027,7 @@ export default function Pet() {
             audioKey: attachment.key,
             dur: attachment.dur,
             src: '语音',
+            ...(attachment.transcribed ? { transcribed: true } : {}),
             ...(content ? { supplement: content } : {}),
             ...over,
           },

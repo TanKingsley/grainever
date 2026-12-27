@@ -16,9 +16,10 @@ pub mod sync;
 pub mod topics;
 pub mod wechat_mp;
 
-use axum::extract::Request;
+use axum::extract::{Path, Request};
+use axum::http::{header, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
@@ -30,6 +31,11 @@ use crate::state::AppState;
 async fn log_request(req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let logged_path = if path.starts_with("/api/v1/asr-audio/") {
+        "/api/v1/asr-audio/<hidden>".to_string()
+    } else {
+        path.clone()
+    };
     let started = std::time::Instant::now();
     let res = next.run(req).await;
     let status = res.status();
@@ -37,12 +43,34 @@ async fn log_request(req: Request, next: Next) -> Response {
         tracing::info!(
             "[HTTP] {} {} -> {} ({}ms)",
             method,
-            path,
+            logged_path,
             status.as_u16(),
             started.elapsed().as_millis()
         );
     }
     res
+}
+
+/// 临时公开音频：仅用于阿里云 Fun-ASR 异步拉取，token 随机且 15 分钟过期
+async fn public_asr_audio(Path(token): Path<String>) -> Response {
+    match crate::asr_temp::get(&token) {
+        Some((bytes, mime)) => {
+            let content_type = if mime.trim().is_empty() {
+                "application/octet-stream".to_string()
+            } else {
+                mime
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "not found").into_response(),
+    }
 }
 
 pub fn app(state: AppState) -> Router {
@@ -72,6 +100,7 @@ pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/health", get(|| async { Json(serde_json::json!({ "ok": true })) }))
         .route("/r/{id}", get(ask::public_report))
+        .route("/api/v1/asr-audio/{token}", get(public_asr_audio))
         .merge(auth_routes::public_router())
         .merge(invites::public_router())
         .merge(wechat_mp::public_router())

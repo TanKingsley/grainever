@@ -2,6 +2,7 @@ import React, { useMemo, useRef } from 'react';
 import { Animated, PanResponder, Text, TouchableOpacity, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { s } from '../styles';
+import { warningHaptic } from '../haptics';
 
 export default function SwipeRow({
   children,
@@ -65,6 +66,7 @@ export default function SwipeRow({
           style={s.swipeDeleteBtn}
           disabled={disabled}
           onPress={() => {
+            warningHaptic();
             close();
             onDelete();
           }}

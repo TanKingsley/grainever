@@ -15,6 +15,7 @@ import { api, clearPrivacyToken, setPrivacyToken, type Diary } from '../api';
 import { diaryDayLabel, localDayStr, shiftLocalDay } from '../format';
 import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
+import { EmptyState, SkeletonList } from '../components/Feedback';
 
 /* ---------------- 隐私空间 · 日记 ---------------- */
 function DiaryPanel() {
@@ -254,7 +255,7 @@ function DiaryPanel() {
       ) : null}
 
       {loading && !diaries.length ? (
-        <ActivityIndicator color={T.pine} style={{ marginTop: 16 }} />
+        <SkeletonList rows={2} padded={false} />
       ) : (
         <View style={s.card}>
           <Text style={s.aiFieldLabel}>标题</Text>
@@ -775,12 +776,16 @@ export function PrivacyModal({
             {msg ? <Text style={s.hintOk}>{msg}</Text> : null}
             {err ? <Text style={s.hintErr}>{err}</Text> : null}
             {itemsLoading && !items.length ? (
-              <ActivityIndicator color={T.pine} style={{ marginTop: 20 }} />
+              <SkeletonList rows={2} padded={false} />
             ) : null}
             {!itemsLoading && !items.length ? (
-              <Text style={s.emptyText}>
-                还没有私密碎片，可在上方新增，或在记录页用 /privacy 指令记录。
-              </Text>
+              <View style={s.card}>
+                <EmptyState
+                  icon="lock"
+                  title="还没有私密碎片"
+                  hint="可在上方新增，或在记录页用 /privacy 指令记录"
+                />
+              </View>
             ) : null}
             {items.map((item) => (
               <View key={item.id} style={s.card}>

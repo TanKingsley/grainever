@@ -19,11 +19,14 @@ import type { Fragment } from '@grainever/core';
 import { api, fileUrl, isOfflineError } from '../api';
 import { describeCommand, overrideOf, parseCommandInput } from '../commands';
 import { clearDraft, loadDraft, saveDraft, type PendingTextItem } from '../offline';
+import { mediumHaptic, successHaptic, tapHaptic, warningHaptic } from '../haptics';
 import { fmtFileSize } from '../format';
-import { catColor, catLabel, T } from '../theme';
+import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
 import { ImageLightbox, VoicePlayer } from '../components/Media';
 import FileAttachment from '../components/FileAttachment';
+import LinkAttachment from '../components/LinkAttachment';
+import FragmentDetailModal from '../components/FragmentDetailModal';
 
 /* ---------------- 捕捉屏 ---------------- */
 export default function CaptureScreen({
@@ -33,7 +36,10 @@ export default function CaptureScreen({
   queue,
   onQueueItem,
   onRemoveQueueItem,
+  onRetryQueueItem,
   onInputFocusChange,
+  onUpdate,
+  onDelete,
 }: {
   fragments: Fragment[];
   onCreated: (f: Fragment) => void;
@@ -51,11 +57,15 @@ export default function CaptureScreen({
     size?: number;
   }) => void;
   onRemoveQueueItem: (id: string) => void;
+  onRetryQueueItem: (id: string) => void;
   onInputFocusChange?: (focused: boolean) => void;
+  onUpdate: (f: Fragment) => void;
+  onDelete: (id: string) => Promise<void>;
 }) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState('');
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const [selectedFrag, setSelectedFrag] = useState<Fragment | null>(null);
   type PendingAttachment =
     | { kind: 'image'; uri: string; name: string; type: string }
     | { kind: 'file'; uri: string; name: string; type: string; size?: number };
@@ -66,12 +76,16 @@ export default function CaptureScreen({
   const [recSeconds, setRecSeconds] = useState(0);
   const [recCancel, setRecCancel] = useState(false);
   const [recPreparing, setRecPreparing] = useState(false);
+  const [recLevel, setRecLevel] = useState(0.35);
   const inputRef = useRef<TextInput>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
   const longPressRecRef = useRef(false);
   const recCancelRef = useRef(false);
   const pressActiveRef = useRef(false);
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const recMeterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const stopRecRef = useRef<() => void>(() => undefined);
+  const MAX_REC_SECONDS = 300;
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [draftReady, setDraftReady] = useState(false);
 
@@ -100,6 +114,10 @@ export default function CaptureScreen({
     if (recTimerRef.current) {
       clearInterval(recTimerRef.current);
       recTimerRef.current = null;
+    }
+    if (recMeterTimerRef.current) {
+      clearInterval(recMeterTimerRef.current);
+      recMeterTimerRef.current = null;
     }
   };
 
@@ -208,6 +226,7 @@ export default function CaptureScreen({
           setAttachments(list.slice(doneCount));
           onCreated(f);
         }
+        if (doneCount > 0) successHaptic();
         setText('');
         setAttachments([]);
       } catch (e) {
@@ -244,13 +263,22 @@ export default function CaptureScreen({
       }
       return;
     }
-    setBusy('AI 理解中…');
+    const isUrl = /^https?:\/\/\S+$/i.test(contentText);
+    setBusy(isUrl ? '正在保存链接…' : 'AI 理解中…');
     try {
-      const meta: Record<string, unknown> = { src: '文字' };
+      const meta: Record<string, unknown> = { src: isUrl ? '网页链接' : '文字' };
+      if (isUrl) {
+        const domain = contentText.split('://')[1]?.split('/')[0] ?? '';
+        meta.link = {
+          url: contentText,
+          domain,
+          title: domain || contentText,
+        };
+      }
       if (over) meta.override = over;
       const f = await api.createFragment({
         client_id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        kind: 'text',
+        kind: isUrl ? 'link' : 'text',
         content: contentText,
         raw_text: contentText,
         source: '手机',
@@ -258,10 +286,12 @@ export default function CaptureScreen({
         meta,
       });
       setText('');
+      successHaptic();
       onCreated(f);
     } catch (e) {
       if (isOfflineError(e)) {
         onQueueItem({
+          kind: isUrl ? 'link' : 'text',
           content: contentText,
           raw_text: contentText,
           override: over,
@@ -270,7 +300,7 @@ export default function CaptureScreen({
         setText('');
         return;
       }
-      onError(e instanceof Error ? e.message : '发送失败');
+      onError(e instanceof Error ? e.message : isUrl ? '保存链接失败' : '发送失败');
     } finally {
       setBusy('');
     }
@@ -348,7 +378,10 @@ export default function CaptureScreen({
       }
       if (attachments.length > 0) return;
       await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
-      const { recording: rec } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+      const { recording: rec } = await Audio.Recording.createAsync({
+        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
+        isMeteringEnabled: true,
+      });
       if (!pressActiveRef.current) {
         try {
           await rec.stopAndUnloadAsync();
@@ -365,7 +398,33 @@ export default function CaptureScreen({
       setRecCancel(false);
       recCancelRef.current = false;
       clearRecTimer();
-      recTimerRef.current = setInterval(() => setRecSeconds((n) => n + 1), 1000);
+      setRecLevel(0.35);
+      mediumHaptic();
+      recTimerRef.current = setInterval(() => {
+        setRecSeconds((n) => {
+          const next = n + 1;
+          if (next >= MAX_REC_SECONDS) {
+            setTimeout(() => stopRecRef.current(), 0);
+            return MAX_REC_SECONDS;
+          }
+          return next;
+        });
+      }, 1000);
+      recMeterTimerRef.current = setInterval(() => {
+        const active = recordingRef.current;
+        if (!active) return;
+        void active
+          .getStatusAsync()
+          .then((st) => {
+            const m = st.metering;
+            if (typeof m === 'number' && Number.isFinite(m)) {
+              setRecLevel(Math.min(1, Math.max(0.12, (m + 55) / 45)));
+            } else {
+              setRecLevel(0.3 + 0.35 * Math.abs(Math.sin(Date.now() / 180)));
+            }
+          })
+          .catch(() => undefined);
+      }, 120);
     } catch (e) {
       onError('无法开始录音：' + String(e));
     } finally {
@@ -407,6 +466,7 @@ export default function CaptureScreen({
         source: '手机',
         meta: { src: '语音', audio: up.url, audioKey: up.key, ...(raw ? { transcribed: true } : {}) },
       });
+      successHaptic();
       onCreated(f);
     } catch (e) {
       if (audioUri && isOfflineError(e)) {
@@ -426,9 +486,14 @@ export default function CaptureScreen({
     }
   };
 
+  stopRecRef.current = () => {
+    void stopRec();
+  };
+
   const cancelRec = async () => {
     const rec = recordingRef.current;
     if (!rec) return;
+    warningHaptic();
     recordingRef.current = null;
     clearRecTimer();
     setRecSeconds(0);
@@ -521,7 +586,7 @@ export default function CaptureScreen({
             </View>
             <Text style={s.captureEmptyTitle}>记下此刻的想法</Text>
             <Text style={s.captureEmptySub}>
-              像发消息一样随手记录；轻点输入，长按说话，右侧可添加图片。
+              像发消息一样随手记录；轻点输入，长按说话，右侧可添加图片或文件，粘贴网址会自动保存为链接。
             </Text>
             <View style={s.captureTips}>
               {[
@@ -549,7 +614,12 @@ export default function CaptureScreen({
           </View>
         ) : null}
         {recent.map((f) => (
-          <View key={f.id} style={s.bubbleWrap}>
+          <TouchableOpacity
+            key={f.id}
+            style={s.bubbleWrap}
+            activeOpacity={0.82}
+            onPress={() => setSelectedFrag(f)}
+          >
             {f.kind === 'image' && typeof f.meta?.img === 'string' && (
               <TouchableOpacity activeOpacity={0.85} onPress={() => setViewerUri(fileUrl(f.meta.img as string))}>
                 <Image source={{ uri: fileUrl(f.meta.img) }} style={s.bubbleImg} />
@@ -559,17 +629,26 @@ export default function CaptureScreen({
               <VoicePlayer src={fileUrl(f.meta.audio)} />
             )}
             {f.kind === 'file' ? <FileAttachment meta={f.meta} /> : null}
+            {f.kind === 'link' ? <LinkAttachment meta={f.meta} /> : null}
             <View style={s.bubble}>
               <Text style={s.bubbleText}>{f.content}</Text>
             </View>
             <View style={s.bubbleMeta}>
               <View style={[s.dot, { backgroundColor: catColor(f.cat) }]} />
-              <Text style={s.bubbleMetaText}>
+              <Text style={s.bubbleMetaText} numberOfLines={1}>
                 {catLabel(f.cat)}
-                {f.topic ? ` · #${f.topic}` : ''}
+                {f.topic ? ` · #${f.topic}` : ''} · {fmtTime(f.created_at)}
               </Text>
+              {f.status === 'processing' ? (
+                <View style={s.bubbleStatus}>
+                  <ActivityIndicator size="small" color={T.pine} />
+                  <Text style={s.bubbleStatusText}>AI 理解中…</Text>
+                </View>
+              ) : f.status === 'failed' ? (
+                <Text style={s.bubbleStatusErr}>处理失败</Text>
+              ) : null}
             </View>
-          </View>
+          </TouchableOpacity>
         ))}
         {queue.map((p) => (
           <View key={p.id} style={s.bubbleWrap}>
@@ -587,6 +666,15 @@ export default function CaptureScreen({
                   <Feather name="file-text" size={15} color={T.warning} />
                   <Text style={s.bubbleText} numberOfLines={1}>
                     {p.name || p.content || '文件'}
+                  </Text>
+                </View>
+              </View>
+            ) : p.kind === 'link' ? (
+              <View style={[s.bubble, s.bubblePending]}>
+                <View style={s.fileBubbleRow}>
+                  <Feather name="link" size={15} color={T.warning} />
+                  <Text style={s.bubbleText} numberOfLines={2}>
+                    {p.content || '网页链接'}
                   </Text>
                 </View>
               </View>
@@ -618,12 +706,20 @@ export default function CaptureScreen({
                   : '待同步 · 联网后自动发送'}
               </Text>
               {p.last_error ? (
-                <TouchableOpacity
-                  style={s.pendingRemoveBtn}
-                  onPress={() => onRemoveQueueItem(p.id)}
-                >
-                  <Text style={s.pendingRemoveText}>移除</Text>
-                </TouchableOpacity>
+                <>
+                  <TouchableOpacity
+                    style={s.pendingRetryBtn}
+                    onPress={() => onRetryQueueItem(p.id)}
+                  >
+                    <Text style={s.pendingRetryText}>重试</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.pendingRemoveBtn}
+                    onPress={() => onRemoveQueueItem(p.id)}
+                  >
+                    <Text style={s.pendingRemoveText}>移除</Text>
+                  </TouchableOpacity>
+                </>
               ) : null}
             </View>
           </View>
@@ -693,6 +789,16 @@ export default function CaptureScreen({
                 </TouchableOpacity>
               </View>
             ))}
+            {attachments.length < 9 ? (
+              <TouchableOpacity
+                style={s.attachAddTile}
+                disabled={!!busy || !!recording}
+                onPress={() => void pickFiles()}
+                accessibilityLabel="继续添加附件"
+              >
+                <Feather name="plus" size={18} color={T.ink2} />
+              </TouchableOpacity>
+            ) : null}
           </ScrollView>
         </View>
       ) : null}
@@ -753,7 +859,19 @@ export default function CaptureScreen({
                 style={[s.inputOverlay, recording && s.inputOverlayRec, recCancel && s.inputOverlayCancel]}
               >
                 {recording && !recCancel ? (
-                  <View style={[s.recDot]} />
+                  <View style={s.recWave}>
+                    {[0.45, 0.85, 1, 0.7, 0.5].map((factor, i) => (
+                      <View
+                        key={i}
+                        style={[
+                          s.recWaveBar,
+                          {
+                            height: 4 + Math.round(12 * recLevel * factor * (0.8 + 0.2 * Math.sin(recSeconds + i))),
+                          },
+                        ]}
+                      />
+                    ))}
+                  </View>
                 ) : recPreparing ? (
                   <ActivityIndicator size="small" color={T.pine} />
                 ) : (
@@ -805,6 +923,15 @@ export default function CaptureScreen({
         </View>
       </View>
       <ImageLightbox uri={viewerUri} onClose={() => setViewerUri(null)} />
+      <FragmentDetailModal
+        fragment={selectedFrag}
+        onClose={() => setSelectedFrag(null)}
+        onDelete={onDelete}
+        onUpdated={(f) => {
+          onUpdate(f);
+          setSelectedFrag(f);
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }

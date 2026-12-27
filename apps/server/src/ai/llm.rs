@@ -38,6 +38,7 @@ pub struct LlmClient {
     embed: ProviderCfg,
     asr: ProviderCfg,
     vision: ProviderCfg,
+    public_base_url: String,
     http: reqwest::Client,
 }
 
@@ -52,6 +53,7 @@ impl LlmClient {
             embed: cfg.ai_embed.clone(),
             asr: cfg.ai_asr.clone(),
             vision: cfg.ai_vision.clone(),
+            public_base_url: cfg.public_base_url.trim_end_matches('/').to_string(),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(90))
                 .build()
@@ -783,32 +785,20 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
         self.chat_completion(&self.vision, messages).await
     }
 
-    /// 语音转写（OpenAI 兼容 /audio/transcriptions，使用 ASR 配置）
+    /// 语音转写：优先 OpenAI 兼容 /audio/transcriptions；
+    /// 阿里云百炼（aliyuncs.com）走 DashScope 原生接口，按模型自动选择同步/异步/对话式 ASR。
     pub async fn transcribe(&self, bytes: Vec<u8>, filename: &str, mime: &str) -> anyhow::Result<String> {
         let p = &self.asr;
         if !p.ready() {
             anyhow::bail!("未配置 ASR 模型");
         }
         let started = std::time::Instant::now();
-        let part = reqwest::multipart::Part::bytes(bytes)
-            .file_name(filename.to_string())
-            .mime_str(mime)?;
-        let form = reqwest::multipart::Form::new()
-            .part("file", part)
-            .text("model", p.model.clone());
-        let resp = self
-            .http
-            .post(format!("{}/audio/transcriptions", p.base))
-            .bearer_auth(&p.key)
-            .multipart(form)
-            .send()
-            .await?;
-        let status = resp.status();
-        let body: Value = resp.json().await?;
-        if !status.is_success() {
-            anyhow::bail!("ASR 接口错误 {status}: {body}");
-        }
-        let text = body["text"].as_str().unwrap_or_default().trim().to_string();
+        let base = p.base.trim_end_matches('/');
+        let text = if is_aliyun_host(base) {
+            self.transcribe_dashscope(base, bytes, filename, mime).await?
+        } else {
+            self.transcribe_openai_compat(base, bytes, filename, mime).await?
+        };
         tracing::info!(
             "[AI] 语音转写 model={} provider={} 耗时={}ms 文本={}字",
             p.model,
@@ -818,11 +808,515 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
         );
         Ok(text)
     }
+
+    /// OpenAI 兼容 /audio/transcriptions（硅基流动、OpenAI、Groq 等）
+    async fn transcribe_openai_compat(
+        &self,
+        base: &str,
+        bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+    ) -> anyhow::Result<String> {
+        let p = &self.asr;
+        let started = std::time::Instant::now();
+        let mut urls = vec![format!("{base}/audio/transcriptions")];
+        // 有些服务商要求 Base 带 /v1（如硅基流动）；用户只填域名时自动补一次 /v1 兜底
+        if !base.contains("/v1") {
+            urls.push(format!("{base}/v1/audio/transcriptions"));
+        }
+        let mut last_err: Option<String> = None;
+        for (idx, url) in urls.iter().enumerate() {
+            let has_fallback = idx + 1 < urls.len();
+            let part = reqwest::multipart::Part::bytes(bytes.clone())
+                .file_name(filename.to_string())
+                .mime_str(mime)?;
+            let form = reqwest::multipart::Form::new()
+                .part("file", part)
+                .text("model", p.model.clone());
+            let resp = self
+                .http
+                .post(url)
+                .bearer_auth(&p.key)
+                .multipart(form)
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("ASR 请求失败（{url}）：{e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            if status.is_success() {
+                let text = body
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_else(|| {
+                        if body.is_null() {
+                            raw.trim().to_string()
+                        } else {
+                            String::new()
+                        }
+                    });
+                tracing::info!(
+                    "[AI] 语音转写 model={} provider={} 耗时={}ms 文本={}字",
+                    p.model,
+                    host_of(&p.base),
+                    started.elapsed().as_millis(),
+                    text.chars().count()
+                );
+                return Ok(text);
+            }
+            let detail = http_error_detail(status, &raw);
+            last_err = Some(detail.clone());
+            if has_fallback && (status.as_u16() == 404 || status.as_u16() == 405) {
+                tracing::warn!("[AI] ASR 路径 {url} 返回 {status}，尝试自动补 /v1 重试");
+                continue;
+            }
+            anyhow::bail!("ASR 接口错误 {detail}（请求地址：{url}）");
+        }
+        anyhow::bail!(
+            "ASR 接口错误：{}",
+            last_err.unwrap_or_else(|| "未知错误".into())
+        );
+    }
+
+    /// 阿里云百炼：按模型名选择对应原生协议
+    async fn transcribe_dashscope(
+        &self,
+        base: &str,
+        bytes: Vec<u8>,
+        filename: &str,
+        mime: &str,
+    ) -> anyhow::Result<String> {
+        let model = self.asr.model.trim().to_lowercase();
+        let is_filetrans = model.contains("filetrans");
+        if (model.starts_with("qwen3-asr") || model.starts_with("qwen-asr")) && !is_filetrans {
+            // Qwen3-ASR-Flash：OpenAI 兼容 chat/completions + input_audio Data URI
+            self.transcribe_dashscope_chat(base, &bytes, filename, mime).await
+        } else if model.starts_with("fun-asr-flash")
+            || model.starts_with("qwen-audio-asr-flash")
+            || (model.starts_with("qwen-audio-") && model.contains("asr-flash") && !is_filetrans)
+        {
+            // Fun-ASR-Flash / Qwen-Audio-ASR-Flash：同步多模态接口，支持 Base64 Data URI
+            self.transcribe_dashscope_sync(base, &bytes, filename, mime).await
+        } else {
+            // Fun-ASR / Paraformer / Filetrans：异步提交 + 轮询，只接受公网音频 URL
+            self.transcribe_dashscope_async(base, &bytes, filename, mime).await
+        }
+    }
+
+    async fn transcribe_dashscope_chat(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        filename: &str,
+        mime: &str,
+    ) -> anyhow::Result<String> {
+        let p = &self.asr;
+        let root = dashscope_api_root(base);
+        let compat = if base.ends_with("/v1") {
+            base.to_string()
+        } else {
+            format!("{root}/compatible-mode/v1")
+        };
+        let url = format!("{compat}/chat/completions");
+        let data = audio_data_uri(bytes, mime, filename);
+        let body = json!({
+            "model": p.model,
+            "messages": [{
+                "role": "user",
+                "content": [{
+                    "type": "input_audio",
+                    "input_audio": { "data": data }
+                }]
+            }],
+            "stream": false,
+            "asr_options": {}
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&p.key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("ASR 请求失败（{url}）：{e}"))?;
+        let status = resp.status();
+        let raw = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("ASR 接口错误 {}（请求地址：{url}）", http_error_detail(status, &raw));
+        }
+        let v: Value = serde_json::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("ASR 响应不是有效 JSON（请求地址：{url}）：{}", snippet(&raw)))?;
+        Ok(extract_dashscope_text(&v))
+    }
+
+    async fn transcribe_dashscope_sync(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        filename: &str,
+        mime: &str,
+    ) -> anyhow::Result<String> {
+        let p = &self.asr;
+        let root = dashscope_api_root(base);
+        let url = format!("{root}/api/v1/services/aigc/multimodal-generation/generation");
+        let data = audio_data_uri(bytes, mime, filename);
+        let format = audio_format(mime, filename);
+        let body = json!({
+            "model": p.model,
+            "input": {
+                "messages": [{
+                    "role": "user",
+                    "content": [{
+                        "type": "input_audio",
+                        "input_audio": { "data": data }
+                    }]
+                }]
+            },
+            "parameters": { "format": format }
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .bearer_auth(&p.key)
+            .header("X-DashScope-SSE", "disable")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("ASR 请求失败（{url}）：{e}"))?;
+        let status = resp.status();
+        let raw = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("ASR 接口错误 {}（请求地址：{url}）", http_error_detail(status, &raw));
+        }
+        let v: Value = serde_json::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("ASR 响应不是有效 JSON（请求地址：{url}）：{}", snippet(&raw)))?;
+        if let Some(code) = v.get("code").and_then(|x| x.as_str()) {
+            let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+            anyhow::bail!("ASR 接口错误 {code}: {msg}（请求地址：{url}）");
+        }
+        Ok(extract_dashscope_text(&v))
+    }
+
+    async fn transcribe_dashscope_async(
+        &self,
+        base: &str,
+        bytes: &[u8],
+        filename: &str,
+        mime: &str,
+    ) -> anyhow::Result<String> {
+        let p = &self.asr;
+        let public_base = self.public_base_url.trim_end_matches('/');
+        let low = public_base.to_lowercase();
+        if public_base.is_empty()
+            || low.contains("://127.0.0.1")
+            || low.contains("://localhost")
+            || low.contains("://0.0.0.0")
+            || low.contains("://[::1]")
+        {
+            anyhow::bail!(
+                "当前 ASR 模型 {} 需要服务商从公网拉取音频，但 PUBLIC_BASE_URL 为本地地址（{}）；请配置为公网地址后重启服务",
+                p.model,
+                public_base
+            );
+        }
+        let token = crate::asr_temp::publish(bytes.to_vec(), &audio_mime(mime, filename));
+        let audio_url = format!("{public_base}/api/v1/asr-audio/{token}");
+        let root = dashscope_api_root(base);
+        let submit_url = format!("{root}/api/v1/services/audio/asr/transcription");
+        let body = json!({
+            "model": p.model,
+            "input": { "file_urls": [audio_url] },
+            "parameters": {}
+        });
+        let resp = self
+            .http
+            .post(&submit_url)
+            .bearer_auth(&p.key)
+            .header("X-DashScope-Async", "enable")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("ASR 提交失败（{submit_url}）：{e}"))?;
+        let status = resp.status();
+        let raw = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            anyhow::bail!("ASR 接口错误 {}（请求地址：{submit_url}）", http_error_detail(status, &raw));
+        }
+        let v: Value = serde_json::from_str(&raw)
+            .map_err(|_| anyhow::anyhow!("ASR 响应不是有效 JSON（请求地址：{submit_url}）：{}", snippet(&raw)))?;
+        let task_id = v
+            .pointer("/output/task_id")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.get("task_id").and_then(|x| x.as_str()))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if task_id.is_empty() {
+            anyhow::bail!("ASR 提交失败：{}", snippet(&raw));
+        }
+
+        let query_url = format!("{root}/api/v1/tasks/{task_id}");
+        let mut last_status = String::new();
+        for _ in 0..120 {
+            let resp = self
+                .http
+                .get(&query_url)
+                .bearer_auth(&p.key)
+                .send()
+                .await
+                .map_err(|e| anyhow::anyhow!("ASR 任务查询失败（{query_url}）：{e}"))?;
+            let status = resp.status();
+            let raw = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                anyhow::bail!("ASR 任务查询错误 {}（请求地址：{query_url}）", http_error_detail(status, &raw));
+            }
+            let v: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+            if v.is_null() {
+                anyhow::bail!("ASR 任务查询响应不是有效 JSON：{}", snippet(&raw));
+            }
+            let task_status = v
+                .pointer("/output/task_status")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            last_status = task_status.clone();
+            match task_status.as_str() {
+                "SUCCEEDED" => {
+                    if let Some(result_url) = v
+                        .pointer("/output/results/0/transcription_url")
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let resp = self
+                            .http
+                            .get(result_url)
+                            .send()
+                            .await
+                            .map_err(|e| anyhow::anyhow!("下载 ASR 结果失败：{e}"))?;
+                        let status = resp.status();
+                        let raw = resp.text().await.unwrap_or_default();
+                        if !status.is_success() {
+                            anyhow::bail!("下载 ASR 结果失败 {status}：{}", snippet(&raw));
+                        }
+                        let rv: Value = serde_json::from_str(&raw)
+                            .map_err(|_| anyhow::anyhow!("ASR 结果不是有效 JSON：{}", snippet(&raw)))?;
+                        return Ok(extract_funasr_result_text(&rv));
+                    }
+                    let detail = v
+                        .pointer("/output/results/0/message")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("未返回识别结果");
+                    anyhow::bail!("ASR 转写失败：{detail}");
+                }
+                "FAILED" | "CANCELED" | "CANCELLED" | "UNKNOWN" => {
+                    let detail = v
+                        .pointer("/output/results/0/message")
+                        .and_then(|x| x.as_str())
+                        .or_else(|| v.get("message").and_then(|x| x.as_str()))
+                        .unwrap_or("未知错误");
+                    let code = v
+                        .pointer("/output/results/0/code")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("");
+                    anyhow::bail!("ASR 转写失败（{task_status}）{code}：{detail}");
+                }
+                _ => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+        anyhow::bail!("ASR 转写超时（任务 {task_id}，最后状态：{last_status}），请稍后重试")
+    }
+
 }
 
 /// 从 base URL 中提取主机名，方便日志里识别是哪个服务商
 fn host_of(base: &str) -> String {
     base.split("://").nth(1).unwrap_or(base).split('/').next().unwrap_or(base).to_string()
+}
+
+fn is_aliyun_host(base: &str) -> bool {
+    host_of(base).to_lowercase().ends_with("aliyuncs.com")
+}
+
+/// 从百炼兼容模式地址推导原生 API 根地址：
+/// https://{workspace}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1 -> https://{workspace}.cn-beijing.maas.aliyuncs.com
+fn dashscope_api_root(base: &str) -> String {
+    let mut b = base.trim_end_matches('/');
+    for suffix in ["/compatible-mode/v1", "/compatible-mode", "/api/v1"] {
+        if let Some(stripped) = b.strip_suffix(suffix) {
+            b = stripped.trim_end_matches('/');
+            break;
+        }
+    }
+    b.to_string()
+}
+
+fn audio_mime(mime: &str, filename: &str) -> String {
+    let m = mime.split(';').next().unwrap_or("").trim().to_lowercase();
+    if m.starts_with("audio/") {
+        return m;
+    }
+    match filename.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "mp3" => "audio/mpeg".into(),
+        "m4a" | "mp4" => "audio/mp4".into(),
+        "webm" => "audio/webm".into(),
+        "ogg" | "opus" => "audio/ogg".into(),
+        "aac" => "audio/aac".into(),
+        "flac" => "audio/flac".into(),
+        "wav" => "audio/wav".into(),
+        _ => "audio/wav".into(),
+    }
+}
+
+/// 百炼同步 ASR 接口 parameters.format 必填，按文件名/ MIME 推断
+fn audio_format(mime: &str, filename: &str) -> String {
+    let ext = filename.rsplit('.').next().unwrap_or("").to_lowercase();
+    let from_ext = match ext.as_str() {
+        "wav" => "wav",
+        "mp3" => "mp3",
+        "m4a" | "mp4" => "m4a",
+        "webm" => "webm",
+        "ogg" => "ogg",
+        "opus" => "opus",
+        "aac" => "aac",
+        "flac" => "flac",
+        "amr" => "amr",
+        "wma" => "wma",
+        "avi" => "avi",
+        "flv" => "flv",
+        "mkv" => "mkv",
+        "mov" => "mov",
+        "mpeg" | "mpg" => "mpeg",
+        "wmv" => "wmv",
+        _ => "",
+    };
+    if !from_ext.is_empty() {
+        return from_ext.to_string();
+    }
+    let m = mime.split(';').next().unwrap_or("").trim().to_lowercase();
+    let from_mime = match m.as_str() {
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/webm" => "webm",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/aac" => "aac",
+        "audio/flac" => "flac",
+        "audio/amr" => "amr",
+        _ => "",
+    };
+    if !from_mime.is_empty() {
+        from_mime.to_string()
+    } else {
+        "wav".to_string()
+    }
+}
+
+fn audio_data_uri(bytes: &[u8], mime: &str, filename: &str) -> String {
+    let m = audio_mime(mime, filename);
+    format!(
+        "data:{m};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn snippet(raw: &str) -> String {
+    let s: String = raw.trim().chars().take(300).collect();
+    if s.is_empty() {
+        "（空响应）".to_string()
+    } else {
+        s
+    }
+}
+
+fn http_error_detail(status: reqwest::StatusCode, raw: &str) -> String {
+    let body: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    if body.is_null() {
+        let s = snippet(raw);
+        if s == "（空响应）" {
+            status.to_string()
+        } else {
+            format!("{status}: {s}")
+        }
+    } else {
+        format!("{status}: {body}")
+    }
+}
+
+/// 从百炼同步/对话式 ASR 响应中提取文本（兼容多种返回结构）
+fn extract_dashscope_text(v: &Value) -> String {
+    let pick = |x: Option<&Value>| -> Option<String> {
+        x.and_then(|t| t.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    if let Some(t) = pick(v.pointer("/output/sentence/text")) {
+        return t;
+    }
+    if let Some(arr) = v.pointer("/output/sentences").and_then(|x| x.as_array()) {
+        let joined: String = arr
+            .iter()
+            .filter_map(|s| s.get("text").and_then(|x| x.as_str()))
+            .collect::<Vec<_>>()
+            .join("");
+        if !joined.trim().is_empty() {
+            return joined.trim().to_string();
+        }
+    }
+    if let Some(t) = pick(v.pointer("/output/text")) {
+        return t;
+    }
+    for ptr in ["/output/choices/0/message/content", "/choices/0/message/content"] {
+        match v.pointer(ptr) {
+            Some(Value::String(s)) if !s.trim().is_empty() => return s.trim().to_string(),
+            Some(Value::Array(arr)) => {
+                let joined: String = arr
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("text")
+                            .and_then(|x| x.as_str())
+                            .or_else(|| item.as_str())
+                    })
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !joined.trim().is_empty() {
+                    return joined.trim().to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    String::new()
+}
+
+/// 从 Fun-ASR 异步结果 JSON（transcription_url 指向的文件）中提取文本
+fn extract_funasr_result_text(v: &Value) -> String {
+    let mut parts = Vec::new();
+    if let Some(arr) = v.get("transcripts").and_then(|x| x.as_array()) {
+        for item in arr {
+            if let Some(t) = item
+                .get("text")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(t.to_string());
+                continue;
+            }
+            if let Some(sentences) = item.get("sentences").and_then(|x| x.as_array()) {
+                let joined: String = sentences
+                    .iter()
+                    .filter_map(|s| s.get("text").and_then(|x| x.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("");
+                if !joined.trim().is_empty() {
+                    parts.push(joined.trim().to_string());
+                }
+            }
+        }
+    }
+    parts.join("\n")
 }
 
 fn clean_json_block(s: &str) -> String {
@@ -904,6 +1398,37 @@ mod tests {
         let mut cfg = test_config();
         cfg.ai_asr = ProviderCfg { base: "http://asr".into(), key: String::new(), model: "asr-m".into() };
         assert!(LlmClient::from_config(&cfg).is_none());
+    }
+
+    #[test]
+    fn dashscope_root_strips_compat_suffix() {
+        assert_eq!(
+            dashscope_api_root("https://llm-x.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/"),
+            "https://llm-x.cn-beijing.maas.aliyuncs.com"
+        );
+        assert_eq!(
+            dashscope_api_root("https://dashscope.aliyuncs.com"),
+            "https://dashscope.aliyuncs.com"
+        );
+    }
+
+    #[test]
+    fn dashscope_text_extractors_cover_shapes() {
+        let chat = json!({"choices":[{"message":{"content":"你好世界"}}]});
+        assert_eq!(extract_dashscope_text(&chat), "你好世界");
+        let sync = json!({"output":{"sentence":{"text":"同步结果"}}});
+        assert_eq!(extract_dashscope_text(&sync), "同步结果");
+        let result = json!({"transcripts":[{"text":"第一段"},{"sentences":[{"text":"第二"},{"text":"段"}]}]});
+        assert_eq!(extract_funasr_result_text(&result), "第一段\n第二段");
+    }
+
+    #[test]
+    fn audio_data_uri_uses_audio_mime() {
+        assert_eq!(audio_mime("application/octet-stream", "voice.m4a"), "audio/mp4");
+        assert!(audio_data_uri(b"hi", "audio/wav", "test.wav").starts_with("data:audio/wav;base64,"));
+        assert_eq!(audio_format("audio/wav", "test.wav"), "wav");
+        assert_eq!(audio_format("audio/mp4", "voice.m4a"), "m4a");
+        assert_eq!(audio_format("audio/webm;codecs=opus", "voice.webm"), "webm");
     }
 
     #[test]

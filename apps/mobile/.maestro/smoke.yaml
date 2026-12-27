@@ -1,0 +1,7 @@
+appId: com.grainever.app
+---
+- launchApp
+- assertVisible: "拾穗"
+- tapOn: "记录"
+- tapOn: "长按说话 · 轻点打字"
+- assertVisible: "记下此刻的想法…"

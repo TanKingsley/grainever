@@ -1,8 +1,8 @@
 import { StyleSheet } from 'react-native';
-import { DARK_PALETTE, LIGHT_PALETTE, type Palette, type ThemeMode } from './theme';
+import { DARK_PALETTE, LIGHT_PALETTE, type FontChoice, type Palette, type ThemeMode } from './theme';
 
-function makeStyles(T: Palette) {
-  return StyleSheet.create({
+function buildStyles(T: Palette): Record<string, any> {
+  return {
   root: { flex: 1, backgroundColor: T.paper },
   flex: { flex: 1 },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
@@ -86,6 +86,31 @@ function makeStyles(T: Palette) {
   },
   skeletonTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   skeletonTags: { flexDirection: 'row', gap: 6, marginTop: 2 },
+  emptyState: {
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 28,
+    paddingHorizontal: 20,
+  },
+  emptyStateIcon: {
+    width: 46,
+    height: 46,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.pineSoft,
+    marginBottom: 4,
+  },
+  emptyStateTitle: { fontSize: 13.5, fontWeight: '700', color: T.ink2, textAlign: 'center' },
+  emptyStateHint: { fontSize: 11.5, lineHeight: 18, color: T.ink3, textAlign: 'center' },
+  emptyStateBtn: {
+    marginTop: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: T.pineSoft,
+  },
+  emptyStateBtnText: { fontSize: 12, color: T.pine, fontWeight: '700' },
   errorRetry: {
     alignItems: 'center',
     gap: 8,
@@ -265,7 +290,10 @@ function makeStyles(T: Palette) {
   bubbleText: { fontSize: 13.5, lineHeight: 21, color: T.ink },
   bubbleImg: { width: 200, height: 130, borderRadius: 12 },
   bubbleMeta: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingRight: 4 },
-  bubbleMetaText: { fontSize: 11, color: T.ink2 },
+  bubbleMetaText: { flexShrink: 1, fontSize: 11, color: T.ink2 },
+  bubbleStatus: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  bubbleStatusText: { fontSize: 10.5, color: T.pine },
+  bubbleStatusErr: { fontSize: 10.5, color: T.danger },
   dot: { width: 6, height: 6, borderRadius: 3 },
 
   busyBarWrap: { paddingHorizontal: 16, paddingBottom: 6, gap: 5 },
@@ -361,6 +389,61 @@ function makeStyles(T: Palette) {
     backgroundColor: T.dangerSoft,
   },
   pendingRemoveText: { fontSize: 10.5, color: T.danger, fontWeight: '700' },
+  pendingRetryBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: T.pineSoft,
+  },
+  pendingRetryText: { fontSize: 10.5, color: T.pine, fontWeight: '700' },
+  undoBar: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 64,
+    zIndex: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.card,
+    shadowColor: '#0F1713',
+    shadowOpacity: 0.12,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 6,
+  },
+  undoText: { fontSize: 12.5, color: T.ink, fontWeight: '500' },
+  undoBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: T.pineSoft,
+  },
+  undoBtnText: { fontSize: 12, color: T.pine, fontWeight: '700' },
+  backTopBtn: {
+    position: 'absolute',
+    right: 16,
+    bottom: 16,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.card,
+    borderWidth: 1,
+    borderColor: T.line,
+    shadowColor: '#0F1713',
+    shadowOpacity: 0.12,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 5,
+  },
   tlMonthWrap: { paddingBottom: 2 },
   tlMonthBar: {
     flexDirection: 'row',
@@ -565,6 +648,7 @@ function makeStyles(T: Palette) {
     borderBottomWidth: 1,
     borderBottomColor: T.line,
   },
+  tlImg: { height: 132, borderRadius: 10 },
   tlDayRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -788,11 +872,77 @@ function makeStyles(T: Palette) {
     borderRadius: 999,
     overflow: 'hidden',
   },
-  todoRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 9 },
+  todoDoneRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  todoDoneHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 2,
+    paddingVertical: 2,
+  },
+  todoClearDoneBtn: { paddingVertical: 3, paddingHorizontal: 4 },
+  todoClearDoneText: { fontSize: 11, color: T.ink3 },
+  todoRow: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 7 },
   todoRowDivider: { borderBottomWidth: 1, borderBottomColor: T.line },
+  todoRowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 2 },
+  todoMoreBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  todoMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
+  todoDueBadge: {
+    fontSize: 9.5,
+    fontWeight: '700',
+    color: T.ink3,
+    backgroundColor: T.neutralBg,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  todoDueBadgeOverdue: { color: T.danger, backgroundColor: T.dangerSoft },
+  todoDueBadgeToday: { color: T.warningText, backgroundColor: T.warningSoft },
+  todoDueBadgeSoon: { color: T.pine, backgroundColor: T.pineSoft },
   todoCard: { gap: 0, paddingVertical: 4 },
   todoDot: { width: 15, height: 15, borderRadius: 8, borderWidth: 1.6, borderColor: T.borderStrong },
   todoAddRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  todoQuickRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  todoDueRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  todoDueClearBtn: {
+    width: 30,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  todoToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  todoFilterRow: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  todoFilterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.card,
+  },
+  todoFilterChipOn: { backgroundColor: T.pineSoft, borderColor: T.pineBorder },
+  todoFilterText: { fontSize: 11.5, color: T.ink2, fontWeight: '600' },
+  todoFilterTextOn: { color: T.pine, fontWeight: '700' },
+  todoSortBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4 },
+  todoSortText: { fontSize: 11, color: T.ink2 },
+  todoQuickLabel: { fontSize: 11, color: T.ink3, marginRight: 2 },
   todoAddInput: {
     flex: 1,
     borderWidth: 1,
@@ -871,6 +1021,17 @@ function makeStyles(T: Palette) {
   },
   lightboxImg: { width: '100%', height: '82%' },
   lightboxHint: { position: 'absolute', bottom: 34, fontSize: 11.5, color: 'rgba(255,255,255,0.72)' },
+  lightboxClose: {
+    position: 'absolute',
+    top: 44,
+    right: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
   voicePlayer: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -882,8 +1043,8 @@ function makeStyles(T: Palette) {
     paddingLeft: 5,
     paddingRight: 12,
     marginBottom: 8,
-    width: 230,
-    maxWidth: '86%',
+    width: 252,
+    maxWidth: '90%',
   },
   voicePlayIcon: {
     width: 26,
@@ -898,6 +1059,19 @@ function makeStyles(T: Palette) {
   voiceTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
   voiceText: { flex: 1, fontSize: 11.5, color: T.pine, fontWeight: '600' },
   voiceTime: { fontSize: 9.5, color: T.ink3 },
+  voiceRateBtn: {
+    minWidth: 34,
+    height: 24,
+    paddingHorizontal: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: T.pineBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.card,
+  },
+  voiceRateText: { fontSize: 10, color: T.pine, fontWeight: '700' },
+  voiceTrackTouch: { height: 14, justifyContent: 'center' },
   voiceTrack: { height: 3, borderRadius: 2, backgroundColor: T.pineBorder, overflow: 'hidden' },
   voiceFill: { height: 3, borderRadius: 2, backgroundColor: T.pineSolid },
 
@@ -993,6 +1167,28 @@ function makeStyles(T: Palette) {
     backgroundColor: T.pineSoft,
   },
   fileBubbleRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  linkCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    alignSelf: 'stretch',
+    padding: 10,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.pineBorder,
+    backgroundColor: T.pineSoft,
+  },
+  linkCardIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.card,
+  },
+  linkCardMain: { flex: 1, minWidth: 0, gap: 2 },
+  linkCardTitle: { fontSize: 12.5, fontWeight: '700', color: T.ink },
+  linkCardUrl: { fontSize: 10.5, color: T.ink2 },
   fileCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1050,6 +1246,19 @@ function makeStyles(T: Palette) {
     gap: 8,
     paddingVertical: 9,
     backgroundColor: T.dangerSoft,
+  },
+  recWave: { flexDirection: 'row', alignItems: 'center', gap: 2, height: 18 },
+  recWaveBar: { width: 3, borderRadius: 2, backgroundColor: T.dangerStrong },
+  attachAddTile: {
+    width: 54,
+    height: 54,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: T.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.card,
   },
   recDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: T.dangerBright },
   recBannerText: { fontSize: 12, color: T.dangerStrong, fontWeight: '600' },
@@ -1130,6 +1339,7 @@ function makeStyles(T: Palette) {
   searchBackText: { fontSize: 13, color: T.pine, fontWeight: '600' },
   searchPageTitle: { fontSize: 15, fontWeight: '700', color: T.ink },
   searchHitsHint: { fontSize: 11, color: T.ink3, paddingHorizontal: 2 },
+  searchHitMark: { color: T.pine, fontWeight: '700', backgroundColor: T.pineSoft },
   clearHistoryText: { fontSize: 11.5, color: T.ink3 },
   historyChips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   historyChip: {
@@ -1142,6 +1352,28 @@ function makeStyles(T: Palette) {
     borderColor: T.line,
   },
   historyChipText: { fontSize: 12, color: T.ink2 },
+  historyChipWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 999,
+    backgroundColor: T.paper,
+    borderWidth: 1,
+    borderColor: T.line,
+    overflow: 'hidden',
+  },
+  historyChipMain: { paddingLeft: 10, paddingRight: 4, paddingVertical: 5 },
+  historyChipRemove: { paddingHorizontal: 6, paddingVertical: 6 },
+  searchAnswerSources: {
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: T.pineBorder,
+    gap: 4,
+  },
+  searchAnswerSourcesLabel: { fontSize: 10.5, color: T.pine, fontWeight: '700' },
+  searchSourceChip: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 3 },
+  searchSourceNum: { fontSize: 10.5, color: T.pine, fontWeight: '700' },
+  searchSourceText: { flex: 1, fontSize: 11.5, color: T.ink2 },
   listHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between' },
   todoCheck: {
     width: 22,
@@ -1338,6 +1570,25 @@ function makeStyles(T: Palette) {
     borderColor: T.line,
     backgroundColor: T.paper,
   },
+  accountProfileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 11,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.paper,
+  },
+  accountProfileAvatar: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.pineSoft,
+  },
+  accountProfileActions: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   accountIcon: {
     width: 32,
     height: 32,
@@ -1456,6 +1707,9 @@ function makeStyles(T: Palette) {
   calDot: { width: 3.5, height: 3.5, borderRadius: 2 },
   calRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
   calEventTitle: { fontSize: 13.5, fontWeight: '700', color: T.ink, flexShrink: 1 },
+  calCardActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  calEditBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 },
+  calEditText: { fontSize: 11.5, color: T.pine, fontWeight: '600' },
   calDeleteBtn: { alignSelf: 'flex-start', paddingVertical: 2 },
   calDeleteText: { fontSize: 11.5, color: T.danger },
   projectName: { fontSize: 14.5, fontWeight: '700', color: T.ink },
@@ -1470,7 +1724,8 @@ function makeStyles(T: Palette) {
   },
   projectHeadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   projectActionRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chatList: { gap: 8 },
+  chatScroll: { maxHeight: 280 },
+  chatList: { gap: 8, paddingBottom: 2 },
   chatRowUser: { alignItems: 'flex-end' },
   chatRowAi: { alignItems: 'flex-start' },
   chatBubbleUser: {
@@ -1518,6 +1773,22 @@ function makeStyles(T: Palette) {
   },
   chatSuggestRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
   projectSection: { gap: 4 },
+  projectSectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 2,
+  },
+  chatSources: { gap: 4, marginTop: 3 },
+  chatSourceChip: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: T.card,
+    borderWidth: 1,
+    borderColor: T.line,
+  },
+  chatSourceText: { fontSize: 11, color: T.pine, fontWeight: '600' },
   projectBullet: { fontSize: 12.5, lineHeight: 20, color: T.ink2 },
   projectRefreshBtn: { alignSelf: 'flex-start' },
   projectFragRow: {
@@ -1665,14 +1936,89 @@ function makeStyles(T: Palette) {
 
   hintOk: { fontSize: 11.5, color: T.pine },
   hintErr: { fontSize: 11.5, color: T.danger },
-  });
+
+  errorBoundaryWrap: {
+    flexGrow: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 28,
+    gap: 10,
+  },
+  errorBoundaryIcon: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: T.dangerSoft,
+    marginBottom: 4,
+  },
+  errorBoundaryTitle: { fontSize: 17, fontWeight: '700', color: T.ink },
+  errorBoundaryHint: {
+    fontSize: 12.5,
+    lineHeight: 20,
+    color: T.ink2,
+    textAlign: 'center',
+  },
+  errorBoundaryBox: {
+    alignSelf: 'stretch',
+    padding: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: T.line,
+    backgroundColor: T.card,
+    marginTop: 4,
+  },
+  errorBoundaryMsg: { fontSize: 11.5, lineHeight: 17, color: T.ink3 },
+  errorBoundaryBtn: {
+    marginTop: 8,
+    paddingHorizontal: 22,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: T.pineSolid,
+  },
+  errorBoundaryBtnText: { fontSize: 13, color: '#fff', fontWeight: '700' },
+  };
 }
 
-const lightStyles = makeStyles(LIGHT_PALETTE);
-const darkStyles = makeStyles(DARK_PALETTE);
-// 导出可变绑定：所有组件共享当前主题样式表，切换主题时由根组件更新
-export let s = lightStyles;
+type Styles = ReturnType<typeof buildStyles>;
 
-export function applyStyles(mode: ThemeMode) {
-  s = mode === 'dark' ? darkStyles : lightStyles;
+function scaleFontSizes(raw: Styles, scale: number): Styles {
+  if (scale === 1) return raw;
+  const out: Record<string, unknown> = {};
+  const src = raw as Record<string, unknown>;
+  for (const key of Object.keys(src)) {
+    const st = src[key];
+    if (st && typeof st === 'object' && !Array.isArray(st)) {
+      const next = { ...(st as Record<string, unknown>) };
+      if (typeof next.fontSize === 'number') {
+        next.fontSize = Math.round(next.fontSize * scale * 10) / 10;
+      }
+      if (typeof next.lineHeight === 'number') {
+        next.lineHeight = Math.round(next.lineHeight * scale * 10) / 10;
+      }
+      out[key] = next;
+    } else {
+      out[key] = st;
+    }
+  }
+  return out as Styles;
+}
+
+const rawLightStyles = buildStyles(LIGHT_PALETTE);
+const rawDarkStyles = buildStyles(DARK_PALETTE);
+const normalLight = StyleSheet.create(rawLightStyles);
+const largeLight = StyleSheet.create(scaleFontSizes(rawLightStyles, 1.14));
+const normalDark = StyleSheet.create(rawDarkStyles);
+const largeDark = StyleSheet.create(scaleFontSizes(rawDarkStyles, 1.14));
+
+// 导出可变绑定：所有组件共享当前主题样式表，切换主题/字号时由根组件更新
+export let s: any = normalLight;
+
+export function applyStyles(mode: ThemeMode, fontChoice: FontChoice = 'normal') {
+  if (mode === 'dark') {
+    s = fontChoice === 'large' ? largeDark : normalDark;
+  } else {
+    s = fontChoice === 'large' ? largeLight : normalLight;
+  }
 }

@@ -15,7 +15,7 @@ import { api, type ReviewItem, type WeeklyReport } from '../api';
 import { fmtFullTime, WEEKDAYS } from '../format';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
-import { ErrorRetry, SkeletonList } from '../components/Feedback';
+import { EmptyState, ErrorRetry, SkeletonList } from '../components/Feedback';
 import FragmentDetailModal from '../components/FragmentDetailModal';
 
 /* ---------------- 重温 ---------------- */
@@ -25,6 +25,7 @@ export function ReviewScreen() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -63,7 +64,19 @@ export function ReviewScreen() {
   }
 
   return (
-    <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
+    <ScrollView
+      contentContainerStyle={{ padding: 14, gap: 12 }}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          tintColor={T.pine}
+          onRefresh={() => {
+            setRefreshing(true);
+            void load().finally(() => setRefreshing(false));
+          }}
+        />
+      }
+    >
       <View style={s.reviewHead}>
         <View>
           <Text style={s.sectionTitle}>昨日重温</Text>
@@ -80,7 +93,11 @@ export function ReviewScreen() {
 
       {!loading && items.length === 0 ? (
         <View style={s.card}>
-          <Text style={s.emptyText}>昨天还没有可重温的知识 / 随想，或今日重温尚未生成。</Text>
+          <EmptyState
+            icon="repeat"
+            title="今天没有可重温的碎片"
+            hint="昨天沉淀的知识 / 随想会出现在这里；也可以点右上角刷新"
+          />
         </View>
       ) : null}
 
@@ -368,11 +385,17 @@ export function ReportScreen({
         <SkeletonList rows={3} />
       ) : !selected ? (
         <View style={s.card}>
-          <Text style={s.emptyText}>
-            {reportType === 'daily'
-              ? '还没有昨日日报，点击右上角生成日报。'
-              : '还没有本周周报，点击右上角生成周报。'}
-          </Text>
+          <EmptyState
+            icon="bar-chart-2"
+            title={reportType === 'daily' ? '还没有昨日日报' : '还没有本周周报'}
+            hint={
+              reportType === 'daily'
+                ? '每天一份昨日沉淀报告，记录你的碎片与思考'
+                : '每周一份本周沉淀报告，回顾一周的进展与主题'
+            }
+            actionLabel={reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
+            onAction={() => void generate()}
+          />
         </View>
       ) : (
         <>
