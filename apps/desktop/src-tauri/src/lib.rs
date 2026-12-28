@@ -440,7 +440,7 @@ fn read_clipboard_text() -> Option<String> {
             Some(text)
         }
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
     {
         let mut clipboard = arboard::Clipboard::new().ok()?;
         let text = clipboard.get_text().ok()?;
@@ -450,7 +450,7 @@ fn read_clipboard_text() -> Option<String> {
             Some(text)
         }
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         None
     }
@@ -650,7 +650,30 @@ fn find_local_chrome() -> Option<String> {
             return Some(p.to_string());
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        // Linux：候选路径之外，再探测 PATH 上的常见浏览器可执行文件
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+        ] {
+            if command_on_path(name) {
+                return Some(name.to_string());
+            }
+        }
+    }
     None
+}
+
+/// 判断某个命令是否位于 PATH 上（用于 Linux 下查找浏览器可执行文件）
+#[cfg(target_os = "linux")]
+fn command_on_path(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+        .unwrap_or(false)
 }
 
 /// 用系统默认浏览器打开 http/https 链接（登录页官网入口等）
