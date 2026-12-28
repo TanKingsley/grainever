@@ -187,10 +187,9 @@ impl Config {
                 .unwrap_or_else(|_| "grainever".into())
                 .trim()
                 .to_lowercase(),
-            default_password: env::var("DEFAULT_ACCOUNT_PASSWORD")
-                .unwrap_or_else(|_| "granever2026".into()),
+            default_password: env::var("DEFAULT_ACCOUNT_PASSWORD").unwrap_or_default(),
             default_email: env::var("DEFAULT_ACCOUNT_EMAIL")
-                .unwrap_or_else(|_| "tankingsleiy8@gmail.com".into())
+                .unwrap_or_default()
                 .trim()
                 .to_lowercase(),
         })

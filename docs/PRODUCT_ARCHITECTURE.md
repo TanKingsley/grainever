@@ -160,7 +160,7 @@
   - 支持密码登录 / 注册账号；「忘记密码？」进入邮箱验证码重置流程
   - 服务器地址可修改并做 `/health` 连通性测试；401 自动清 token 回登录页
 - **登录方式**：用户名 / 邮箱 / 手机号 + 密码（`POST /api/v1/auth/password`）；默认账号支持用户名 `grainever`
-- **默认账号**：服务端启动时不存在则自动创建，用户名 / 密码 / 邮箱可通过 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD` / `DEFAULT_ACCOUNT_EMAIL` 配置（默认 `grainever` / `granever2026` / `tankingsleiy8@gmail.com`）；已存在账号只补绑缺失邮箱，不覆盖密码
+- **默认账号**：服务端启动时不存在则自动创建，用户名 / 密码 / 邮箱可通过 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD` / `DEFAULT_ACCOUNT_EMAIL` 配置（用户名默认 `grainever`，密码/邮箱首次部署时通过环境变量设置，未设置密码则不自动创建）；已存在账号只补绑缺失邮箱，不覆盖密码
 - **注册白名单**：`POST /api/v1/auth/register` 仅支持邮箱，且必须先在 `registration_allowlist` 表加入白名单（`scripts/whitelist.sh` 或 SQL）
 - **忘记密码**：`POST /api/v1/auth/password/reset/request` 发送重置验证码邮件（平台 SMTP，开发模式回显 `dev_code`）；`POST /api/v1/auth/password/reset/confirm` 校验验证码并更新密码，清零登录失败
 - **尝试次数限制**：验证码错误 10 次作废；密码登录连续失败 10 次锁定目标 15 分钟

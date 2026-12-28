@@ -1151,9 +1151,6 @@ pub async fn ensure_default_account(
     if username.is_empty() || username.chars().count() < 3 {
         return Ok(());
     }
-    if password.chars().count() < 6 {
-        anyhow::bail!("默认账号密码至少 6 位");
-    }
 
     if let Some(row) = sqlx::query("SELECT id, email FROM users WHERE lower(username) = $1 LIMIT 1")
         .bind(&username)
@@ -1188,6 +1185,14 @@ pub async fn ensure_default_account(
                 }
             }
         }
+        return Ok(());
+    }
+
+    if password.chars().count() < 6 {
+        tracing::warn!(
+            "[账户] 未配置默认账号密码（DEFAULT_ACCOUNT_PASSWORD 至少 6 位），跳过自动创建默认账号 {}",
+            username
+        );
         return Ok(());
     }
 

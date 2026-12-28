@@ -29,7 +29,7 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml log
 
 看到 `拾穗服务端已启动` 且 `对象存储:已连接` 即可。若 MinIO 还未就绪，可重启一次 `server`。
 
-4. 默认账号：首次启动会自动创建 `grainever` / `granever2026`，并绑定邮箱 `tankingsleiy8@gmail.com`（可通过 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD` / `DEFAULT_ACCOUNT_EMAIL` 配置）。
+4. 默认账号：首次部署前在 `deploy/.env.prod` 设置 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD`（至少 6 位强密码）/ `DEFAULT_ACCOUNT_EMAIL`，服务端首次启动时自动创建；未设置密码则不会创建默认账号。
    在桌面端登录弹窗点「服务器 → 修改」，填 `https://你的域名`，保存并测试后用默认账号登录，并尽快修改密码。
 
 5. AI 模型配置：每个用户登录后，在桌面端「设置 → AI 模型」填写自己的服务商 Base / Key / 模型并保存。

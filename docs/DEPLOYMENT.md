@@ -58,7 +58,7 @@
 - 如需测试邮箱验证码，在 `.env` 配置 `SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS / SMTP_FROM` 并设 `AUTH_DEV_MODE=false`
 - AI Key：本地单用户模式可用 `.env` 环境变量默认配置，也会被桌面端「设置 → AI 模型」里当前账号保存的配置覆盖
 - 数据位置：Docker volume `grainever_pgdata`、`grainever_miniodata`；`local.sh down` 不会删除数据
-- 默认账号：启动时自动创建用户名 `grainever`、密码 `granever2026`，并绑定邮箱 `tankingsleiy8@gmail.com`（可用 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD` / `DEFAULT_ACCOUNT_EMAIL` 覆盖；已存在账号只补绑缺失邮箱，不覆盖密码）
+- 默认账号：通过 `.env` 的 `DEFAULT_ACCOUNT_USERNAME` / `DEFAULT_ACCOUNT_PASSWORD`（至少 6 位） / `DEFAULT_ACCOUNT_EMAIL` 配置，服务端启动时若账号不存在则自动创建；未设置密码时不创建默认账号；已存在账号只补绑缺失邮箱，不覆盖密码
 - 邀请制注册：登录后在账户设置中输入对方邮箱发送邀请，受邀人打开邀请链接在网页上创建账号；旧 `scripts/whitelist.sh` 白名单方式保留兼容
 
 ### 5. 手动方式（脚本不可用时）
@@ -413,8 +413,8 @@ chmod 600 deploy/.env.prod
 | `DATA_ENCRYPTION_KEY` | 私密字段 AES-256-GCM 加密密钥；**配置后不要修改** |
 | `AUTH_REQUIRED` / `AUTH_DEV_MODE` | 公网必须是 `true` / `false` |
 | `DEFAULT_ACCOUNT_USERNAME` | 默认账号用户名，默认 `grainever` |
-| `DEFAULT_ACCOUNT_PASSWORD` | 默认账号密码，默认 `granever2026`（注意没有 i） |
-| `DEFAULT_ACCOUNT_EMAIL` | 默认账号邮箱，默认 `tankingsleiy8@gmail.com` |
+| `DEFAULT_ACCOUNT_PASSWORD` | 默认账号密码（至少 6 位），首次部署必须自行设置；留空则不创建默认账号 |
+| `DEFAULT_ACCOUNT_EMAIL` | 默认账号邮箱，首次部署时按需设置 |
 | `SMTP_*` | 平台级 SMTP，用于「忘记密码」邮箱验证码；不配置则忘记密码不可用，不影响密码登录 |
 
 可以一条命令自动填好域名和随机密钥：
@@ -508,9 +508,9 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up 
 
 默认账号登录（「密码登录」Tab）：
 
-- 用户名：`grainever`（**有 i**）
-- 密码：`granever2026`（**没有 i**）
-- 也可用默认邮箱 `tankingsleiy8@gmail.com` + 同一密码
+- 用户名：`DEFAULT_ACCOUNT_USERNAME`（默认 `grainever`）
+- 密码：你在 `.env.prod` 中设置的 `DEFAULT_ACCOUNT_PASSWORD`
+- 也可用 `DEFAULT_ACCOUNT_EMAIL` 中设置的邮箱 + 同一密码
 
 登录后立即在头像账户设置里修改默认密码。
 
@@ -713,7 +713,7 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml log
 
 ### 登录 / 注册 / 找回密码
 
-8. **默认账号登录失败**：用户名 `grainever`（有 i），密码 `granever2026`（没有 i）；默认邮箱 `tankingsleiy8@gmail.com` 也可作为账号；登录连续失败 10 次会锁定 15 分钟（可清理 `login_attempts` 表）
+8. **默认账号登录失败**：默认账号需要首次部署时在 `deploy/.env.prod` 设置 `DEFAULT_ACCOUNT_PASSWORD`（至少 6 位）；用户名默认为 `grainever`；若未设置密码则不会创建默认账号，可用邀请制注册或手动创建账号；登录连续失败 10 次会锁定 15 分钟（可清理 `login_attempts` 表）
 9. **新邮箱登录提示「账号或密码不正确」**：白名单只是允许注册，必须先在「注册账号」Tab 完成注册；已绑定默认账号的邮箱不能重复注册
 10. **忘记密码提示未配置 SMTP**：配置平台 SMTP（授权码）并重启 server；开发模式 `AUTH_DEV_MODE=true` 会直接回显验证码
 11. **证书自动续期失败**：检查各 server 块中 `/.well-known/acme-challenge/` 配置、80 端口不要 server 级强制跳转、`certbot renew --dry-run` 和 `reload-nginx.sh` 权限

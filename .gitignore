@@ -2,6 +2,10 @@ node_modules/
 dist/
 target/
 .env
+.env.*
+!.env.example
+deploy/.env.prod
+!deploy/.env.prod.example
 .DS_Store
 *.log
 apps/desktop/src-tauri/gen/
