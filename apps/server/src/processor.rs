@@ -451,9 +451,9 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
                     Err(e) => {
                         tracing::warn!("[异步加工] 链接解析失败 fragment={id} url={url}: {e:?}");
                         content = if supplement.is_empty() {
-                            format!("（链接解析失败：{e}）")
+                            format!("{url}\n（链接解析失败：{e}）")
                         } else {
-                            supplement.clone()
+                            format!("{supplement}\n{url}")
                         };
                         raw_text = url.clone();
                         set_meta(&mut meta, "src", json!("网页链接"));

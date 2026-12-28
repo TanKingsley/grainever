@@ -48,3 +48,17 @@ export function isUsableClipboardText(text: string): boolean {
   const t = text.trim();
   return t.length > 0 && t.length <= 20000;
 }
+
+/** 从粘贴事件的数据里取出剪贴板图片（截图/复制的图片） */
+export function clipboardImageFile(data: DataTransfer | null): File | null {
+  if (!data) return null;
+  const items = Array.from(data.items ?? []);
+  for (const item of items) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const file = item.getAsFile();
+      if (file) return file;
+    }
+  }
+  const files = Array.from(data.files ?? []);
+  return files.find((f) => f.type.startsWith('image/')) ?? null;
+}

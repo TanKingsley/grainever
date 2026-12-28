@@ -6,9 +6,13 @@ import {
   overrideMeta,
   describeOverride,
   detectSensitiveKeywords,
-  RESERVED_PROJECT_WORDS,
+  findSlashToken,
+  slashSuggestionsFor,
+  applySlashSuggestion,
+  type SlashSuggestion,
 } from '../lib/commands';
 import {
+  clipboardImageFile,
   isClipboardHandled,
   isUsableClipboardText,
   markClipboardHandled,
@@ -50,10 +54,12 @@ export default function Composer({
   const [recSec, setRecSec] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<PendingAttachment | null>(null);
   const [privateMode, setPrivateMode] = useState(false);
+  const [caret, setCaret] = useState(0);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashClosed, setSlashClosed] = useState(false);
 
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const anyFileRef = useRef<HTMLInputElement>(null);
   const linkRef = useRef<HTMLInputElement>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -297,15 +303,18 @@ export default function Composer({
   };
 
   // ---- 图片 ----
-  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || locked) return;
+  const uploadImageFile = async (file: File, name?: string) => {
+    if (locked) return;
+    if (file.size > 25 * 1024 * 1024) {
+      onError('图片超过 25MB 限制');
+      return;
+    }
+    const filename = name || file.name || `image-${Date.now()}.png`;
     setUploading(true);
     setProcessing('正在上传图片…');
     try {
-      const up = await api.uploadFile(file, file.name);
-      setAttachment({ kind: 'image', url: up.url, key: up.key, name: file.name });
+      const up = await api.uploadFile(file, filename);
+      setAttachment({ kind: 'image', url: up.url, key: up.key, name: filename });
       taRef.current?.focus();
     } catch (e) {
       onError(e instanceof Error ? e.message : '图片上传失败');
@@ -315,10 +324,8 @@ export default function Composer({
     }
   };
 
-  const onPickAnyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || locked) return;
+  const uploadDocFile = async (file: File) => {
+    if (locked) return;
     if (file.size > 25 * 1024 * 1024) {
       onError('文件超过 25MB 限制');
       return;
@@ -342,6 +349,14 @@ export default function Composer({
       setProcessing('');
       setUploading(false);
     }
+  };
+
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type.startsWith('image/')) await uploadImageFile(file);
+    else await uploadDocFile(file);
   };
 
   // ---- 语音 ----
@@ -412,58 +427,63 @@ export default function Composer({
   const parsedPreview = parseCommandInput(text);
   const sensitiveHit = detectSensitiveKeywords(text);
   const privateActive = privateMode || !!parsedPreview.private || !!sensitiveHit;
-  const slashMatch = text.match(/^\/([^\s/]*)$/);
-  const slashQuery = slashMatch ? slashMatch[1] : null;
-  const slashSuggestions =
-    slashQuery !== null
-      ? (projects ?? [])
-          .filter(
-            (p) =>
-              p.name.toLowerCase().includes(slashQuery.toLowerCase()) ||
-              p.aliases?.some((a) => a.toLowerCase().includes(slashQuery.toLowerCase())),
-          )
-          .slice(0, 6)
-      : [];
-  const slashCanCreate =
-    slashQuery !== null &&
-    slashQuery.length > 0 &&
-    /^[\p{L}\p{N}_-]{1,32}$/u.test(slashQuery) &&
-    !RESERVED_PROJECT_WORDS.has(slashQuery.toLowerCase()) &&
-    !(projects ?? []).some((p) => p.name.toLowerCase() === slashQuery.toLowerCase());
+  const slashRange =
+    !slashClosed && !linkMode && recSec === null ? findSlashToken(text, caret) : null;
+  const slashSuggestions: SlashSuggestion[] = slashRange
+    ? slashSuggestionsFor(slashRange.query, projects ?? [])
+    : [];
+  const slashActive = slashSuggestions.length
+    ? Math.min(slashIndex, slashSuggestions.length - 1)
+    : 0;
+
+  const insertSlash = (s: SlashSuggestion) => {
+    const el = taRef.current;
+    const cur = el?.selectionStart ?? caret;
+    const range = findSlashToken(text, cur);
+    if (!range) return;
+    const next = applySlashSuggestion(text, range, s.token);
+    setText(next.text);
+    setCaret(next.cursor);
+    setSlashIndex(0);
+    setSlashClosed(false);
+    window.setTimeout(() => {
+      el?.focus();
+      el?.setSelectionRange(next.cursor, next.cursor);
+      autoSizeTa();
+    }, 0);
+  };
 
   return (
     <div className="cap-shell">
-      {slashQuery !== null && (slashSuggestions.length > 0 || slashCanCreate) && (
-        <div className="cap-slash-menu">
-          <div className="cap-slash-h">选择项目</div>
-          {slashSuggestions.map((p) => (
+      {slashRange && slashSuggestions.length > 0 && (
+        <div className="cap-slash-menu" role="listbox">
+          <div className="cap-slash-h">指令与项目 · ↑↓ 选择 · Tab 确认</div>
+          {slashSuggestions.map((s, idx) => (
             <button
               type="button"
-              key={p.id}
-              className="cap-slash-item"
+              key={s.key}
+              role="option"
+              aria-selected={idx === slashActive}
+              className={
+                'cap-slash-item' +
+                (idx === slashActive ? ' active' : '') +
+                (s.kind === 'create' ? ' create' : '')
+              }
+              onMouseEnter={() => setSlashIndex(idx)}
               onMouseDown={(e) => {
                 e.preventDefault();
-                setText(`/${p.name} `);
-                taRef.current?.focus();
+                insertSlash(s);
               }}
             >
-              <span className="dot" style={{ background: p.color }} />
-              <span>{p.name}</span>
+              {s.kind === 'project' ? (
+                <span className="dot" style={{ background: s.color || 'var(--pine)' }} />
+              ) : (
+                <span className="cap-slash-kind">{s.kind === 'create' ? '+' : '/'}</span>
+              )}
+              <span className="cap-slash-label">{s.label}</span>
+              {s.desc && <span className="cap-slash-desc">{s.desc}</span>}
             </button>
           ))}
-          {slashCanCreate && (
-            <button
-              type="button"
-              className="cap-slash-item create"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setText(`/${slashQuery} `);
-                taRef.current?.focus();
-              }}
-            >
-              新建项目「{slashQuery}」
-            </button>
-          )}
         </div>
       )}
       {attachment && (
@@ -510,15 +530,8 @@ export default function Composer({
       <input
         ref={fileRef}
         type="file"
-        accept="image/*"
         style={{ display: 'none' }}
         onChange={(e) => void onPickFile(e)}
-      />
-      <input
-        ref={anyFileRef}
-        type="file"
-        style={{ display: 'none' }}
-        onChange={(e) => void onPickAnyFile(e)}
       />
 
       {linkMode ? (
@@ -582,7 +595,13 @@ export default function Composer({
             value={text}
             onFocus={() => void tryFillFromClipboard()}
             onClick={() => void tryFillFromClipboard()}
-            onChange={(e) => setText(e.target.value)}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setSlashIndex(0);
+              setSlashClosed(false);
+            }}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
@@ -591,6 +610,12 @@ export default function Composer({
               compEndRef.current = performance.now();
             }}
             onPaste={(e) => {
+              const imageFile = clipboardImageFile(e.clipboardData);
+              if (imageFile) {
+                e.preventDefault();
+                void uploadImageFile(imageFile, `粘贴图片-${Date.now()}.png`);
+                return;
+              }
               const pasted = e.clipboardData.getData('text').trim();
               if (isUrl(pasted)) {
                 e.preventDefault();
@@ -602,6 +627,30 @@ export default function Composer({
             }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
+              if (slashSuggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSlashIndex((slashActive + 1) % slashSuggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex(
+                    (slashActive - 1 + slashSuggestions.length) % slashSuggestions.length,
+                  );
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  insertSlash(slashSuggestions[slashActive]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSlashClosed(true);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void submitText();
@@ -611,18 +660,14 @@ export default function Composer({
           />
           <div className="row">
             <div className="tools">
-              <button className="tool" title="图片 / 白板 OCR" disabled={locked} onClick={() => fileRef.current?.click()}>
-                <Icon name="image" size={15} />
-                <span className="tool-label">图片</span>
-              </button>
               <button
                 className="tool"
-                title="上传任意文件（PDF / 文档 / 压缩包，最大 25MB）"
+                title="上传图片或文件（图片 / PDF / 文档 / 压缩包，最大 25MB）"
                 disabled={locked}
-                onClick={() => anyFileRef.current?.click()}
+                onClick={() => fileRef.current?.click()}
               >
                 <Icon name="file" size={15} />
-                <span className="tool-label">文件</span>
+                <span className="tool-label">附件</span>
               </button>
               <button
                 className="tool"

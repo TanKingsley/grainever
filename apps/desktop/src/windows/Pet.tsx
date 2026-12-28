@@ -4,9 +4,18 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { invoke } from '@tauri-apps/api/core';
 import { currentMonitor, getCurrentWindow, LogicalPosition, PhysicalPosition } from '@tauri-apps/api/window';
 import { emit, listen } from '@tauri-apps/api/event';
-import { api, fileUrl } from '../lib/api';
-import { parseCommandInput, overrideMeta, detectSensitiveKeywords } from '../lib/commands';
+import { api, fileUrl, type Project } from '../lib/api';
 import {
+  parseCommandInput,
+  overrideMeta,
+  detectSensitiveKeywords,
+  findSlashToken,
+  slashSuggestionsFor,
+  applySlashSuggestion,
+  type SlashSuggestion,
+} from '../lib/commands';
+import {
+  clipboardImageFile,
   isClipboardHandled,
   isUsableClipboardText,
   markClipboardHandled,
@@ -85,12 +94,17 @@ export default function Pet() {
   type PetAttachment =
     | { kind: 'image'; url: string; key: string; name: string }
     | { kind: 'voice'; url: string; key: string; dur: string; transcribed?: boolean }
+    | { kind: 'file'; url: string; key: string; name: string; size: number; mime: string }
     | { kind: 'link'; url: string };
   const [attachment, setAttachment] = useState<PetAttachment | null>(null);
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [recSec, setRecSec] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
   const [privateMode, setPrivateMode] = useState(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [caret, setCaret] = useState(0);
+  const [slashIndex, setSlashIndex] = useState(0);
+  const [slashClosed, setSlashClosed] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const mediaRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -893,15 +907,18 @@ export default function Pet() {
   const fmtSec = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
-  const onPickImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || busy || uploading || recSec !== null) return;
+  const uploadImageFile = async (file: File, name?: string) => {
+    if (busy || uploading || recSec !== null) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setStatus('图片超过 25MB 限制');
+      return;
+    }
+    const filename = name || file.name || `image-${Date.now()}.png`;
     setUploading(true);
     setStatus('正在上传图片…');
     try {
-      const up = await api.uploadFile(file, file.name);
-      setAttachment({ kind: 'image', url: up.url, key: up.key, name: file.name });
+      const up = await api.uploadFile(file, filename);
+      setAttachment({ kind: 'image', url: up.url, key: up.key, name: filename });
       setStatus('图片已插入，可补充说明后发送');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : '图片上传失败');
@@ -909,6 +926,48 @@ export default function Pet() {
       setUploading(false);
     }
   };
+
+  const uploadDocFile = async (file: File) => {
+    if (busy || uploading || recSec !== null) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setStatus('文件超过 25MB 限制');
+      return;
+    }
+    setUploading(true);
+    setStatus('正在上传文件…');
+    try {
+      const up = await api.uploadFile(file, file.name);
+      setAttachment({
+        kind: 'file',
+        url: up.url,
+        key: up.key,
+        name: file.name,
+        size: file.size,
+        mime: file.type || 'application/octet-stream',
+      });
+      setStatus('文件已插入，可补充说明后发送');
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : '文件上传失败');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type.startsWith('image/')) await uploadImageFile(file);
+    else await uploadDocFile(file);
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    api
+      .listProjects()
+      .then(setProjects)
+      .catch(() => undefined);
+  }, [open]);
 
   const startRec = async () => {
     if (busy || uploading || recSec !== null) return;
@@ -1032,6 +1091,25 @@ export default function Pet() {
             ...over,
           },
         });
+      } else if (attachment?.kind === 'file') {
+        f = await api.createFragment({
+          client_id: crypto.randomUUID(),
+          kind: 'file',
+          content: content || attachment.name,
+          raw_text: content || attachment.name,
+          source: '宠物',
+          is_private: effectivePrivate,
+          meta: {
+            file: attachment.url,
+            fileKey: attachment.key,
+            name: attachment.name,
+            mime: attachment.mime,
+            size: attachment.size,
+            src: '文件',
+            ...(content ? { supplement: content } : {}),
+            ...over,
+          },
+        });
       } else if (attachment?.kind === 'link' || /https?:\/\/\S+/i.test(content)) {
         const url =
           attachment?.kind === 'link' ? attachment.url : (content.match(/https?:\/\/\S+/i)?.[0] ?? '');
@@ -1063,6 +1141,8 @@ export default function Pet() {
         });
       }
       setText('');
+      setCaret(0);
+      setSlashClosed(false);
       setAttachment(null);
       setLinkDraft(null);
       setPrivateMode(false);
@@ -1078,7 +1158,38 @@ export default function Pet() {
     }
   };
 
-  const canSend = !busy && !uploading && recSec === null && (!!text.trim() || !!attachment);
+  const parsedPreview = parseCommandInput(text);
+  const slashRange =
+    open && !slashClosed && linkDraft === null && recSec === null
+      ? findSlashToken(text, caret)
+      : null;
+  const slashSuggestions: SlashSuggestion[] = slashRange
+    ? slashSuggestionsFor(slashRange.query, projects)
+    : [];
+  const slashActive = slashSuggestions.length
+    ? Math.min(slashIndex, slashSuggestions.length - 1)
+    : 0;
+  const insertSlash = (item: SlashSuggestion) => {
+    const el = bubbleTaRef.current;
+    const cur = el?.selectionStart ?? caret;
+    const range = findSlashToken(text, cur);
+    if (!range) return;
+    const next = applySlashSuggestion(text, range, item.token);
+    setText(next.text);
+    setCaret(next.cursor);
+    setSlashIndex(0);
+    setSlashClosed(false);
+    window.setTimeout(() => {
+      el?.focus();
+      el?.setSelectionRange(next.cursor, next.cursor);
+    }, 0);
+  };
+
+  const canSend =
+    !busy &&
+    !uploading &&
+    recSec === null &&
+    (!!parsedPreview.content || !!attachment);
 
   return (
     <div className="pet-win">
@@ -1121,9 +1232,8 @@ export default function Pet() {
           <input
             ref={fileRef}
             type="file"
-            accept="image/*"
             style={{ display: 'none' }}
-            onChange={(e) => void onPickImage(e)}
+            onChange={(e) => void onPickFile(e)}
           />
 
           {attachment && (
@@ -1132,7 +1242,16 @@ export default function Pet() {
                 <img src={fileUrl(attachment.url)} alt="待发送图片" />
               ) : (
                 <span className="ic">
-                  <Icon name={attachment.kind === 'voice' ? 'mic' : 'link'} size={12} />
+                  <Icon
+                    name={
+                      attachment.kind === 'voice'
+                        ? 'mic'
+                        : attachment.kind === 'file'
+                          ? 'file'
+                          : 'link'
+                    }
+                    size={12}
+                  />
                 </span>
               )}
               <span className="t">
@@ -1140,7 +1259,9 @@ export default function Pet() {
                   ? attachment.name
                   : attachment.kind === 'voice'
                     ? `语音 ${attachment.dur}`
-                    : attachment.url}
+                    : attachment.kind === 'file'
+                      ? `${attachment.name} · ${(attachment.size / 1024).toFixed(1)} KB`
+                      : attachment.url}
               </span>
               <button className="x" title="移除附件" onClick={() => setAttachment(null)}>
                 ×
@@ -1177,6 +1298,36 @@ export default function Pet() {
             </div>
           )}
 
+          {slashRange && slashSuggestions.length > 0 && (
+            <div className="pet-slash-menu" role="listbox">
+              {slashSuggestions.map((item, idx) => (
+                <button
+                  type="button"
+                  key={item.key}
+                  role="option"
+                  aria-selected={idx === slashActive}
+                  className={
+                    'pet-slash-item' +
+                    (idx === slashActive ? ' active' : '') +
+                    (item.kind === 'create' ? ' create' : '')
+                  }
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertSlash(item);
+                  }}
+                >
+                  {item.kind === 'project' ? (
+                    <span className="dot" style={{ background: item.color || 'var(--pine)' }} />
+                  ) : (
+                    <span className="cap-slash-kind">{item.kind === 'create' ? '+' : '/'}</span>
+                  )}
+                  <span className="t">{item.label}</span>
+                  {item.desc && <span className="d">{item.desc}</span>}
+                </button>
+              ))}
+            </div>
+          )}
           <textarea
             ref={bubbleTaRef}
             autoFocus
@@ -1186,12 +1337,20 @@ export default function Pet() {
                 ? '补充图片说明（可选）…'
                 : attachment?.kind === 'voice'
                   ? '编辑或补充语音内容…'
-                  : attachment?.kind === 'link'
-                    ? '补充对链接的想法（可选）…'
-                    : '想到什么就写什么…'
+                  : attachment?.kind === 'file'
+                    ? '补充文件说明（可选）…'
+                    : attachment?.kind === 'link'
+                      ? '补充对链接的想法（可选）…'
+                      : '想到什么就写什么… / 指令'
             }
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+            onChange={(e) => {
+              setText(e.target.value);
+              setCaret(e.target.selectionStart ?? e.target.value.length);
+              setSlashIndex(0);
+              setSlashClosed(false);
+            }}
             onCompositionStart={() => {
               composingRef.current = true;
             }}
@@ -1199,8 +1358,39 @@ export default function Pet() {
               composingRef.current = false;
               compEndRef.current = performance.now();
             }}
+            onPaste={(e) => {
+              const imageFile = clipboardImageFile(e.clipboardData);
+              if (imageFile) {
+                e.preventDefault();
+                void uploadImageFile(imageFile, `粘贴图片-${Date.now()}.png`);
+              }
+            }}
             onKeyDown={(e) => {
               if (isImeComposing(e)) return;
+              if (slashSuggestions.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setSlashIndex((slashActive + 1) % slashSuggestions.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex(
+                    (slashActive - 1 + slashSuggestions.length) % slashSuggestions.length,
+                  );
+                  return;
+                }
+                if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                  e.preventDefault();
+                  insertSlash(slashSuggestions[slashActive]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setSlashClosed(true);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 void send();
@@ -1221,11 +1411,11 @@ export default function Pet() {
             </button>
             <button
               className="pet-tool"
-              title="插入图片"
+              title="上传图片或文件（图片 / PDF / 文档 / 压缩包，最大 25MB）"
               disabled={busy || uploading || recSec !== null}
               onClick={() => fileRef.current?.click()}
             >
-              <Icon name="image" size={14} />
+              <Icon name="file" size={14} />
             </button>
             <button
               className={'pet-tool' + (attachment?.kind === 'link' || linkDraft !== null ? ' on' : '')}

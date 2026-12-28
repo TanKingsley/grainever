@@ -134,3 +134,132 @@ export function detectSensitiveKeywords(text: string): string | null {
   }
   return null;
 }
+
+export interface SlashProject {
+  id: string;
+  name: string;
+  color?: string;
+  aliases?: string[];
+}
+
+export type SlashSuggestionKind = 'command' | 'project' | 'create';
+
+export interface SlashSuggestion {
+  key: string;
+  kind: SlashSuggestionKind;
+  /** 选中后插入的完整前缀（含 /） */
+  token: string;
+  label: string;
+  desc: string;
+  color?: string;
+}
+
+export interface SlashTokenRange {
+  start: number;
+  end: number;
+  query: string;
+}
+
+export const SLASH_COMMANDS: { token: string; label: string; desc: string }[] = [
+  { token: '/todo', label: '待办', desc: '可带时间提醒' },
+  { token: '/proj', label: '项目', desc: '项目进展' },
+  { token: '/think', label: '随想', desc: '随想' },
+  { token: '/know', label: '知识', desc: '知识积累' },
+  { token: '/privacy', label: '私密', desc: '不调用 AI，不进入检索/报告' },
+];
+
+/**
+ * 找到光标所在的 /前缀 token（仅当它位于输入开头的指令区域，前面只有完整前缀时返回）。
+ */
+export function findSlashToken(text: string, cursor: number): SlashTokenRange | null {
+  const pos = Math.max(0, Math.min(cursor, text.length));
+  const before = text.slice(0, pos);
+  const m = before.match(/(?:^|[ \t\n])(\/[^\s/]*)$/);
+  if (!m) return null;
+  const rawToken = m[1];
+  const start = before.length - rawToken.length;
+  const prefixBefore = text.slice(0, start);
+  if (prefixBefore.trim()) {
+    const parsed = parseCommandInput(prefixBefore);
+    if (parsed.content) return null;
+  }
+  const tail = text.slice(pos);
+  const tailMatch = tail.match(/^[^\s]*/);
+  const end = pos + (tailMatch ? tailMatch[0].length : 0);
+  return { start, end, query: rawToken.slice(1) };
+}
+
+/** 根据当前 / 查询串生成指令 + 项目候选 */
+export function slashSuggestionsFor(query: string, projects: SlashProject[] = []): SlashSuggestion[] {
+  const q = query.trim().toLowerCase();
+  const out: SlashSuggestion[] = [];
+
+  for (const c of SLASH_COMMANDS) {
+    const key = c.token.slice(1);
+    if (!q || key.includes(q) || c.label.toLowerCase().includes(q)) {
+      out.push({
+        key: `command:${c.token}`,
+        kind: 'command',
+        token: c.token,
+        label: c.token,
+        desc: `${c.label}${c.label === c.desc ? '' : ' · ' + c.desc}`,
+      });
+    }
+  }
+
+  const matchedProjects = projects
+    .filter((p) => /^[\p{L}\p{N}_-]{1,32}$/u.test(p.name))
+    .filter(
+      (p) =>
+        !q ||
+        p.name.toLowerCase().includes(q) ||
+        p.aliases?.some((a) => a.toLowerCase().includes(q)),
+    )
+    .sort((a, b) => {
+      const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+      const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+      return aStarts - bStarts || a.name.localeCompare(b.name);
+    })
+    .slice(0, 8);
+  for (const p of matchedProjects) {
+    const aliases = p.aliases?.filter(Boolean).slice(0, 2).join(' / ');
+    out.push({
+      key: `project:${p.id}`,
+      kind: 'project',
+      token: `/${p.name}`,
+      label: p.name,
+      desc: aliases ? `项目 · 别名 ${aliases}` : '项目',
+      color: p.color,
+    });
+  }
+
+  if (
+    q &&
+    /^[\p{L}\p{N}_-]{1,32}$/u.test(query.trim()) &&
+    !RESERVED_PROJECT_WORDS.has(q) &&
+    !projects.some((p) => p.name.toLowerCase() === q)
+  ) {
+    out.push({
+      key: `create:${query.trim()}`,
+      kind: 'create',
+      token: `/${query.trim()}`,
+      label: `新建项目「${query.trim()}」`,
+      desc: '',
+    });
+  }
+  return out;
+}
+
+/** 选中候选项：替换当前 /token 并自动补一个空格，返回新文本和光标位置 */
+export function applySlashSuggestion(
+  text: string,
+  range: SlashTokenRange,
+  token: string,
+): { text: string; cursor: number } {
+  const rest = text.slice(range.end).replace(/^[ \t]+/, '');
+  const inserted = `${token} `;
+  return {
+    text: text.slice(0, range.start) + inserted + rest,
+    cursor: range.start + inserted.length,
+  };
+}

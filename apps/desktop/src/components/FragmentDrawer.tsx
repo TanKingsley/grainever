@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CATS, type Category, type Fragment } from '@grainever/core';
 import { fileUrl, type LinkInfo, type Project, type ReviewDigest } from '../lib/api';
 import { Icon } from './Icon';
+import { openExternalUrl } from '../lib/openUrl';
 import { TimePicker } from './TimePicker';
 import { MiniSelect } from './MiniSelect';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
@@ -265,15 +266,27 @@ export default function FragmentDrawer({
             </div>
           )}
           {f.kind === 'link' && link && (
-            <div className="drawer-link">
+            <button
+              type="button"
+              className="drawer-link"
+              title={link.url ? `打开原链接：${link.url}` : '网页链接'}
+              disabled={!link.url}
+              onClick={() => link.url && openExternalUrl(link.url)}
+            >
               <span className="drawer-link-ic">
                 <Icon name="link" size={16} />
               </span>
-              <div>
-                <div className="t">{link.title}</div>
-                <div className="d">{link.domain}</div>
+              <div className="drawer-link-main">
+                <div className="t">{link.title || link.domain || link.url}</div>
+                <div className="d">{link.url || link.domain}</div>
               </div>
-            </div>
+              {link.url && (
+                <span className="drawer-link-go">
+                  打开
+                  <Icon name="up" size={12} />
+                </span>
+              )}
+            </button>
           )}
 
           {review && (review.title || review.summary || review.points?.length || review.questions?.length) && (
@@ -328,6 +341,11 @@ export default function FragmentDrawer({
               <Icon name={km.icon} size={13} sw={1.7} color="var(--ink-2)" />
               {f.kind === 'voice' ? '转写原文' : f.kind === 'image' ? '图片原文 / OCR' : f.kind === 'link' ? '原文摘录' : '原文'}
               <div className="drawer-sec-actions">
+                {f.kind === 'link' && link?.url && (
+                  <button className="drawer-copy" onClick={() => openExternalUrl(link.url)}>
+                    打开原链接
+                  </button>
+                )}
                 {onEdit && !editing && (
                   <button className="drawer-copy" onClick={startEdit}>
                     编辑
@@ -606,7 +624,21 @@ export default function FragmentDrawer({
               {link && (
                 <div className="row">
                   <span className="k">链接</span>
-                  <span className="v drawer-url">{link.url}</span>
+                  <span className="v">
+                    {link.url ? (
+                      <button
+                        type="button"
+                        className="drawer-url-btn"
+                        title="打开原链接"
+                        onClick={() => openExternalUrl(link.url)}
+                      >
+                        {link.url}
+                        <Icon name="up" size={11} />
+                      </button>
+                    ) : (
+                      <span className="drawer-url">{link.domain}</span>
+                    )}
+                  </span>
                 </div>
               )}
             </div>

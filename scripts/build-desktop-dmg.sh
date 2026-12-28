@@ -16,7 +16,9 @@ echo "[build] 构建桌面端 + 打包 DMG..."
 pnpm --filter @grainever/desktop tauri build --bundles dmg
 
 echo "[build] 产物："
-find "$ROOT/target/release/bundle" "$ROOT/apps/desktop/src-tauri/target/release/bundle" \
-  -maxdepth 3 -type f -name '*.dmg' -print 2>/dev/null | while read -r f; do
+for dir in "$ROOT/target/release/bundle" "$ROOT/apps/desktop/src-tauri/target/release/bundle"; do
+  [ -d "$dir" ] || continue
+  find "$dir" -maxdepth 3 -type f -name '*.dmg' -print 2>/dev/null
+done | while read -r f; do
   ls -lh "$f"
 done

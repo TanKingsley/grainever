@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
 import { Icon, type IconName } from './Icon';
 import { fileUrl } from '../lib/api';
+import { openExternalUrl } from '../lib/openUrl';
 
 export function Logo({ size = 30 }: { size?: number }) {
   return (
@@ -357,15 +358,25 @@ export function FragCard({
       )}
 
       {f.kind === 'link' && (
-        <div className="dk-frag-link">
+        <button
+          type="button"
+          className="dk-frag-link"
+          title={link?.url ? `打开原链接：${link.url}` : '查看链接详情'}
+          onClick={(e) => {
+            if (!link?.url) return;
+            e.stopPropagation();
+            openExternalUrl(link.url);
+          }}
+        >
           <span className="link-ic">
             <Icon name="link" size={14} />
           </span>
           <div className="link-meta">
-            <div className="t">{link?.title || f.topic || '网页链接'}</div>
-            <div className="d">{link?.domain || '链接'}</div>
+            <div className="t">{link?.title || link?.domain || f.topic || '网页链接'}</div>
+            <div className="d">{link?.url || link?.domain || '链接'}</div>
           </div>
-        </div>
+          {link?.url && <Icon name="up" size={13} />}
+        </button>
       )}
 
       <div className="txt">{body}</div>
