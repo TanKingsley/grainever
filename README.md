@@ -23,7 +23,7 @@ apps/desktop        桌面端：Tauri 2 + React 18 + TypeScript + Vite；Three.j
   src-tauri/        Rust 壳：窗口、托盘、全局快捷键、宠物 NSPanel、导出与剪贴板命令
 apps/server         Rust 后端：Axum 0.8 + SQLx 0.8 + PostgreSQL 16 + MinIO
   src/              路由、AI 客户端、后台加工、报告 / 调度、字段加密、对象存储
-  migrations/       SQL 迁移（0001 ~ 0033，启动时自动执行）
+  migrations/       SQL 迁移（0001 ~ 0036，共 34 个文件，启动时自动执行）
 apps/mobile         Expo 51 / React Native 轻量客户端
 packages/core       前后端共享类型与分类常量
 deploy/             生产 Dockerfile、Compose、Caddyfile、环境变量示例与部署说明

@@ -34,7 +34,8 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns"
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "shortDescription": "拾穗 GrainEver 碎片沉淀助手",
     "longDescription": "把随手丢下的语音、文字、图片、链接和微信消息沉淀成随时可取的记忆。",

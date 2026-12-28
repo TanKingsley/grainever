@@ -118,7 +118,7 @@
 
 ### 3.5 数据与存储
 
-**PostgreSQL 表**（`apps/server/migrations` 0001–0024）
+**PostgreSQL 表**（`apps/server/migrations` 0001–0036，共 34 个迁移文件；0010、0011 未使用）
 
 | 表 | 用途 |
 |---|---|
@@ -127,7 +127,7 @@
 | `otp_codes` | 邮箱验证码（SHA-256 哈希、10 分钟过期、用途 `purpose=login/reset`、`attempts` 最多 10 次） |
 | `login_attempts` | 登录失败计数与临时锁定（连续 10 次锁定 15 分钟） |
 | `registration_allowlist` | 注册白名单（仅白名单邮箱可注册） |
-| `fragments` | 碎片主表：`raw_text` / `content` / `status` / `summary` / `entities` / `cat` / `topic` / `tags` / `due_label` / `done` / `meta` / `is_private` / `client_id` / 软删除 / `updated_at`；私密碎片敏感字段以 `enc:v1:` 密文存储 |
+| `fragments` | 碎片主表：`raw_text` / `content` / `status` / `summary` / `entities` / `cat` / `topic` / `tags` / `due_label` / `done` / `meta` / `is_private` / `client_id` / `project_id` / 软删除 / `updated_at`；私密碎片敏感字段以 `enc:v1:` 密文存储 |
 | `weekly_reports` | 日报 / 周报：`period_type` + `week_start` 唯一；`summary` 含结构化 digest 与模板 HTML |
 | `embeddings` | 向量表（`DOUBLE PRECISION[]` + 模型名/维度），服务端余弦计算 |
 | `settings` | 旧版全局设置表（AI 配置已迁移到 `user_settings`） |
@@ -135,6 +135,15 @@
 | `memories` | 长期记忆（preference/project/convention/fact） |
 | `topic_summaries` | 主题综述缓存，`UNIQUE(user_id, topic)` |
 | `daily_reviews` | 每日/每周重温记录与反馈 |
+| `calendars` / `calendar_events` | 日历与日程：多日历（名称/颜色/排序）+ 事件（标题/描述/地点/起止/全天/重复规则） |
+| `daily_briefings` | 每日简报（今日小笺），`content` 存 JSONB |
+| `projects` | 项目：`name` / `aliases`（别名，与行内指令 `/项目名` 对应）/ `color` / `description` / `archived_at`；碎片经 `project_id` 归属项目 |
+| `project_chat_messages` | 项目问答历史：`role` / `content` / `sources` / `answer_source` |
+| `diaries` | 日记：按 `day` 存 `title` / `content` / `mood` / `tags` / `is_private`（私密日记正文与标题加密存储） |
+| `wechat_bindings` / `wechat_bind_codes` | 微信多用户绑定：按 `openid` 绑定到账号；一次性绑定码（过期/已用/撤销） |
+| `account_invites` | 邀请制账户：邀请人 / 邮箱 / `token_hash` / 过期 / 已用 / 撤销 |
+| `topic_aliases` | 主题别名映射（`alias` → `canonical`），`PRIMARY KEY(user_id, alias)` |
+| `push_tokens` | 移动端推送令牌（Expo Push Token，`platform` / `device_name`） |
 
 **字段加密**：
 - 算法 AES-256-GCM（`ring`），密文格式 `enc:v1:<nonce+ciphertext base64>`
@@ -223,11 +232,12 @@ apps/desktop        桌面端：Tauri 2（Rust 宿主）+ React 18 + TS + Vite�
     styles/         tokens.css · base.css · shell.css · pages/{timeline,todo,topics,reports,settings,privacy,login}.css · theme-fixes.css
   src-tauri/        lib.rs（窗口/托盘/快捷键/单实例/macOS 服务/宠物 NSPanel/导出/剪贴板命令）· Info.plist · capabilities
 apps/server         Rust 后端（Axum 0.8 + SQLx 0.8 + Tokio）
-  src/routes        fragments / capture / ask / topics / memory / settings / push / auth_routes / sync / review / wechat_mp
+  src/routes        fragments / capture / ask / topics / memory / settings / push / auth_routes / sync / review /
+                    wechat_mp / calendar / projects / diaries / invites / briefing / site
   src/ai            llm.rs（多服务商客户端 + 提示词）· classify.rs（规则兜底）
   src/              auth / crypto(AES-GCM 字段加密) / notify(SMTP 验证码) / processor / storage(MinIO) /
                     weekly(报告+调度) / push / models / config / state / error
-  migrations/       0001 ~ 0024
+  migrations/       0001 ~ 0036（共 34 个，0010/0011 未使用）
 apps/mobile         Expo 51 + RN 0.74 轻量客户端（index.js · metro.config.js）
 packages/core       前后端共享 TypeScript 类型（Fragment / Category / CATS / API 输入类型）
 deploy/             生产 Dockerfile / docker-compose.prod.yml / Caddyfile / .env.prod.example / README.md
@@ -267,6 +277,12 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 | `routes/review.rs` | 每日/每周重温生成（规则预筛 + LLM 策展）、反馈、公开记录打开 |
 | `routes/wechat_mp.rs` | 微信服务号 webhook 验签/解析/入库/回复、消息源配置 |
 | `routes/sync.rs` | WebSocket 按用户订阅广播 |
+| `routes/calendar.rs` | 日历与日程：多日历（名称/颜色/排序）与事件 CRUD |
+| `routes/projects.rs` | 项目 CRUD/归档/恢复、项目摘要、项目问答历史列表与清空（问答发起走 `/ask` 的 `project_id`） |
+| `routes/diaries.rs` | 日记按日读写/删除、草稿生成、AI 写作辅助（`/diary-assist`） |
+| `routes/invites.rs` | 邀请制账户：生成/列出/撤销邀请，公开令牌校验 `/api/v1/auth/invite/{token}` |
+| `routes/briefing.rs` | 每日简报（今日小笺）生成与读取 |
+| `routes/site.rs` | 内置官网：首页 `/`（下载页）、邀请注册页 `/invite/{token}`、`/site.css` |
 | `weekly.rs` | 报告生成（daily/weekly）、结构化 digest、模板 HTML、逐用户 60s 调度（生成/推送/重温） |
 | `storage.rs` | MinIO 封装（启动建桶、put/get） |
 | `ai/llm.rs` | 多 provider LlmClient、理解/总结/问答/主题综述/报告摘要/重温策展/记忆提取 |
@@ -283,6 +299,10 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
   POST /api/v1/auth/password/reset/request   忘记密码：发送邮箱验证码
   POST /api/v1/auth/password/reset/confirm   忘记密码：校验验证码并重置
   GET/POST /api/v1/webhooks/wechat/{channel} 微信回调验签与消息接收
+  GET  /api/v1/auth/invite/{token}    邀请令牌校验（邀请注册页使用）
+  GET  /                              官网首页（下载页）
+  GET  /invite/{token}                邀请注册页 HTML
+  GET  /site.css                      官网样式
   GET  /r/{report_id}                公开报告 HTML 页面（清洗旧 HTML）
 
 需登录（或 AUTH_REQUIRED=false 时回落开发用户）：
@@ -304,6 +324,15 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
            GET/PUT /api/v1/settings/push POST /api/v1/settings/push/test
            GET/PUT /api/v1/settings/wechat
            GET /api/v1/ai/status   POST /api/v1/embeddings/backfill
+  日历     GET/POST /api/v1/calendars    PATCH/DELETE /api/v1/calendars/{id}
+           GET/POST /api/v1/events       PATCH/DELETE /api/v1/events/{id}
+  项目     GET/POST /api/v1/projects     PATCH/DELETE /api/v1/projects/{id}
+           GET /api/v1/projects/{id}/summary
+           GET/DELETE /api/v1/projects/{id}/chat（项目问答发起：POST /api/v1/ask 带 project_id）
+  日记     GET /api/v1/diaries   GET/PUT/DELETE /api/v1/diaries/{day}
+           POST /api/v1/diaries/{day}/generate-draft   POST /api/v1/diary-assist
+  简报     GET /api/v1/briefing/daily
+  邀请     GET/POST /api/v1/invites    DELETE /api/v1/invites/{id}
   同步     GET /api/v1/ws?token=
 ```
 
@@ -311,7 +340,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 
 ## 5. 测试与质量
 
-- **后端单元测试**：`cargo test -p grainever-server`，49 个用例全过
+- **后端单元测试**：`cargo test -p grainever-server`，53 个用例全过
   覆盖：分类规则与摘要截断、多 provider 独立性、JSON 清洗、HTML 围栏/事件属性剥离、JWT、PBKDF2 哈希校验、设置覆盖与掩码、检索词剥离与余弦、链接解析/正文提取、报告周期/模板/Base URL 归一化、微信验签与被动回复等
 - **接口实测（curl）**：注册白名单 403 / 加入白名单注册成功；默认账号登录；私密字段加密/解密及切换私密回明文；登录失败第 10 次锁定；验证码第 10 次错误作废；找回密码 request/confirm 流程；`AUTH_REQUIRED=true` 401、CORS 白名单、非管理员/用户 AI 配置隔离与跨设备共享
 - **前端**：`pnpm typecheck`（core/desktop/mobile）、`vite build`、Tauri release 打包均通过；`expo export --platform android` 成功生成 Hermes bundle
@@ -325,7 +354,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 1. **公网部署未实机验证**：`server.Dockerfile` 未真正 build，生产 compose/HTTPS/域名/微信回调需在真实服务器验收
 2. **真实 SMTP 投递未自动化验证**：找回密码与邮箱推送已用真实 SMTP 手工触达，但发信到达率/垃圾箱过滤依赖邮箱服务商；生产需配置 `PUBLIC_BASE_URL` 为公网 HTTPS 地址
 3. **移动端功能已补齐**：具备离线缓存/队列（文字/图片/语音）、碎片编辑与项目分配、分页时间线、隐私空间密码锁与加密日记/AI 写作辅助、日历、项目、AI 模型配置、移动端推送、深色主题、待办、重温、日报/周报、搜索历史与行内指令；正式推送需配置 FCM/APNs，iOS 需 Apple 证书后 TestFlight 分发，发布前需持续真机回归
-4. **Windows / Linux 桌面端未适配**：宠物窗口行为、剪贴板（非 macOS 返回 None）、PDF Chrome 路径、快捷键、图标、签名均待处理
+4. **Windows 桌面端已可构建、待真机验证；Linux 未适配**：已有 `scripts/build-windows.ps1` 一键出 NSIS 安装包（`cargo check` + `tauri build` 均通过，产物 `GrainEver_<version>_x64-setup.exe`）；剪贴板带入（`arboard`）、PDF 导出（Windows Chrome/Edge 路径）、`icon.ico`、开机自启（跨平台插件）均已补齐。遗留：未做代码签名（SmartScreen 提示未知发布者）、宠物窗口为普通透明置顶窗（无 macOS NSPanel 的跨全屏置顶 / 可成 key window 行为）、全局快捷键/托盘/宠物焦点等需真机回归；Linux 仍待适配
 5. **发布运维**：Tauri updater endpoints/pubkey 未配置；macOS 未公证；Windows 未签名；监控告警未接入
 6. **加密范围**：私密字段与 MinIO 对象存储附件均已使用 AES-256-GCM 加密（服务端透明解密；服务器运行时仍可读取原文）；`DATA_ENCRYPTION_KEY` / `JWT_SECRET` 修改会导致已有密文字段与附件不可读，需要固定并备份
 7. **pgvector 未启用**：向量存普通数组表服务端计算余弦，规模上来后可迁 HNSW
@@ -340,7 +369,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 ## 7. 后续路线（建议）
 
 1. 公网实机部署验收：镜像构建、HTTPS、域名、`PUBLIC_BASE_URL`、微信回调、SMTP 找回密码、备份恢复演练
-2. 桌面端 Windows / Linux 适配与签名打包；Tauri updater 发布流程
+2. 桌面端 Windows 已可构建安装包，仍需代码签名与真机回归；Linux 适配；Tauri updater 发布流程
 3. 移动端配置 FCM/APNs 与证书，完成新版本 APK / TestFlight 真机回归分发
 4. 发布运维：监控告警、密钥管理、定期备份校验
 5. 体验深化：检索排序、主题与报告可视化、标签编辑、Markdown 导入
