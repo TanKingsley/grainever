@@ -33,7 +33,7 @@
           <a class="btn btn-primary" href="/downloads/GrainEver_0.1.24_aarch64.dmg" download>下载 macOS 版</a>
           <a class="btn btn-ghost" href="#features">了解能力</a>
         </div>
-        <div class="hero-note">当前版本 v0.1.24 · Apple Silicon · 需登录后使用，支持自建服务器</div>
+        <div class="hero-note">当前版本 v0.1.24 · 支持 macOS / Windows / Linux / Android · 需登录后使用，支持自建服务器</div>
       </div>
       <div class="hero-card" aria-hidden="true">
         <div class="mock-bar"><i></i><i></i><i></i></div>
@@ -98,7 +98,7 @@
     <section id="download" class="wrap">
       <div class="section-head">
         <h2>下载拾穗</h2>
-        <p>提供 macOS 桌面端与 Android 移动端；其他平台正在逐步完善。</p>
+        <p>提供 macOS、Windows、Linux 桌面端与 Android 移动端，同一账号多端同步。</p>
       </div>
       <div class="download-grid">
         <div class="download-card primary">
@@ -119,22 +119,33 @@
         </div>
         <div class="download-card">
           <div class="download-info">
+            <h3>Windows（x64）<span class="badge">可下载</span></h3>
+            <p>NSIS 安装包 · 宠物窗口 · 全局快捷键 · 本地 Markdown 导出</p>
+            <div class="meta">版本 v0.1.24 · .exe · 约 5 MB</div>
+          </div>
+          <a class="btn btn-primary" href="/downloads/GrainEver_0.1.24_x64-setup.exe" download>下载 EXE</a>
+        </div>
+        <div class="download-card">
+          <div class="download-info">
+            <h3>Linux（x64）<span class="badge">可下载</span></h3>
+            <p>Debian / Ubuntu 用 .deb，其他发行版可用免安装 .AppImage</p>
+            <div class="meta">版本 v0.1.24 · .deb / .AppImage</div>
+          </div>
+          <div class="download-actions">
+            <a class="btn btn-primary" href="/downloads/GrainEver_0.1.24_amd64.deb" download>下载 DEB</a>
+            <a class="btn btn-ghost" href="/downloads/GrainEver_0.1.24_amd64.AppImage" download>下载 AppImage</a>
+          </div>
+        </div>
+        <div class="download-card">
+          <div class="download-info">
             <h3>iOS<span class="badge muted">内测中</span></h3>
             <p>轻量捕捉与回看，计划通过 TestFlight 内测</p>
             <div class="meta">暂未开放下载</div>
           </div>
           <button class="btn btn-ghost" disabled>即将开放</button>
         </div>
-        <div class="download-card">
-          <div class="download-info">
-            <h3>Windows / Linux<span class="badge muted">规划中</span></h3>
-            <p>跨平台桌面壳适配中</p>
-            <div class="meta">暂未开放下载</div>
-          </div>
-          <button class="btn btn-ghost" disabled>即将开放</button>
-        </div>
       </div>
-      <p class="platform-note">首次打开未签名版本时，macOS 可能提示“无法验证开发者”；如遇拦截请在“系统设置 → 隐私与安全性”中允许打开，正式签名与公证版本将在后续发布。</p>
+      <p class="platform-note">首次打开未签名版本时，macOS / Windows 可能提示“无法验证开发者”或“未知发布者”；如遇拦截请在系统设置中允许打开。Linux 的 .AppImage 下载后赋予可执行权限即可运行（chmod +x）。</p>
     </section>
 
     <section id="how" class="wrap">
