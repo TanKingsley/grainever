@@ -737,3 +737,45 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml log
     - `已收到，拾穗正在...` → 消息未识别为绑定命令或发到了另一个通道
     - 完全没有回复 → 查服务器日志 `[微信]`，确认消息到了对应回调
 20. **微信消息进了错误的拾穗账号**：服务端按 `(channel, openid)` 查 `wechat_bindings`；确认该微信已绑定当前账号，公众号里发送 `解绑` 后到正确账号重新生成绑定码绑定。通道还没有任何绑定微信时，未绑定发送者会沿用配置归属账号接收，完成第一个绑定后改为只接收已绑定微信
+
+
+## 移动端网页版 / PWA（iOS 零成本入口）
+
+移动端支持导出为网页版并部署到 `/m/`，iPhone Safari 可直接使用并「添加到主屏幕」。
+
+构建：
+
+```bash
+./scripts/build-mobile-web.sh
+# 产物：apps/mobile/dist-web/
+```
+
+上传到服务器：
+
+```bash
+ssh root@<服务器IP> "mkdir -p /opt/GrainEver/m"
+scp -r apps/mobile/dist-web/* root@<服务器IP>:/opt/GrainEver/m/
+```
+
+在 Nginx 站点配置（如 `/etc/nginx/sites-enabled/grainever` 的 server 块）增加：
+
+```nginx
+location = /m { return 301 /m/; }
+location ^~ /m/ {
+    root /opt/GrainEver;
+    index index.html;
+    try_files $uri $uri/ /m/index.html;
+}
+location ^~ /m/_expo/ {
+    root /opt/GrainEver;
+    expires 30d;
+    add_header Cache-Control "public, immutable";
+}
+```
+
+然后 `nginx -t && nginx -s reload`，访问 `https://你的域名/m/` 即可。
+
+说明：
+- `scripts/build-mobile-web.sh` 默认使用 `EXPO_PUBLIC_API_BASE=https://grainever.huggingbe.cn`；
+- Service Worker 只缓存 `/m/` 下的静态资源，不缓存 `/api/` 数据；
+- iOS 添加到主屏幕后以 standalone 模式运行，远程推送在 iOS 网页版不可用（本地使用不受影响）。

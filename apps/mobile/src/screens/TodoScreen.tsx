@@ -274,7 +274,7 @@ export default function TodoScreen({
         </View>
         <View style={s.todoDueRow}>
           <View style={s.flex}>
-            <Text style={s.aiFieldLabel}>截止日期（可选）</Text>
+            <Text style={[s.aiFieldLabel, { marginBottom: 6 }]}>截止日期（可选）</Text>
             <DateTimeField
               mode="date"
               value={dueDate}
@@ -287,7 +287,7 @@ export default function TodoScreen({
           </View>
           {dueDate ? (
             <View style={{ width: 112 }}>
-              <Text style={s.aiFieldLabel}>提醒时间</Text>
+              <Text style={[s.aiFieldLabel, { marginBottom: 6 }]}>提醒时间</Text>
               <DateTimeField mode="time" value={dueTime} onChange={setDueTime} disabled={adding} />
             </View>
           ) : null}

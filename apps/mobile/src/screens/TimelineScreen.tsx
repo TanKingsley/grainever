@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Clipboard,
   Image,
   Linking,
   Modal,
@@ -116,11 +117,13 @@ const TimelineItem = React.memo(
     onOpen,
     onLongPress,
     onOpenImage,
+    styleSheet: _styleSheet,
   }: {
     item: Fragment;
     onOpen: (f: Fragment) => void;
     onLongPress: (f: Fragment) => void;
     onOpenImage: (url: string) => void;
+    styleSheet: unknown;
   }) {
     return (
       <View style={s.tlItemRow}>
@@ -183,7 +186,8 @@ const TimelineItem = React.memo(
   (prev, next) =>
     prev.item.id === next.item.id &&
     prev.item.updated_at === next.item.updated_at &&
-    prev.item.done === next.item.done,
+    prev.item.done === next.item.done &&
+    prev.styleSheet === next.styleSheet,
 );
 
 export default function TimelineScreen({
@@ -620,6 +624,7 @@ export default function TimelineScreen({
             onOpen={openDetail}
             onLongPress={openActions}
             onOpenImage={openImage}
+            styleSheet={s}
           />
         )}
       />
@@ -637,82 +642,112 @@ export default function TimelineScreen({
         onRequestClose={() => setActionFrag(null)}
       >
         <Pressable style={sheetStyles.backdrop} onPress={() => setActionFrag(null)}>
-          <Pressable style={sheetStyles.sheet} onPress={(e) => e.stopPropagation()}>
-            <Text style={sheetStyles.title} numberOfLines={2}>
+          <Pressable
+            style={[sheetStyles.sheet, { backgroundColor: T.card }]}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <Text style={[sheetStyles.title, { color: T.ink3 }]} numberOfLines={2}>
               {actionFrag?.summary || actionFrag?.content || '碎片操作'}
             </Text>
-            <TouchableOpacity
-              style={sheetStyles.row}
-              onPress={() => {
-                const f = actionFrag;
-                setActionFrag(null);
-                if (f) openDetail(f);
-              }}
+            <ScrollView
+              style={sheetStyles.scroll}
+              contentContainerStyle={sheetStyles.scrollContent}
+              bounces={false}
+              showsVerticalScrollIndicator={false}
             >
-              <Feather name="eye" size={16} color={T.ink2} />
-              <Text style={sheetStyles.rowText}>查看详情 / 编辑</Text>
-            </TouchableOpacity>
-            {actionFrag?.cat === 'todo' ? (
+              <TouchableOpacity
+                style={sheetStyles.row}
+                onPress={() => {
+                  const f = actionFrag;
+                  setActionFrag(null);
+                  if (f) openDetail(f);
+                }}
+              >
+                <Feather name="eye" size={16} color={T.ink2} />
+                <Text style={[sheetStyles.rowText, { color: T.ink }]}>查看详情 / 编辑</Text>
+              </TouchableOpacity>
               <TouchableOpacity
                 style={sheetStyles.row}
                 onPress={() => {
                   const f = actionFrag;
                   setActionFrag(null);
                   if (!f) return;
-                  const nextDone = !f.done;
-                  void api
-                    .updateFragment(f.id, { done: nextDone, base_updated_at: f.updated_at })
-                    .then((updated) => handleUpdate(updated))
-                    .catch((e) =>
-                      Alert.alert('操作失败', e instanceof Error ? e.message : '更新待办失败'),
-                    );
+                  const text = (f.raw_text || f.content || '').trim();
+                  if (text) {
+                    Clipboard.setString(text);
+                    Alert.alert('已复制', '碎片原文已复制到剪贴板');
+                  }
                 }}
               >
-                <Feather name="check-square" size={16} color={T.ink2} />
-                <Text style={sheetStyles.rowText}>{actionFrag.done ? '恢复待办' : '标记完成'}</Text>
+                <Feather name="copy" size={16} color={T.ink2} />
+                <Text style={[sheetStyles.rowText, { color: T.ink }]}>复制原文</Text>
               </TouchableOpacity>
-            ) : null}
-            {actionFrag?.meta?.link &&
-            typeof (actionFrag.meta.link as { url?: unknown }).url === 'string' ? (
+              {actionFrag?.cat === 'todo' ? (
+                <TouchableOpacity
+                  style={sheetStyles.row}
+                  onPress={() => {
+                    const f = actionFrag;
+                    setActionFrag(null);
+                    if (!f) return;
+                    const nextDone = !f.done;
+                    void api
+                      .updateFragment(f.id, { done: nextDone, base_updated_at: f.updated_at })
+                      .then((updated) => handleUpdate(updated))
+                      .catch((e) =>
+                        Alert.alert('操作失败', e instanceof Error ? e.message : '更新待办失败'),
+                      );
+                  }}
+                >
+                  <Feather name="check-square" size={16} color={T.ink2} />
+                  <Text style={[sheetStyles.rowText, { color: T.ink }]}>
+                    {actionFrag.done ? '恢复待办' : '标记完成'}
+                  </Text>
+                </TouchableOpacity>
+              ) : null}
+              {actionFrag?.meta?.link &&
+              typeof (actionFrag.meta.link as { url?: unknown }).url === 'string' ? (
+                <TouchableOpacity
+                  style={sheetStyles.row}
+                  onPress={() => {
+                    const f = actionFrag;
+                    setActionFrag(null);
+                    const url = f?.meta?.link ? (f.meta.link as { url?: string }).url : undefined;
+                    if (url) {
+                      void Linking.openURL(url).catch(() => undefined);
+                    }
+                  }}
+                >
+                  <Feather name="external-link" size={16} color={T.ink2} />
+                  <Text style={[sheetStyles.rowText, { color: T.ink }]}>打开原链接</Text>
+                </TouchableOpacity>
+              ) : null}
               <TouchableOpacity
                 style={sheetStyles.row}
                 onPress={() => {
                   const f = actionFrag;
                   setActionFrag(null);
-                  const url = f?.meta?.link ? (f.meta.link as { url?: string }).url : undefined;
-                  if (url) {
-                    void Linking.openURL(url).catch(() => undefined);
-                  }
+                  if (!f) return;
+                  Alert.alert('删除碎片', '删除后无法恢复，确认删除？', [
+                    { text: '取消', style: 'cancel' },
+                    {
+                      text: '删除',
+                      style: 'destructive',
+                      onPress: () => void handleDelete(f.id),
+                    },
+                  ]);
                 }}
               >
-                <Feather name="external-link" size={16} color={T.ink2} />
-                <Text style={sheetStyles.rowText}>打开原链接</Text>
+                <Feather name="trash-2" size={16} color={T.danger} />
+                <Text style={[sheetStyles.rowText, { color: T.danger }]}>删除碎片</Text>
               </TouchableOpacity>
-            ) : null}
+            </ScrollView>
             <TouchableOpacity
-              style={sheetStyles.row}
-              onPress={() => {
-                const f = actionFrag;
-                setActionFrag(null);
-                if (!f) return;
-                Alert.alert('删除碎片', '删除后无法恢复，确认删除？', [
-                  { text: '取消', style: 'cancel' },
-                  {
-                    text: '删除',
-                    style: 'destructive',
-                    onPress: () => void handleDelete(f.id),
-                  },
-                ]);
-              }}
-            >
-              <Feather name="trash-2" size={16} color={T.danger} />
-              <Text style={[sheetStyles.rowText, { color: T.danger }]}>删除碎片</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[sheetStyles.row, sheetStyles.cancel]}
+              style={[sheetStyles.row, sheetStyles.cancel, { backgroundColor: T.paper }]}
               onPress={() => setActionFrag(null)}
             >
-              <Text style={[sheetStyles.rowText, sheetStyles.cancelText]}>取消</Text>
+              <Text style={[sheetStyles.rowText, sheetStyles.cancelText, { color: T.ink2 }]}>
+                取消
+              </Text>
             </TouchableOpacity>
           </Pressable>
         </Pressable>
@@ -813,20 +848,25 @@ const sheetStyles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
-    backgroundColor: T.card,
     borderTopLeftRadius: 18,
     borderTopRightRadius: 18,
     paddingTop: 14,
-    paddingBottom: 24,
+    paddingBottom: 20,
     paddingHorizontal: 16,
     gap: 4,
   },
   title: {
     fontSize: 12,
-    color: T.ink3,
     paddingHorizontal: 8,
     paddingBottom: 8,
     lineHeight: 1.5,
+  },
+  scroll: {
+    maxHeight: 330,
+  },
+  scrollContent: {
+    gap: 2,
+    paddingBottom: 4,
   },
   row: {
     flexDirection: 'row',
@@ -838,15 +878,13 @@ const sheetStyles = StyleSheet.create({
   },
   rowText: {
     fontSize: 15,
-    color: T.ink,
     fontWeight: '500',
   },
   cancel: {
     justifyContent: 'center',
     marginTop: 4,
-    backgroundColor: T.paper,
   },
   cancelText: {
-    color: T.ink2,
+    fontWeight: '600',
   },
 });

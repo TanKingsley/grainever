@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "df22929d-e3f4-481c-b409-9fb0bfa4e95d"
+      }
+    },
+    "android": {
+      "package": "com.changqing_vip.grainever"
+    }
+  }
+}

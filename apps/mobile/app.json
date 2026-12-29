@@ -49,6 +49,9 @@
     "web": {
       "bundler": "metro",
       "favicon": "./assets/icon.png"
+    },
+    "experiments": {
+      "baseUrl": "/m"
     }
   }
 }
