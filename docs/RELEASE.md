@@ -68,8 +68,8 @@ VITE_API_BASE=https://your.domain ./scripts/build-desktop-dmg.sh
 
 - **正式发版**：推送 `v*` tag 自动触发三平台构建，全部成功后自动创建 GitHub Release：
   ```bash
-  git tag -a v0.1.25 -m "v0.1.25"
-  git push origin v0.1.25
+  git tag -a v0.1.26 -m "v0.1.26"
+  git push origin v0.1.26
   ```
 - **手动测试构建**：GitHub 仓库 → Actions → `Build Desktop Installers` → `Run workflow`，选择分支运行；产物在对应 run 的 Artifacts 中下载，不创建 Release。
 - 普通 push 到 `main` 不再自动触发构建（节省 Actions 时间，尤其 macOS runner 队列）。
