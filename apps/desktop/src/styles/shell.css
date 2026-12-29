@@ -1390,6 +1390,36 @@
   justify-content: flex-start;
   padding-top: 2px;
 }
+.auth-update-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+}
+.auth-update-row .k {
+  width: 40px;
+  flex-shrink: 0;
+  padding-top: 0;
+  line-height: 1;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.auth-update-version {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary, var(--ink-2));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auth-update-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 .auth-invite-result {
   display: flex;
   flex-direction: column;

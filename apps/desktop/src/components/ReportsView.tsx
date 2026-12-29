@@ -59,14 +59,16 @@ export default function WeeklyView({
   const currentStart = reportType === 'daily' ? yesterdayStr : mondayStr;
 
   // 仅加载已有报告，不在打开页面时即时调用模型生成（由定时任务或手动按钮触发）
-  const load = async (type: 'daily' | 'weekly') => {
+  // selectWeekStart 可指定重新生成后要继续查看的报告周期；不传则定位到当前周期
+  const load = async (type: 'daily' | 'weekly', selectWeekStart?: string) => {
     setLoading(true);
     try {
       const list = (await api.listReports(type))
         .filter((r) => (r.period_type ?? 'weekly') === type)
         .filter((r) => Number((r.summary as Record<string, unknown> | undefined)?.total ?? 1) > 0);
       setReports(list);
-      const cur = list.find((r) => r.week_start === currentStart);
+      const target = selectWeekStart ?? currentStart;
+      const cur = list.find((r) => r.week_start === target);
       setSelectedId(cur?.id ?? list[0]?.id ?? null);
       setErr('');
     } catch (e) {
@@ -113,17 +115,20 @@ export default function WeeklyView({
     setGenerating(true);
     setErr('');
     setNotice('');
+    const targetWeek = selected?.week_start ?? currentStart;
     try {
-      // 日报生成「昨天」的完整日报；周报生成本周周报
+      // 优先重新生成当前选中的历史报告；没有选中时生成昨天日报 / 本周周报
       const res =
         reportType === 'daily'
-          ? await api.generateReport('daily', yesterdayStr)
-          : await api.generateReport('weekly');
+          ? await api.generateReport('daily', targetWeek)
+          : await api.generateReport('weekly', targetWeek);
       if (res.skipped) {
         setNotice(res.message || '本期内容较少，先不生成正式报告');
-        await load(reportType);
+        await load(reportType, targetWeek);
       } else {
-        await load(reportType);
+        const doneWeek = res.week_start ?? targetWeek;
+        setNotice(`已重新生成 ${doneWeek} 的${reportType === 'daily' ? '日报' : '周报'}`);
+        await load(reportType, doneWeek);
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : '生成失败');
@@ -258,7 +263,13 @@ export default function WeeklyView({
                   }}
                 >
                   <Icon name="refresh" size={13} sw={1.9} />
-                  {reportType === 'daily' ? '手动生成昨日日报' : '手动生成本周周报'}
+                  {selected
+                    ? reportType === 'daily'
+                      ? `重新生成 ${selected.week_start} 日报`
+                      : `重新生成 ${selected.week_start} 所在周周报`
+                    : reportType === 'daily'
+                      ? '手动生成昨日日报'
+                      : '手动生成本周周报'}
                 </button>
                 <button
                   type="button"

@@ -3,7 +3,7 @@ import { api, detectPlatform, extractInviteToken, fileUrl, getApiBase, getDevice
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 import Modal from './Modal';
-import { checkDesktopUpdate, installDesktopUpdate, type UpdateCheckResult } from '../lib/updater';
+import { checkDesktopUpdate, getDesktopVersion, installDesktopUpdate, type UpdateCheckResult } from '../lib/updater';
 
 /**
  * 账户弹窗：
@@ -47,6 +47,7 @@ export default function AuthModal({
   const [updateMsg, setUpdateMsg] = useState('');
   const [updateErr, setUpdateErr] = useState('');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [currentVersion, setCurrentVersion] = useState('');
   const avatarRef = useRef<HTMLInputElement>(null);
 
   // 邀请管理
@@ -65,6 +66,18 @@ export default function AuthModal({
       // 账户弹窗中邀请列表加载失败不阻塞主流程
     }
   };
+
+  useEffect(() => {
+    let cancelled = false;
+    void getDesktopVersion()
+      .then((v) => {
+        if (!cancelled && v) setCurrentVersion(v);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     setDisplayName(me?.user.display_name ?? '');
@@ -255,6 +268,7 @@ export default function AuthModal({
     try {
       const r = await checkDesktopUpdate();
       setUpdateInfo(r);
+      if (r.current_version) setCurrentVersion(r.current_version);
       setUpdateMsg(
         r.available
           ? `发现新版本 v${r.version}（当前 v${r.current_version}）`
@@ -677,9 +691,12 @@ export default function AuthModal({
             )}
             {serverSection}
             <div className="auth-section auth-meta">
-              <div className="auth-row">
+              <div className="auth-update-row">
                 <span className="k">更新</span>
-                <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="auth-update-version">
+                  当前版本 {currentVersion ? `v${currentVersion}` : '读取中…'}
+                </span>
+                <span className="auth-update-btns">
                   <button
                     type="button"
                     className="dk-btn ghost"

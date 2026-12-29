@@ -282,10 +282,10 @@ function ThemeShelf({ themes }: { themes: ThemeItem[] }) {
             <div
               className="shelf-book"
               key={`${t.topic}-${i}`}
-              title={`#${t.topic} × ${count}`}
+              title={`${t.topic} × ${count}`}
               style={{ height: h, width: w, background: reportCatColor(t.cat) }}
             >
-              <span className="shelf-book-title">#{t.topic}</span>
+              <span className="shelf-book-title">{t.topic}</span>
               <em>{count}</em>
             </div>
           );

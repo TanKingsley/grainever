@@ -1883,7 +1883,7 @@ pub async fn public_report(
             let h = (62.0 + (c as f64 / max) * 42.0 + ((i * 7) % 9) as f64).round() as u64;
             let w = (32.0 + (c as f64 / max) * 22.0).round() as u64;
             body_html.push_str(&format!(
-                "<div class=\"shelf-book\" title=\"#{} × {}\" style=\"height:{}px;width:{}px;background:{}\"><span class=\"shelf-book-title\">#{}</span><em>{}</em></div>",
+                "<div class=\"shelf-book\" title=\"{} × {}\" style=\"height:{}px;width:{}px;background:{}\"><span class=\"shelf-book-title\">{}</span><em>{}</em></div>",
                 esc(topic),
                 count,
                 h,
@@ -1978,7 +1978,7 @@ pub async fn public_report(
   .rhythm-label{{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ink3);white-space:nowrap}}
   .mg-bookshelf{{display:flex;align-items:flex-end;gap:7px;min-height:112px;padding:0 4px;overflow-x:auto;border-bottom:4px solid var(--ink);scrollbar-width:thin}}
   .shelf-book{{flex:0 0 auto;min-width:30px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:7px 0 8px;border-radius:2px 2px 0 0;color:var(--paper);box-shadow:inset -4px 0 0 rgba(0,0,0,.16),0 2px 0 rgba(0,0,0,.12);font-family:'Noto Serif SC','Songti SC',serif}}
-  .shelf-book-title{{writing-mode:vertical-rl;transform:rotate(180deg);font-size:10.5px;line-height:1.25;letter-spacing:.5px;max-height:82%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+  .shelf-book-title{{writing-mode:vertical-rl;text-orientation:upright;font-size:10.5px;line-height:1.25;letter-spacing:1px;max-height:82%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
   .shelf-book em{{font-family:'JetBrains Mono',monospace;font-size:8.5px;font-style:normal;opacity:.84}}
   .mg-hl-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}}
   .hl-card{{position:relative;display:flex;flex-direction:column;gap:8px;padding:14px 16px 12px 19px;border:1px solid var(--line);border-radius:2px;background:rgba(255,253,247,.55);overflow:hidden}}

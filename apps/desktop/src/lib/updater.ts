@@ -15,6 +15,13 @@ export async function checkDesktopUpdate(): Promise<UpdateCheckResult> {
   return invoke<UpdateCheckResult>('check_update');
 }
 
+export async function getDesktopVersion(): Promise<string> {
+  if (!isTauri()) {
+    return '';
+  }
+  return invoke<string>('get_app_version');
+}
+
 export async function installDesktopUpdate(): Promise<string> {
   if (!isTauri()) {
     throw new Error('仅桌面端支持安装更新');

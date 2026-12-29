@@ -766,6 +766,12 @@ fn export_report_pdf(path: String, html: String) -> Result<String, String> {
     res
 }
 
+/// 返回当前桌面端版本号（用于账户弹窗显示）
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
 #[derive(serde::Serialize)]
 struct UpdateCheckResult {
     available: bool,
@@ -873,6 +879,7 @@ pub fn run() {
             read_clipboard_text,
             set_pet_editing,
             open_external_url,
+            get_app_version,
             check_update,
             install_update
         ])
