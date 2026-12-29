@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   RefreshControl,
@@ -12,14 +11,14 @@ import {
 import Feather from '@expo/vector-icons/Feather';
 import type { Category, Fragment } from '@grainever/core';
 import { api, type ReviewItem, type WeeklyReport } from '../api';
-import { fmtFullTime, WEEKDAYS } from '../format';
+import { WEEKDAYS } from '../format';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
 import { EmptyState, ErrorRetry, SkeletonList } from '../components/Feedback';
 import FragmentDetailModal from '../components/FragmentDetailModal';
 
 /* ---------------- 重温 ---------------- */
-export function ReviewScreen() {
+export function ReviewScreen({ syncTick = 0 }: { syncTick?: number }) {
   const [items, setItems] = useState<ReviewItem[]>([]);
   const [day, setDay] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -43,7 +42,7 @@ export function ReviewScreen() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, syncTick]);
 
   const act = async (id: string, action: 'later' | 'mastered') => {
     if (busy) return;
@@ -152,15 +151,18 @@ export function ReviewScreen() {
 export function ReportScreen({
   onDelete,
   onUpdate,
+  syncTick = 0,
 }: {
   onDelete: (id: string) => Promise<void>;
   onUpdate: (f: Fragment) => void;
+  syncTick?: number;
 }) {
   const [reportType, setReportType] = useState<'daily' | 'weekly'>('daily');
   const [reports, setReports] = useState<WeeklyReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedSource, setSelectedSource] = useState<Fragment | null>(null);
   const [sourceBusy, setSourceBusy] = useState<string | null>(null);
@@ -192,42 +194,46 @@ export function ReportScreen({
   const pad = (n: number) => String(n).padStart(2, '0');
   const fmtDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const today = new Date();
-  const yesterdayStr = fmtDateStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
+  const yesterdayStr = fmtDateStr(
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1),
+  );
   const mondayStr = fmtDateStr(
     new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7)),
   );
   const currentStart = reportType === 'daily' ? yesterdayStr : mondayStr;
 
-  const load = useCallback(
-    async (type: 'daily' | 'weekly') => {
-      setLoading(true);
-      setErr('');
-      try {
-        const list = await api.listReports(type);
-        setReports(
-          list
-            .filter((r) => (r.period_type ?? 'weekly') === type)
-            .sort((a, b) => b.week_start.localeCompare(a.week_start)),
-        );
-      } catch (e) {
-        setErr(e instanceof Error ? e.message : '加载报告失败');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
+  const load = useCallback(async (type: 'daily' | 'weekly') => {
+    setLoading(true);
+    setErr('');
+    try {
+      const list = await api.listReports(type);
+      setReports(
+        list
+          .filter((r) => (r.period_type ?? 'weekly') === type)
+          .sort((a, b) => b.week_start.localeCompare(a.week_start)),
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '加载报告失败');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void load(reportType);
-  }, [reportType, load]);
+  }, [reportType, load, syncTick]);
 
   const generate = async () => {
     if (busy) return;
     setBusy(true);
     setErr('');
+    setNotice('');
     try {
-      await api.generateReport(reportType, reportType === 'daily' ? yesterdayStr : undefined);
+      const res = await api.generateReport(
+        reportType,
+        reportType === 'daily' ? yesterdayStr : undefined,
+      );
+      if (res.skipped) setNotice(res.message || '本期内容较少，先不生成正式报告');
       setSelectedId(null);
       await load(reportType);
     } catch (e) {
@@ -243,9 +249,7 @@ export function ReportScreen({
     reports[0] ??
     null;
 
-  const selectedIndex = selected
-    ? reports.findIndex((r) => r.id === selected.id)
-    : -1;
+  const selectedIndex = selected ? reports.findIndex((r) => r.id === selected.id) : -1;
   const canGoOlder = selectedIndex >= 0 && selectedIndex < reports.length - 1;
   const canGoNewer = selectedIndex > 0;
   const goOlder = () => {
@@ -256,9 +260,7 @@ export function ReportScreen({
   };
 
   const periodText = (r: WeeklyReport) =>
-    reportType === 'daily'
-      ? r.week_start
-      : `${r.week_start} ~ ${r.week_end}`;
+    reportType === 'daily' ? r.week_start : `${r.week_start} ~ ${r.week_end}`;
 
   const prettyDay = (dateStr: string) => {
     const [y, m, d] = dateStr.split('-').map(Number);
@@ -291,263 +293,252 @@ export function ReportScreen({
 
   return (
     <View style={s.flex}>
-    <ScrollView
-      contentContainerStyle={{ padding: 14, gap: 12 }}
-      refreshControl={
-        <RefreshControl
-          refreshing={loading && reports.length > 0}
-          onRefresh={() => void load(reportType)}
-          tintColor={T.pine}
-        />
-      }
-    >
-      <View style={s.reportHead}>
-        <View>
-          <Text style={s.sectionTitle}>
-            {reportType === 'daily'
-              ? selected?.week_start === yesterdayStr
-                ? '昨日日报'
-                : '日报'
-              : selected?.week_start === mondayStr
-                ? '本周周报'
-                : '周报'}
-          </Text>
-          <Text style={s.reviewSub}>
-            {selected
-              ? reportType === 'daily'
-                ? selected.week_start
-                : `${selected.week_start} ~ ${selected.week_end}`
-              : reportType === 'daily'
-                ? '每天一份昨日沉淀报告'
-                : '每周一份本周沉淀报告'}
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={[s.ghostBtn, busy && { opacity: 0.5 }]}
-          disabled={busy}
-          onPress={() => void generate()}
-        >
-          <Text style={s.ghostBtnText}>
-            {busy ? '生成中…' : selected ? '重新生成' : '生成报告'}
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      <View style={s.segTabs}>
-        {(['daily', 'weekly'] as const).map((k) => (
-          <TouchableOpacity
-            key={k}
-            style={[s.segTab, reportType === k && s.segTabOn]}
-            onPress={() => setReportType(k)}
-          >
-            <Text style={[s.segTabText, reportType === k && s.segTabTextOn]}>
-              {k === 'daily' ? '日报' : '周报'}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {reports.length > 0 ? (
-        <View style={s.reportPeriodBar}>
-          <TouchableOpacity
-            style={[s.tlMonthArrow, !canGoOlder && { opacity: 0.3 }]}
-            disabled={!canGoOlder}
-            onPress={goOlder}
-            accessibilityLabel="更早的报告"
-          >
-            <Feather name="chevron-left" size={17} color={T.ink2} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={s.reportPeriodSelector}
-            onPress={() => setPeriodPickerOpen(true)}
-            activeOpacity={0.8}
-          >
-            <Feather name="calendar" size={14} color={T.pine} />
-            <Text style={s.reportPeriodSelectorText} numberOfLines={1}>
-              {selected ? periodText(selected) : reportType === 'daily' ? '选择日报' : '选择周报'}
-            </Text>
-            <Feather name="chevron-down" size={15} color={T.ink2} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[s.tlMonthArrow, !canGoNewer && { opacity: 0.3 }]}
-            disabled={!canGoNewer}
-            onPress={goNewer}
-            accessibilityLabel="更新的报告"
-          >
-            <Feather name="chevron-right" size={17} color={T.ink2} />
-          </TouchableOpacity>
-        </View>
-      ) : null}
-
-      {err ? <ErrorRetry message={err} onRetry={() => void load(reportType)} /> : null}
-
-      {loading && !selected ? (
-        <SkeletonList rows={3} />
-      ) : !selected ? (
-        <View style={s.card}>
-          <EmptyState
-            icon="bar-chart-2"
-            title={reportType === 'daily' ? '还没有昨日日报' : '还没有本周周报'}
-            hint={
-              reportType === 'daily'
-                ? '每天一份昨日沉淀报告，记录你的碎片与思考'
-                : '每周一份本周沉淀报告，回顾一周的进展与主题'
-            }
-            actionLabel={reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
-            onAction={() => void generate()}
+      <ScrollView
+        contentContainerStyle={{ padding: 14, gap: 12 }}
+        refreshControl={
+          <RefreshControl
+            refreshing={loading && reports.length > 0}
+            onRefresh={() => void load(reportType)}
+            tintColor={T.pine}
           />
+        }
+      >
+        <View style={s.reportHead}>
+          <View>
+            <Text style={s.sectionTitle}>
+              {reportType === 'daily'
+                ? selected?.week_start === yesterdayStr
+                  ? '昨日日报'
+                  : '日报'
+                : selected?.week_start === mondayStr
+                  ? '本周周报'
+                  : '周报'}
+            </Text>
+            <Text style={s.reviewSub}>
+              {selected
+                ? reportType === 'daily'
+                  ? selected.week_start
+                  : `${selected.week_start} ~ ${selected.week_end}`
+                : reportType === 'daily'
+                  ? '每天一份昨日沉淀报告'
+                  : '每周一份本周沉淀报告'}
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={[s.ghostBtn, busy && { opacity: 0.5 }]}
+            disabled={busy}
+            onPress={() => void generate()}
+          >
+            <Text style={s.ghostBtnText}>
+              {busy ? '生成中…' : selected ? '重新生成' : '生成报告'}
+            </Text>
+          </TouchableOpacity>
         </View>
-      ) : (
-        <>
-          <View style={s.card}>
-            <Text style={s.reportLead}>{lead || '本期暂无摘要'}</Text>
-            {paragraphs.map((p, i) => (
-              <Text key={i} style={s.reportPara}>
-                {p}
+
+        <View style={s.segTabs}>
+          {(['daily', 'weekly'] as const).map((k) => (
+            <TouchableOpacity
+              key={k}
+              style={[s.segTab, reportType === k && s.segTabOn]}
+              onPress={() => setReportType(k)}
+            >
+              <Text style={[s.segTabText, reportType === k && s.segTabTextOn]}>
+                {k === 'daily' ? '日报' : '周报'}
               </Text>
-            ))}
-            {actions.length > 0 ? (
-              <View style={s.reportActions}>
-                <Text style={s.reportActionsTitle}>下一步</Text>
-                {actions.map((a, i) => (
-                  <Text key={i} style={s.reportActionItem}>
-                    · {a}
-                  </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {reports.length > 0 ? (
+          <View style={s.reportPeriodBar}>
+            <TouchableOpacity
+              style={[s.tlMonthArrow, !canGoOlder && { opacity: 0.3 }]}
+              disabled={!canGoOlder}
+              onPress={goOlder}
+              accessibilityLabel="更早的报告"
+            >
+              <Feather name="chevron-left" size={17} color={T.ink2} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={s.reportPeriodSelector}
+              onPress={() => setPeriodPickerOpen(true)}
+              activeOpacity={0.8}
+            >
+              <Feather name="calendar" size={14} color={T.pine} />
+              <Text style={s.reportPeriodSelectorText} numberOfLines={1}>
+                {selected ? periodText(selected) : reportType === 'daily' ? '选择日报' : '选择周报'}
+              </Text>
+              <Feather name="chevron-down" size={15} color={T.ink2} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[s.tlMonthArrow, !canGoNewer && { opacity: 0.3 }]}
+              disabled={!canGoNewer}
+              onPress={goNewer}
+              accessibilityLabel="更新的报告"
+            >
+              <Feather name="chevron-right" size={17} color={T.ink2} />
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {err ? <ErrorRetry message={err} onRetry={() => void load(reportType)} /> : null}
+        {notice ? <Text style={s.hintOk}>{notice}</Text> : null}
+
+        {loading && !selected ? (
+          <SkeletonList rows={3} />
+        ) : !selected ? (
+          <View style={s.card}>
+            <EmptyState
+              icon="bar-chart-2"
+              title={reportType === 'daily' ? '还没有昨日日报' : '还没有本周周报'}
+              hint={
+                reportType === 'daily'
+                  ? '每天一份昨日沉淀报告，记录你的碎片与思考'
+                  : '每周一份本周沉淀报告，回顾一周的进展与主题'
+              }
+              actionLabel={reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
+              onAction={() => void generate()}
+            />
+          </View>
+        ) : (
+          <>
+            <View style={s.card}>
+              <Text style={s.reportLead}>{lead || '本期暂无摘要'}</Text>
+              {paragraphs.map((p, i) => (
+                <Text key={i} style={s.reportPara}>
+                  {p}
+                </Text>
+              ))}
+              {actions.length > 0 ? (
+                <View style={s.reportActions}>
+                  <Text style={s.reportActionsTitle}>下一步</Text>
+                  {actions.map((a, i) => (
+                    <Text key={i} style={s.reportActionItem}>
+                      · {a}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+
+            {themes.length > 0 ? (
+              <View style={s.card}>
+                <Text style={s.sectionTitle}>本期主题</Text>
+                <View style={s.themes}>
+                  {themes.map((t, i) => {
+                    const name = typeof t === 'string' ? t : t.topic || t.name || '';
+                    const count = typeof t === 'string' ? 0 : (t.count ?? 0);
+                    return name ? (
+                      <Text key={`${name}-${i}`} style={s.themeChip}>
+                        #{name}
+                        {count ? ` ×${count}` : ''}
+                      </Text>
+                    ) : null;
+                  })}
+                </View>
+              </View>
+            ) : null}
+
+            {sources.length > 0 ? (
+              <View style={s.card}>
+                <Text style={s.sectionTitle}>来源碎片 · 点击查看详情</Text>
+                {sourceErr ? <Text style={s.hintErr}>{sourceErr}</Text> : null}
+                {sources.map((src, i) => (
+                  <TouchableOpacity
+                    key={`${src.id}-${i}`}
+                    style={s.reportSourceRow}
+                    activeOpacity={0.75}
+                    disabled={sourceBusy === src.id}
+                    onPress={() => void openSource(src.id)}
+                  >
+                    <Text style={s.reportSourceText}>
+                      {src.ref}. {src.summary || src.topic || '碎片'}
+                    </Text>
+                    <Text style={s.src}>{sourceBusy === src.id ? '加载中…' : '查看 ›'}</Text>
+                  </TouchableOpacity>
                 ))}
               </View>
             ) : null}
-          </View>
+          </>
+        )}
+      </ScrollView>
+      <FragmentDetailModal
+        fragment={selectedSource}
+        onClose={() => setSelectedSource(null)}
+        onDelete={async (id) => {
+          await onDelete(id);
+          setSelectedSource(null);
+        }}
+        onUpdated={(f) => {
+          onUpdate(f);
+          setSelectedSource(f);
+        }}
+      />
 
-          {themes.length > 0 ? (
-            <View style={s.card}>
-              <Text style={s.sectionTitle}>本期主题</Text>
-              <View style={s.themes}>
-                {themes.map((t, i) => {
-                  const name = typeof t === 'string' ? t : t.topic || t.name || '';
-                  const count = typeof t === 'string' ? 0 : t.count ?? 0;
-                  return name ? (
-                    <Text key={`${name}-${i}`} style={s.themeChip}>
-                      #{name}
-                      {count ? ` ×${count}` : ''}
-                    </Text>
-                  ) : null;
-                })}
-              </View>
+      <Modal
+        visible={periodPickerOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPeriodPickerOpen(false)}
+      >
+        <View style={s.sheetBackdrop}>
+          <Pressable style={s.sheetDismiss} onPress={() => setPeriodPickerOpen(false)} />
+          <View style={s.detailSheet}>
+            <View style={s.detailHandle} />
+            <View style={s.detailHead}>
+              <Text style={s.detailTitle}>
+                {reportType === 'daily' ? '选择日报' : '选择周报'} · {reports.length} 份
+              </Text>
+              <TouchableOpacity style={s.detailClose} onPress={() => setPeriodPickerOpen(false)}>
+                <Text style={s.detailCloseText}>×</Text>
+              </TouchableOpacity>
             </View>
-          ) : null}
-
-          {sources.length > 0 ? (
-            <View style={s.card}>
-              <Text style={s.sectionTitle}>来源碎片 · 点击查看详情</Text>
-              {sourceErr ? <Text style={s.hintErr}>{sourceErr}</Text> : null}
-              {sources.map((src, i) => (
-                <TouchableOpacity
-                  key={`${src.id}-${i}`}
-                  style={s.reportSourceRow}
-                  activeOpacity={0.75}
-                  disabled={sourceBusy === src.id}
-                  onPress={() => void openSource(src.id)}
-                >
-                  <Text style={s.reportSourceText}>
-                    {src.ref}. {src.summary || src.topic || '碎片'}
-                  </Text>
-                  <Text style={s.src}>{sourceBusy === src.id ? '加载中…' : '查看 ›'}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          ) : null}
-        </>
-      )}
-    </ScrollView>
-    <FragmentDetailModal
-      fragment={selectedSource}
-      onClose={() => setSelectedSource(null)}
-      onDelete={async (id) => {
-        await onDelete(id);
-        setSelectedSource(null);
-      }}
-      onUpdated={(f) => {
-        onUpdate(f);
-        setSelectedSource(f);
-      }}
-    />
-
-    <Modal
-      visible={periodPickerOpen}
-      transparent
-      animationType="slide"
-      onRequestClose={() => setPeriodPickerOpen(false)}
-    >
-      <View style={s.sheetBackdrop}>
-        <Pressable
-          style={s.sheetDismiss}
-          onPress={() => setPeriodPickerOpen(false)}
-        />
-        <View style={s.detailSheet}>
-          <View style={s.detailHandle} />
-          <View style={s.detailHead}>
-            <Text style={s.detailTitle}>
-              {reportType === 'daily' ? '选择日报' : '选择周报'} · {reports.length} 份
+            <Text style={s.reportPickerHint}>
+              {reports.length > 5
+                ? `共 ${reports.length} 份 · 列表最多显示最近 5 条，上下滑动查看更多`
+                : `共 ${reports.length} 份`}
             </Text>
-            <TouchableOpacity
-              style={s.detailClose}
-              onPress={() => setPeriodPickerOpen(false)}
+            <ScrollView
+              style={[s.detailScroll, { maxHeight: 272 }]}
+              showsVerticalScrollIndicator
+              contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
             >
-              <Text style={s.detailCloseText}>×</Text>
-            </TouchableOpacity>
-          </View>
-          <Text style={s.reportPickerHint}>
-            {reports.length > 5
-              ? `共 ${reports.length} 份 · 列表最多显示最近 5 条，上下滑动查看更多`
-              : `共 ${reports.length} 份`}
-          </Text>
-          <ScrollView
-            style={[s.detailScroll, { maxHeight: 272 }]}
-            showsVerticalScrollIndicator
-            contentContainerStyle={{ gap: 10, paddingBottom: 12 }}
-          >
-            {periodGroups.map((g) => (
-              <View key={g.key} style={{ gap: 6 }}>
-                <Text style={s.reportMonthLabel}>{g.label}</Text>
-                {g.items.map((r) => {
-                  const on = selected?.id === r.id;
-                  return (
-                    <TouchableOpacity
-                      key={r.id}
-                      style={[s.monthOptionRow, on && s.monthOptionRowOn]}
-                      onPress={() => {
-                        setSelectedId(r.id);
-                        setPeriodPickerOpen(false);
-                      }}
-                    >
-                      <View style={s.monthOptionLeft}>
-                        <Text
-                          style={[
-                            s.monthOptionText,
-                            on && s.monthOptionTextOn,
-                          ]}
-                        >
-                          {reportType === 'daily'
-                            ? prettyDay(r.week_start)
-                            : `${r.week_start.slice(5)} ~ ${r.week_end.slice(5)}`}
-                        </Text>
-                        {r.week_start === currentStart ? (
-                          <Text style={s.monthOptionBadge}>
-                            {reportType === 'daily' ? '昨天' : '本周'}
+              {periodGroups.map((g) => (
+                <View key={g.key} style={{ gap: 6 }}>
+                  <Text style={s.reportMonthLabel}>{g.label}</Text>
+                  {g.items.map((r) => {
+                    const on = selected?.id === r.id;
+                    return (
+                      <TouchableOpacity
+                        key={r.id}
+                        style={[s.monthOptionRow, on && s.monthOptionRowOn]}
+                        onPress={() => {
+                          setSelectedId(r.id);
+                          setPeriodPickerOpen(false);
+                        }}
+                      >
+                        <View style={s.monthOptionLeft}>
+                          <Text style={[s.monthOptionText, on && s.monthOptionTextOn]}>
+                            {reportType === 'daily'
+                              ? prettyDay(r.week_start)
+                              : `${r.week_start.slice(5)} ~ ${r.week_end.slice(5)}`}
                           </Text>
-                        ) : null}
-                      </View>
-                      {on ? <Feather name="check" size={16} color={T.pine} /> : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ))}
-          </ScrollView>
+                          {r.week_start === currentStart ? (
+                            <Text style={s.monthOptionBadge}>
+                              {reportType === 'daily' ? '昨天' : '本周'}
+                            </Text>
+                          ) : null}
+                        </View>
+                        {on ? <Feather name="check" size={16} color={T.pine} /> : null}
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              ))}
+            </ScrollView>
+          </View>
         </View>
-      </View>
-    </Modal>
+      </Modal>
     </View>
   );
 }
-

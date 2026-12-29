@@ -3,12 +3,13 @@ import type { CSSProperties, ReactNode } from 'react';
 export type IconName =
   | 'mic' | 'image' | 'link' | 'plus' | 'send' | 'search' | 'spark' | 'check' | 'clock'
   | 'back' | 'chev' | 'pen' | 'folder' | 'bulb' | 'book' | 'list' | 'chart' | 'calendar'
-  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info' | 'keyboard' | 'eye' | 'eye-off' | 'sun' | 'fragments' | 'bird' | 'file';
+  | 'refresh' | 'more' | 'scan' | 'up' | 'play' | 'pause' | 'inbox' | 'tag' | 'settings' | 'palette' | 'lock' | 'info' | 'keyboard' | 'eye' | 'eye-off' | 'sun' | 'fragments' | 'bird' | 'file' | 'trash';
 
 const ICON_PATHS: Record<IconName, ReactNode> = {
   mic: <g><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"></path><path d="M12 18v3"></path></g>,
   image: <g><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"></rect><circle cx="9" cy="10" r="1.6"></circle><path d="M4.5 17.5l4.5-4.5 3.5 3.5 3-3 4 4"></path></g>,
   file: <g><path d="M6 3h8l4 4v14H6V3z"></path><path d="M14 3v4h4"></path><path d="M9 12h6M9 16h6"></path></g>,
+  trash: <g><path d="M4 7h16"></path><path d="M9 7V4h6v3"></path><path d="M6.5 7l1 13h9l1-13"></path><path d="M10 11v5M14 11v5"></path></g>,
   link: <g><path d="M10 14a4.2 4.2 0 0 0 6 0l3-3a4.24 4.24 0 0 0-6-6l-1.2 1.2"></path><path d="M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.24 4.24 0 0 0 6 6l1.2-1.2"></path></g>,
   plus: <g><path d="M12 5v14M5 12h14"></path></g>,
   send: <g><path d="M4 12l16-7-4.5 14-3.5-5.5L4 12z"></path><path d="M12 13.5L20 5"></path></g>,

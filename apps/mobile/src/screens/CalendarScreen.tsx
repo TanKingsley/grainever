@@ -23,9 +23,11 @@ const WEEK_HEAD = ['一', '二', '三', '四', '五', '六', '日'];
 export default function CalendarModal({
   visible,
   onClose,
+  syncTick = 0,
 }: {
   visible: boolean;
   onClose: () => void;
+  syncTick?: number;
 }) {
   const today = localDayStr(new Date());
   const defaultTime = () => {
@@ -37,7 +39,7 @@ export default function CalendarModal({
   const shiftTime = (value: string, minutes: number) => {
     const mt = value.match(/^(\d{1,2}):(\d{2})$/);
     const base = mt ? Number(mt[1]) * 60 + Number(mt[2]) : 9 * 60;
-    const total = ((base + minutes) % 1440 + 1440) % 1440;
+    const total = (((base + minutes) % 1440) + 1440) % 1440;
     return `${dayPad2(Math.floor(total / 60))}:${dayPad2(total % 60)}`;
   };
   const [viewMode, setViewMode] = useState<'month' | 'agenda'>('month');
@@ -106,7 +108,7 @@ export default function CalendarModal({
   useEffect(() => {
     if (!visible) return;
     void loadCurrent();
-  }, [visible, loadCurrent]);
+  }, [visible, loadCurrent, syncTick]);
 
   const eventDayKey = (ev: CalendarEventOccurrence) =>
     localDayStr(new Date(ev.occurrence_start ?? ev.start_at));
@@ -270,10 +272,7 @@ export default function CalendarModal({
 
   const saveEdit = async () => {
     if (!editingEvent || busy) return;
-    const payload = buildPayload(
-      editingEvent.recurrence_until ?? null,
-      reminderMinutes,
-    );
+    const payload = buildPayload(editingEvent.recurrence_until ?? null, reminderMinutes);
     if ('error' in payload) {
       setErr(payload.error);
       return;
@@ -375,9 +374,7 @@ export default function CalendarModal({
               disabled={busyId === ev.id}
               onPress={() => void remove(ev.id)}
             >
-              <Text style={s.detailBtnSolidText}>
-                {busyId === ev.id ? '删除中…' : '确认删除'}
-              </Text>
+              <Text style={s.detailBtnSolidText}>{busyId === ev.id ? '删除中…' : '确认删除'}</Text>
             </TouchableOpacity>
           </View>
         ) : (
@@ -417,7 +414,11 @@ export default function CalendarModal({
             <Text style={s.searchBackText}>‹ 返回</Text>
           </TouchableOpacity>
           <Text style={s.privacyTitle}>日历</Text>
-          <TouchableOpacity style={s.smallBtn} disabled={loading} onPress={() => void loadCurrent()}>
+          <TouchableOpacity
+            style={s.smallBtn}
+            disabled={loading}
+            onPress={() => void loadCurrent()}
+          >
             <Text style={s.smallBtnText}>{loading ? '…' : '刷新'}</Text>
           </TouchableOpacity>
         </View>
@@ -442,9 +443,7 @@ export default function CalendarModal({
                   setConfirmId(null);
                 }}
               >
-                <Text style={[s.segTabText, viewMode === k && s.segTabTextOn]}>
-                  {label}
-                </Text>
+                <Text style={[s.segTabText, viewMode === k && s.segTabTextOn]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -460,9 +459,7 @@ export default function CalendarModal({
             </Text>
           </View>
 
-          {loadErr ? (
-            <ErrorRetry message={loadErr} onRetry={() => void loadCurrent()} />
-          ) : null}
+          {loadErr ? <ErrorRetry message={loadErr} onRetry={() => void loadCurrent()} /> : null}
 
           {viewMode === 'month' ? (
             <>
@@ -535,10 +532,7 @@ export default function CalendarModal({
                             {Array.from({ length: Math.min(3, cell.count) }).map((_, i) => (
                               <View
                                 key={i}
-                                style={[
-                                  s.calDot,
-                                  { backgroundColor: selected ? '#fff' : T.pine },
-                                ]}
+                                style={[s.calDot, { backgroundColor: selected ? '#fff' : T.pine }]}
                               />
                             ))}
                           </View>
@@ -554,9 +548,7 @@ export default function CalendarModal({
               ) : (
                 <View style={{ gap: 8 }}>
                   <View style={s.tlDayHead}>
-                    <Text style={s.tlDayTitle}>
-                      {dayLabel(parseLocalDay(selectedMonthDay))}
-                    </Text>
+                    <Text style={s.tlDayTitle}>{dayLabel(parseLocalDay(selectedMonthDay))}</Text>
                     <Text style={s.tlDaySub}>{selectedDayEvents.length} 条日程</Text>
                   </View>
                   {selectedDayEvents.length === 0 ? (
@@ -577,11 +569,7 @@ export default function CalendarModal({
             <SkeletonList rows={2} padded={false} />
           ) : events.length === 0 ? (
             <View style={s.card}>
-              <EmptyState
-                icon="calendar"
-                title="未来 30 天还没有日程"
-                hint="在下方新建一条日程"
-              />
+              <EmptyState icon="calendar" title="未来 30 天还没有日程" hint="在下方新建一条日程" />
             </View>
           ) : (
             sections.map((sec) => (
@@ -599,9 +587,7 @@ export default function CalendarModal({
 
           <View style={s.card}>
             <View style={s.cardTop}>
-              <Text style={s.aiFieldTitle}>
-                {editingEvent ? '编辑日程' : '新建日程'}
-              </Text>
+              <Text style={s.aiFieldTitle}>{editingEvent ? '编辑日程' : '新建日程'}</Text>
               {editingEvent ? (
                 <Text style={s.hint}>正在编辑「{editingEvent.title}」</Text>
               ) : date ? (
@@ -632,12 +618,7 @@ export default function CalendarModal({
               <View style={s.calRow}>
                 <View style={s.flex}>
                   <Text style={s.aiFieldLabel}>开始时间</Text>
-                  <DateTimeField
-                    mode="time"
-                    value={time}
-                    onChange={setTime}
-                    disabled={busy}
-                  />
+                  <DateTimeField mode="time" value={time} onChange={setTime} disabled={busy} />
                 </View>
                 <View style={s.flex}>
                   <Text style={s.aiFieldLabel}>结束时间</Text>
@@ -681,9 +662,7 @@ export default function CalendarModal({
                   disabled={busy}
                   onPress={() => setRecurrence(k)}
                 >
-                  <Text
-                    style={[s.editCatText, recurrence === k && s.editCatChipTextOn]}
-                  >
+                  <Text style={[s.editCatText, recurrence === k && s.editCatChipTextOn]}>
                     {label}
                   </Text>
                 </TouchableOpacity>
@@ -706,12 +685,7 @@ export default function CalendarModal({
                   disabled={busy}
                   onPress={() => setReminderMinutes(min)}
                 >
-                  <Text
-                    style={[
-                      s.editCatText,
-                      reminderMinutes === min && s.editCatChipTextOn,
-                    ]}
-                  >
+                  <Text style={[s.editCatText, reminderMinutes === min && s.editCatChipTextOn]}>
                     {label}
                   </Text>
                 </TouchableOpacity>
@@ -720,11 +694,7 @@ export default function CalendarModal({
             {err ? <Text style={s.hintErr}>{err}</Text> : null}
             {editingEvent ? (
               <View style={s.detailActions}>
-                <TouchableOpacity
-                  style={s.ghostBtn}
-                  disabled={busy}
-                  onPress={cancelEdit}
-                >
+                <TouchableOpacity style={s.ghostBtn} disabled={busy} onPress={cancelEdit}>
                   <Text style={s.ghostBtnText}>取消编辑</Text>
                 </TouchableOpacity>
                 <TouchableOpacity

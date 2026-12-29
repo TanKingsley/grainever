@@ -24,7 +24,9 @@ export default function WeeklyView({
   const [pushing, setPushing] = useState(false);
   const [pushResults, setPushResults] = useState<PushResult[]>([]);
   const [err, setErr] = useState('');
+  const [notice, setNotice] = useState('');
   const [copied, setCopied] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const pad = (n: number) => String(n).padStart(2, '0');
   const fmtDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -41,7 +43,9 @@ export default function WeeklyView({
   const load = async (type: 'daily' | 'weekly') => {
     setLoading(true);
     try {
-      const list = (await api.listReports(type)).filter((r) => (r.period_type ?? 'weekly') === type);
+      const list = (await api.listReports(type))
+        .filter((r) => (r.period_type ?? 'weekly') === type)
+        .filter((r) => Number((r.summary as Record<string, unknown> | undefined)?.total ?? 1) > 0);
       setReports(list);
       const cur = list.find((r) => r.week_start === currentStart);
       setSelectedId(cur?.id ?? list[0]?.id ?? null);
@@ -53,9 +57,33 @@ export default function WeeklyView({
     }
   };
 
+  // 其他设备/后台生成报告或 WebSocket 重连后，静默刷新列表但保留当前查看的报告
+  useEffect(() => {
+    const refreshSilently = async () => {
+      try {
+        const list = (await api.listReports(reportType))
+          .filter((r) => (r.period_type ?? 'weekly') === reportType)
+          .filter((r) => Number((r.summary as Record<string, unknown> | undefined)?.total ?? 1) > 0);
+        setReports(list);
+        setSelectedId((prev) => {
+          if (prev && list.some((r) => r.id === prev)) return prev;
+          const cur = list.find((r) => r.week_start === currentStart);
+          return cur?.id ?? list[0]?.id ?? null;
+        });
+      } catch {
+        /* 静默同步失败不影响当前页面 */
+      }
+    };
+    const onSync = () => void refreshSilently();
+    window.addEventListener('grainever-data-sync', onSync);
+    return () => window.removeEventListener('grainever-data-sync', onSync);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reportType, currentStart]);
+
   useEffect(() => {
     setSelectedId(null);
     setPushResults([]);
+    setNotice('');
     void load(reportType);
   }, [reportType]);
 
@@ -64,13 +92,22 @@ export default function WeeklyView({
     if (generating) return;
     setGenerating(true);
     setErr('');
+    setNotice('');
     try {
       // 日报生成「昨天」的完整日报；周报生成本周周报
-      if (reportType === 'daily') await api.generateReport('daily', yesterdayStr);
-      else await api.generateReport('weekly');
-      await load(reportType);
+      const res =
+        reportType === 'daily'
+          ? await api.generateReport('daily', yesterdayStr)
+          : await api.generateReport('weekly');
+      if (res.skipped) {
+        setNotice(res.message || '本期内容较少，先不生成正式报告');
+        await load(reportType);
+      } else {
+        await load(reportType);
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : '生成失败');
+    } finally {
       setGenerating(false);
     }
   };
@@ -158,23 +195,51 @@ export default function WeeklyView({
           </span>
         </div>
 
-        <button
-          className="dk-btn ghost"
-          disabled={!selected || pushing}
-          onClick={() => void pushReport()}
-          title="推送到设置里已启用且已配置的平台"
-        >
-          <Icon name="send" size={13} sw={1.8} />
-          {pushing ? '推送中…' : '推送到平台'}
-        </button>
-        <button className="dk-btn ghost" disabled={generating} onClick={() => void regenerate()}>
-          <Icon name="refresh" size={13} sw={1.9} />
-          {generating ? '生成中…' : reportType === 'daily' ? '生成昨日日报' : '生成本周周报'}
-        </button>
+        <div className="report-more">
+          <button
+            className="dk-btn ghost"
+            disabled={generating || pushing}
+            onClick={() => setMoreOpen((v) => !v)}
+            title="更多手动操作（自动生成仍按报告计划执行）"
+          >
+            {generating || pushing ? '处理中…' : '更多'}
+            <Icon name="chev" size={11} sw={2} style={{ transform: moreOpen ? 'rotate(90deg)' : 'none' }} />
+          </button>
+          {moreOpen && (
+            <>
+              <div className="report-more-backdrop" onClick={() => setMoreOpen(false)} />
+              <div className="report-more-menu">
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void regenerate();
+                  }}
+                >
+                  <Icon name="refresh" size={13} sw={1.9} />
+                  {reportType === 'daily' ? '手动生成昨日日报' : '手动生成本周周报'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selected || pushing}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    void pushReport();
+                  }}
+                >
+                  <Icon name="send" size={13} sw={1.8} />
+                  推送到平台
+                </button>
+              </div>
+            </>
+          )}
+        </div>
         <div className="dk-avatar" onClick={onOpenAuth} style={{ cursor: 'pointer' }} title={me ? '管理账户' : '点击登录'}>{me?.user.avatar_url ? <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" /> : (me?.user.display_name || '拾').slice(0, 1)}</div>
       </div>
 
       {err && <div className="dk-error">{err}</div>}
+      {notice && <div className="report-notice">{notice}</div>}
 
       <div className="report-body">
         <aside className="report-timeline">
@@ -224,6 +289,28 @@ export default function WeeklyView({
                               {isCur && <em className="rt-badge">本周</em>}
                             </span>
                           )}
+                          {(() => {
+                            const sum = (r.summary ?? {}) as Record<string, unknown>;
+                            const total = Number(sum.total ?? 0);
+                            const digest = sum.digest && typeof sum.digest === 'object'
+                              ? (sum.digest as Record<string, unknown>)
+                              : null;
+                            const lead = String(
+                              digest?.lead || sum.summary || '',
+                            )
+                              .replace(/<[^>]*>/g, '')
+                              .replace(/\s+/g, ' ')
+                              .trim();
+                            const src = sum.digest_source === 'llm' ? 'AI' : '规则';
+                            return (
+                              <>
+                                <span className="rt-sum">
+                                  {total} 条 · {src}
+                                </span>
+                                {lead ? <span className="rt-lead">{lead}</span> : null}
+                              </>
+                            );
+                          })()}
                           <span className="rt-foot">
                             {fmtDate(r.generated_at)} {fmtTime(r.generated_at)} 生成
                           </span>

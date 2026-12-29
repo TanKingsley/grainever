@@ -17,7 +17,7 @@
         "NSMicrophoneUsageDescription": "拾穗需要使用麦克风来录制语音碎片。",
         "NSPhotoLibraryUsageDescription": "拾穗需要访问相册来上传图片碎片。"
       },
-      "buildNumber": "23"
+      "buildNumber": "24"
     },
     "android": {
       "package": "com.grainever.app",
@@ -27,7 +27,7 @@
         "READ_MEDIA_IMAGES",
         "POST_NOTIFICATIONS"
       ],
-      "versionCode": 23,
+      "versionCode": 24,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#2F6B5F"

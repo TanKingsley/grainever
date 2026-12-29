@@ -5790,3 +5790,49 @@ option {
   color: var(--cat-todo);
   border-color: var(--cat-todo);
 }
+
+/* 语音待转写状态与操作 */
+.voice-pending {
+  color: var(--pine);
+  background: var(--pine-soft);
+}
+.drawer-voice-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: var(--paper);
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+.drawer-voice-pending-main {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawer-voice-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.drawer-voice-msg {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--pine);
+}
+.report-notice {
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--pine-soft);
+  color: var(--pine);
+  font-size: 12px;
+  line-height: 1.5;
+}

@@ -6,20 +6,13 @@ import { fmtFileSize } from '../format';
 import { s } from '../styles';
 import { T } from '../theme';
 
-export default function FileAttachment({
-  meta,
-}: {
-  meta?: Record<string, unknown>;
-}) {
+export default function FileAttachment({ meta }: { meta?: Record<string, unknown> }) {
   const url = typeof meta?.file === 'string' ? meta.file : '';
   if (!url) return null;
   const name = typeof meta?.name === 'string' ? meta.name : '文件';
   const mime = typeof meta?.mime === 'string' ? meta.mime : '';
   const size = typeof meta?.size === 'number' ? meta.size : 0;
-  const ext =
-    (name.includes('.') ? name.split('.').pop() : '') ||
-    mime.split('/').pop() ||
-    '文件';
+  const ext = (name.includes('.') ? name.split('.').pop() : '') || mime.split('/').pop() || '文件';
   const open = () => {
     void Linking.openURL(fileUrl(url)).catch(() => undefined);
   };

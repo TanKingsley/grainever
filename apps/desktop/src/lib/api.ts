@@ -500,8 +500,8 @@ export interface TestAiSettingsInput extends SaveAiSettingsInput {
 }
 
 export interface SyncMessage {
-  type: 'fragment' | 'calendar_event';
-  action: 'upsert' | 'delete' | 'reload';
+  type: 'fragment' | 'calendar_event' | 'reload';
+  action?: 'upsert' | 'delete' | 'reload';
   fragment?: Fragment;
   id?: string | null;
 }
@@ -723,6 +723,12 @@ export const api = {
       method: 'POST',
     });
   },
+  retranscribeVoiceOne(id: string) {
+    return request<{ queued: number }>('/api/v1/fragments/retranscribe-voice', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    });
+  },
   testAiSettings(input: TestAiSettingsInput) {
     return request<{ results: Partial<Record<AiCap, CapTestResult>> }>('/api/v1/settings/ai/test', {
       method: 'POST',
@@ -785,11 +791,17 @@ export const api = {
       },
     );
   },
+  topicMergeSuggestions() {
+    return request<{ merges: { source: string; target: string; reason: string }[] }>(
+      '/api/v1/topics/merge-suggestions',
+      { method: 'POST' },
+    );
+  },
   listReports(type: 'daily' | 'weekly') {
     return request<WeeklyReport[]>(`/api/v1/reports?type=${type}`);
   },
   generateReport(type: 'daily' | 'weekly', date?: string) {
-    return request<{ period_type: string; week_start: string; week_end: string; summary: WeeklyReport['summary'] }>(
+    return request<{ period_type: string; week_start: string; week_end: string; summary?: WeeklyReport['summary']; skipped?: boolean; message?: string }>(
       '/api/v1/reports/generate',
       { method: 'POST', body: JSON.stringify(date ? { type, date } : { type }) },
     );
@@ -1100,6 +1112,7 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
   let ws: WebSocket | null = null;
   let retry = 0;
   let timer: number | undefined;
+  let pingTimer: number | undefined;
 
   const open = () => {
     if (closed) return;
@@ -1115,16 +1128,36 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
     ws.onopen = () => {
       retry = 0;
       onStatus?.(true);
+      // 应用层心跳，配合服务端 Ping 防止代理/网络空闲断连
+      if (pingTimer) window.clearInterval(pingTimer);
+      pingTimer = window.setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send('ping');
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }, 20000);
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data)) as SyncMessage;
-        if (msg && (msg.type === 'fragment' || msg.type === 'calendar_event')) onMessage(msg);
+        if (
+          msg &&
+          (msg.type === 'fragment' || msg.type === 'calendar_event' || msg.type === 'reload')
+        ) {
+          onMessage(msg);
+        }
       } catch {
         /* 忽略非 JSON 消息 */
       }
     };
     ws.onclose = () => {
+      if (pingTimer) {
+        window.clearInterval(pingTimer);
+        pingTimer = undefined;
+      }
       onStatus?.(false);
       ws = null;
       schedule();
@@ -1159,6 +1192,7 @@ export function connectSync(onMessage: (msg: SyncMessage) => void, onStatus?: (o
     closed = true;
     window.removeEventListener('online', onOnline);
     window.clearTimeout(timer);
+    if (pingTimer) window.clearInterval(pingTimer);
     try {
       ws?.close();
     } catch {

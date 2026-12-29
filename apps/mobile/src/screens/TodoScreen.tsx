@@ -1,12 +1,5 @@
 import React, { useRef, useState } from 'react';
-import {
-  RefreshControl,
-  ScrollView,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import type { Fragment } from '@grainever/core';
 import { fmtTime, T } from '../theme';
@@ -151,13 +144,7 @@ export default function TodoScreen({
   const row = (t: Fragment, last: boolean) => {
     const tone = dueToneOf(t);
     const badge =
-      tone === 'overdue'
-        ? '已逾期'
-        : tone === 'today'
-          ? '今天'
-          : tone === 'soon'
-            ? '明天'
-            : '';
+      tone === 'overdue' ? '已逾期' : tone === 'today' ? '今天' : tone === 'soon' ? '明天' : '';
     return (
       <View key={t.id} style={[s.todoRow, !last && s.todoRowDivider]}>
         <TouchableOpacity
@@ -269,12 +256,7 @@ export default function TodoScreen({
                 activeOpacity={0.8}
                 onPress={() => applyQuickDate(q.offset)}
               >
-                <Text
-                  style={[
-                    s.historyChipText,
-                    active && { color: T.pine, fontWeight: '700' },
-                  ]}
-                >
+                <Text style={[s.historyChipText, active && { color: T.pine, fontWeight: '700' }]}>
                   {q.label}
                 </Text>
               </TouchableOpacity>
@@ -306,12 +288,7 @@ export default function TodoScreen({
           {dueDate ? (
             <View style={{ width: 112 }}>
               <Text style={s.aiFieldLabel}>提醒时间</Text>
-              <DateTimeField
-                mode="time"
-                value={dueTime}
-                onChange={setDueTime}
-                disabled={adding}
-              />
+              <DateTimeField mode="time" value={dueTime} onChange={setDueTime} disabled={adding} />
             </View>
           ) : null}
         </View>
@@ -352,9 +329,7 @@ export default function TodoScreen({
             }}
           >
             <Feather name="arrow-down" size={12} color={T.ink2} />
-            <Text style={s.todoSortText}>
-              {sortMode === 'due' ? '按截止时间' : '按创建时间'}
-            </Text>
+            <Text style={s.todoSortText}>{sortMode === 'due' ? '按截止时间' : '按创建时间'}</Text>
           </TouchableOpacity>
         </View>
 

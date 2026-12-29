@@ -51,3 +51,14 @@ VITE_API_BASE=https://your.domain ./scripts/build-desktop-dmg.sh
 - Windows：需先完成跨平台壳适配（宠物窗口、剪贴板、PDF Chrome 路径、快捷键、图标 `icon.ico`），再用 `--bundles nsis,msi` 打包并做代码签名
 - Linux：`--bundles appimage,deb`，主要验证宠物窗口与快捷键
 - 移动端：使用 Expo EAS 构建 Android APK / iOS IPA
+
+
+## 自动更新（Tauri Updater）
+
+- 桌面端 updater 公钥配置在 `apps/desktop/src-tauri/tauri.conf.json`，更新清单地址为 `https://grainever.huggingbe.cn/downloads/updates/latest.json`。
+- 本地签名私钥保存在 `~/.tauri/grainever-updater.key`（不要提交到仓库）；CI 需要在 GitHub Secrets 中配置：
+  - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件内容
+  - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥密码（空密码可不填）
+- 配好 Secrets 后，GitHub Actions 构建会自动开启 `createUpdaterArtifacts`，产出 `.app.tar.gz` / `.sig`（macOS）和 `.exe.zip` / `.sig`（Windows）等更新产物，并生成 `latest.json` 挂到 Release。
+- 把更新产物（macOS `.app.tar.gz` + `.sig`、Windows NSIS 更新包 + `.sig`、Linux AppImage + `.sig`）和 `latest.json` 上传到服务器 `/opt/GrainEver/downloads/updates/` 即可让旧客户端自动检查更新。
+- 未配置签名私钥时仍会构建普通安装包，只是不会生成 updater 产物。

@@ -14,18 +14,12 @@ export default function DateTimeField({
 }: DateTimeFieldProps) {
   return (
     <View style={[s.dateTimeField, disabled && { opacity: 0.5 }]}>
-      <Feather
-        name={mode === 'date' ? 'calendar' : 'clock'}
-        size={14}
-        color={T.ink3}
-      />
+      <Feather name={mode === 'date' ? 'calendar' : 'clock'} size={14} color={T.ink3} />
       <TextInput
         style={s.dateTimeFieldInput}
         value={value}
         onChangeText={onChange}
-        placeholder={
-          placeholder || (mode === 'date' ? 'YYYY-MM-DD' : 'HH:mm')
-        }
+        placeholder={placeholder || (mode === 'date' ? 'YYYY-MM-DD' : 'HH:mm')}
         placeholderTextColor={T.ink3}
         editable={!disabled}
       />

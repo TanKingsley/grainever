@@ -252,6 +252,7 @@ export default function CalendarView({
   const [briefing, setBriefing] = useState<DailyBriefing | null>(null);
   const [briefingLoading, setBriefingLoading] = useState(true);
   const [briefingErr, setBriefingErr] = useState('');
+  const [briefingExtraOpen, setBriefingExtraOpen] = useState(false);
   const [briefingOpen, setBriefingOpen] = useState(false);
   const [quickConfirm, setQuickConfirm] = useState<string | null>(null);
   const [dragHint, setDragHint] = useState<{ x: number; y: number; text: string } | null>(null);
@@ -1371,7 +1372,22 @@ export default function CalendarView({
                         <div className="cal-briefing-overview">
                           {briefing.content.overview}
                         </div>
-                        {briefing.content.followups?.length > 0 && (
+                        {(briefing.content.followups?.length > 0 ||
+                          briefing.content.tips?.length > 0) && (
+                          <button
+                            type="button"
+                            className="cal-briefing-more"
+                            onClick={() => setBriefingExtraOpen((v) => !v)}
+                          >
+                            {briefingExtraOpen
+                              ? '收起想一想与小提示'
+                              : `展开想一想与小提示（${
+                                  (briefing.content.followups?.length ?? 0) +
+                                  (briefing.content.tips?.length ?? 0)
+                                }）`}
+                          </button>
+                        )}
+                        {briefingExtraOpen && briefing.content.followups?.length > 0 && (
                           <div className="cal-briefing-section">
                             <div className="cal-briefing-label">今天可以想一想</div>
                             {briefing.content.followups.map((f, i) => (
@@ -1385,7 +1401,7 @@ export default function CalendarView({
                             ))}
                           </div>
                         )}
-                        {briefing.content.tips?.length > 0 && (
+                        {briefingExtraOpen && briefing.content.tips?.length > 0 && (
                           <div className="cal-briefing-section">
                             <div className="cal-briefing-label">今日小提示</div>
                             <ul className="cal-briefing-tips">
@@ -1786,7 +1802,7 @@ export default function CalendarView({
                               style={{ height: laneSpace }}
                             />
                           )}
-                          <div className="cal-cell-events">
+                          <div className="cal-cell-events cal-cell-events--dots">
                             {cellItems.slice(0, cellChipLimit).map((item, idx) => {
                               if (item.kind === 'todo') {
                                 const todo = item.todo;
@@ -1810,8 +1826,7 @@ export default function CalendarView({
                                       }
                                     }}
                                   >
-                                    <span className="cal-chip-time">{fmtHourMin(todo.due_at!)}</span>
-                                    <span className="cal-chip-title">{todo.content}</span>
+                                    <span className="cal-chip-dot" />
                                   </button>
                                 );
                               }
@@ -1838,10 +1853,7 @@ export default function CalendarView({
                                     }
                                   }}
                                 >
-                                  {!ev.all_day && (
-                                    <span className="cal-chip-time">{fmtHourMin(ev.start_at)}</span>
-                                  )}
-                                  <span className="cal-chip-title">{ev.title}</span>
+                                  <span className="cal-chip-dot" />
                                 </button>
                               );
                             })}
@@ -1853,7 +1865,7 @@ export default function CalendarView({
                                   setSelected(day);
                                 }}
                               >
-                                +{cellItems.length - cellChipLimit} 更多
+                                +{cellItems.length - cellChipLimit}
                               </button>
                             )}
                           </div>
@@ -2419,6 +2431,29 @@ export default function CalendarView({
               </div>
             )}
             {tags.length > 0 && <div className="tip-tags">{tags.join(' · ')}</div>}
+            {(() => {
+              const dayEvs = eventsOnDay(hoverInfo.day).filter((ev) => !isMultiDayEvent(ev));
+              const dayTds = todosOnDay(hoverInfo.day);
+              const total = dayEvs.length + dayTds.length;
+              if (total === 0) return null;
+              return (
+                <div className="tip-events">
+                  {dayTds.slice(0, 3).map((t) => (
+                    <div key={`tip-todo-${t.id}`}>
+                      <span>{fmtHourMin(t.due_at!)}</span>
+                      <b>{t.content}</b>
+                    </div>
+                  ))}
+                  {dayEvs.slice(0, 3).map((ev) => (
+                    <div key={`tip-ev-${ev.id}-${ev.start_at}`}>
+                      <span>{ev.all_day ? '全天' : fmtHourMin(ev.start_at)}</span>
+                      <b>{ev.title}</b>
+                    </div>
+                  ))}
+                  {total > 4 && <em>还有 {total - 4} 项…</em>}
+                </div>
+              );
+            })()}
           </div>
         );
       })()}

@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Image,
+  Linking,
   Modal,
   Pressable,
   ScrollView,
   SectionList,
+  StyleSheet,
   Text,
   TouchableOpacity,
   View,
@@ -16,9 +19,7 @@ import { CATS } from '@grainever/core';
 import { api, fileUrl } from '../api';
 import { dayLabel, fmtClock, WEEKDAYS } from '../format';
 import {
-  defaultMonthForYear,
   MIN_MONTH_KEY,
-  MIN_START_MONTH,
   MIN_YEAR,
   monthKeyOf,
   monthLabelOf,
@@ -26,6 +27,7 @@ import {
   monthsForYear,
   padMonth,
   shiftMonthKey,
+  isVoicePendingFragment,
 } from '../logic';
 import type { PendingTextItem } from '../offline';
 import { catColor, catLabel, T } from '../theme';
@@ -86,9 +88,7 @@ function PendingHeader({ queue }: { queue: PendingTextItem[] }) {
             </View>
             {p.last_error ? <Text style={s.pendingErrorTag}>同步失败</Text> : null}
           </View>
-          {p.kind === 'image' && p.uri ? (
-            <Image source={{ uri: p.uri }} style={s.cardImg} />
-          ) : null}
+          {p.kind === 'image' && p.uri ? <Image source={{ uri: p.uri }} style={s.cardImg} /> : null}
           {p.content || p.name ? (
             <Text style={s.cardText} numberOfLines={4}>
               {p.content || p.name}
@@ -114,10 +114,12 @@ const TimelineItem = React.memo(
   function TimelineItem({
     item,
     onOpen,
+    onLongPress,
     onOpenImage,
   }: {
     item: Fragment;
     onOpen: (f: Fragment) => void;
+    onLongPress: (f: Fragment) => void;
     onOpenImage: (url: string) => void;
   }) {
     return (
@@ -128,51 +130,52 @@ const TimelineItem = React.memo(
           <View style={[s.tlRailDot, { backgroundColor: catColor(item.cat) }]} />
         </View>
         <View style={s.tlCardCol}>
-            <TouchableOpacity
-              style={s.tlFlatRow}
-              activeOpacity={0.78}
-              onPress={() => onOpen(item)}
-            >
-              <View style={s.cardTop}>
-                <View style={s.chip}>
-                  <View style={[s.dot, { backgroundColor: catColor(item.cat) }]} />
-                  <Text style={[s.chipText, { color: catColor(item.cat) }]}>
-                    {catLabel(item.cat)}
-                    {item.topic ? ` · #${item.topic}` : ''}
-                  </Text>
-                </View>
-                {item.status === 'processing' ? (
-                  <Text style={s.src}>AI 理解中…</Text>
-                ) : null}
+          <TouchableOpacity
+            style={s.tlFlatRow}
+            activeOpacity={0.78}
+            onPress={() => onOpen(item)}
+            onLongPress={() => onLongPress(item)}
+            delayLongPress={350}
+          >
+            <View style={s.cardTop}>
+              <View style={s.chip}>
+                <View style={[s.dot, { backgroundColor: catColor(item.cat) }]} />
+                <Text style={[s.chipText, { color: catColor(item.cat) }]}>
+                  {catLabel(item.cat)}
+                  {item.topic ? ` · #${item.topic}` : ''}
+                </Text>
               </View>
-              {item.kind === 'image' && typeof item.meta?.img === 'string' && (
-                <TouchableOpacity
-                  activeOpacity={0.85}
-                  onPress={() => onOpenImage(fileUrl(item.meta.img as string))}
-                >
-                  <Image
-                    source={{ uri: fileUrl(item.meta.img) }}
-                    style={[s.cardImg, s.tlImg]}
-                  />
-                </TouchableOpacity>
-              )}
-              {item.kind === 'voice' && typeof item.meta?.audio === 'string' && (
-                <VoicePlayer src={fileUrl(item.meta.audio)} />
-              )}
-              {item.kind === 'file' ? <FileAttachment meta={item.meta} /> : null}
-              {item.kind === 'link' ? <LinkAttachment meta={item.meta} /> : null}
-              <Text style={s.cardText} numberOfLines={4}>
-                {item.content}
-              </Text>
-              <View style={s.cardFoot}>
-                {item.tags.slice(0, 3).map((t) => (
-                  <Text key={t} style={s.tag}>
-                    #{t}
-                  </Text>
-                ))}
-                <Text style={s.src}>{item.source}</Text>
-              </View>
-            </TouchableOpacity>
+              {item.status === 'processing' && !isVoicePendingFragment(item) ? (
+                <Text style={s.src}>AI 理解中…</Text>
+              ) : isVoicePendingFragment(item) ? (
+                <Text style={s.src}>{item.status === 'processing' ? '转写中…' : '待转写'}</Text>
+              ) : null}
+            </View>
+            {item.kind === 'image' && typeof item.meta?.img === 'string' && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => onOpenImage(fileUrl(item.meta.img as string))}
+              >
+                <Image source={{ uri: fileUrl(item.meta.img) }} style={[s.cardImg, s.tlImg]} />
+              </TouchableOpacity>
+            )}
+            {item.kind === 'voice' && typeof item.meta?.audio === 'string' && (
+              <VoicePlayer src={fileUrl(item.meta.audio)} />
+            )}
+            {item.kind === 'file' ? <FileAttachment meta={item.meta} /> : null}
+            {item.meta?.link ? <LinkAttachment meta={item.meta} /> : null}
+            <Text style={s.cardText} numberOfLines={4}>
+              {item.content}
+            </Text>
+            <View style={s.cardFoot}>
+              {item.tags.slice(0, 3).map((t) => (
+                <Text key={t} style={s.tag}>
+                  #{t}
+                </Text>
+              ))}
+              <Text style={s.src}>{item.source}</Text>
+            </View>
+          </TouchableOpacity>
         </View>
       </View>
     );
@@ -214,20 +217,24 @@ export default function TimelineScreen({
   const [monthLoading, setMonthLoading] = useState(false);
   const [monthErr, setMonthErr] = useState('');
   const [monthPickerOpen, setMonthPickerOpen] = useState(false);
-  const [pickYear, setPickYear] = useState(() => Number(monthKeyOf(new Date().toISOString()).slice(0, 4)));
-  const [pickMonth, setPickMonth] = useState(() => Number(monthKeyOf(new Date().toISOString()).slice(5, 7)));
+  const [pickYear, setPickYear] = useState(() =>
+    Number(monthKeyOf(new Date().toISOString()).slice(0, 4)),
+  );
+  const [, setPickMonth] = useState(() => Number(monthKeyOf(new Date().toISOString()).slice(5, 7)));
   const [selected, setSelected] = useState<Fragment | null>(null);
+  const [actionFrag, setActionFrag] = useState<Fragment | null>(null);
   const [dayToggled, setDayToggled] = useState<Record<string, boolean>>({});
   const [showBackTop, setShowBackTop] = useState(false);
   const monthSeq = useRef(0);
   const monthCacheRef = useRef(new Map<string, Fragment[]>());
   const backTopRef = useRef(false);
-  const listRef = useRef<
-    SectionList<
-      Fragment,
-      { key: string; title: string; sub: string; data: Fragment[]; open: boolean; total: number }
-    >
-  >(null);
+  const listRef =
+    useRef<
+      SectionList<
+        Fragment,
+        { key: string; title: string; sub: string; data: Fragment[]; open: boolean; total: number }
+      >
+    >(null);
   const fragmentsRef = useRef(fragments);
   fragmentsRef.current = fragments;
 
@@ -249,17 +256,13 @@ export default function TimelineScreen({
     try {
       const list = await api.listFragments({ from, to, limit: 1000 });
       if (seq !== monthSeq.current) return;
-      const visible = list.filter(
-        (f) => !f.is_private && monthKeyOf(f.created_at) === m,
-      );
+      const visible = list.filter((f) => !f.is_private && monthKeyOf(f.created_at) === m);
       monthCacheRef.current.set(m, visible);
       setMonthFragments(visible);
     } catch (e) {
       if (seq !== monthSeq.current) return;
       setMonthErr(e instanceof Error ? e.message : '加载该月份失败');
-      setMonthFragments(
-        fragmentsRef.current.filter((f) => monthKeyOf(f.created_at) === m),
-      );
+      setMonthFragments(fragmentsRef.current.filter((f) => monthKeyOf(f.created_at) === m));
     } finally {
       if (seq === monthSeq.current) setMonthLoading(false);
     }
@@ -322,8 +325,7 @@ export default function TimelineScreen({
     setMonthFilter(next);
   };
 
-  const canGoPrev =
-    (monthFilter === 'all' ? currentMonth : monthFilter) > MIN_MONTH_KEY;
+  const canGoPrev = (monthFilter === 'all' ? currentMonth : monthFilter) > MIN_MONTH_KEY;
   const canGoNext = monthFilter !== 'all' && monthFilter < currentMonth;
 
   const monthBase = monthFilter === 'all' ? fragments : monthFragments;
@@ -396,6 +398,7 @@ export default function TimelineScreen({
   );
 
   const openDetail = useCallback((f: Fragment) => setSelected(f), []);
+  const openActions = useCallback((f: Fragment) => setActionFrag(f), []);
   const openImage = useCallback((url: string) => setViewerUri(url), []);
 
   const handleRefresh = () => {
@@ -403,9 +406,7 @@ export default function TimelineScreen({
     if (monthFilter !== 'all') void loadMonth(monthFilter, true);
   };
 
-  const onListScroll = (e: {
-    nativeEvent: { contentOffset: { y: number } };
-  }) => {
+  const onListScroll = (e: { nativeEvent: { contentOffset: { y: number } } }) => {
     const show = e.nativeEvent.contentOffset.y > 200;
     if (show !== backTopRef.current) {
       backTopRef.current = show;
@@ -468,12 +469,7 @@ export default function TimelineScreen({
                 activeOpacity={0.8}
               >
                 {opt.key !== 'all' ? (
-                  <View
-                    style={[
-                      s.dot,
-                      { backgroundColor: active ? '#fff' : catColor(opt.key) },
-                    ]}
-                  />
+                  <View style={[s.dot, { backgroundColor: active ? '#fff' : catColor(opt.key) }]} />
                 ) : null}
                 <Text style={[s.tlFilterText, active && s.tlFilterTextOn]}>
                   {opt.label}
@@ -514,21 +510,11 @@ export default function TimelineScreen({
           <Feather name="chevron-right" size={17} color={T.ink2} />
         </TouchableOpacity>
         <TouchableOpacity
-          style={[
-            s.tlMonthAllBtn,
-            monthFilter === 'all' && s.tlMonthAllBtnOn,
-          ]}
+          style={[s.tlMonthAllBtn, monthFilter === 'all' && s.tlMonthAllBtnOn]}
           onPress={() => setMonthFilter('all')}
           activeOpacity={0.8}
         >
-          <Text
-            style={[
-              s.tlMonthAllText,
-              monthFilter === 'all' && s.tlMonthAllTextOn,
-            ]}
-          >
-            全部
-          </Text>
+          <Text style={[s.tlMonthAllText, monthFilter === 'all' && s.tlMonthAllTextOn]}>全部</Text>
         </TouchableOpacity>
       </View>
 
@@ -538,10 +524,7 @@ export default function TimelineScreen({
             {monthErr}
           </Text>
           {monthFilter !== 'all' ? (
-            <TouchableOpacity
-              style={s.smallBtn}
-              onPress={() => void loadMonth(monthFilter)}
-            >
+            <TouchableOpacity style={s.smallBtn} onPress={() => void loadMonth(monthFilter)}>
               <Text style={s.smallBtnText}>重试</Text>
             </TouchableOpacity>
           ) : null}
@@ -620,8 +603,7 @@ export default function TimelineScreen({
                   {section.title}
                 </Text>
                 <Text style={s.tlDaySub}>
-                  {section.sub} · {section.total} 条
-                  {section.open ? '' : ' · 点击展开'}
+                  {section.sub} · {section.total} 条{section.open ? '' : ' · 点击展开'}
                 </Text>
               </View>
               <Feather
@@ -636,6 +618,7 @@ export default function TimelineScreen({
           <TimelineItem
             item={item}
             onOpen={openDetail}
+            onLongPress={openActions}
             onOpenImage={openImage}
           />
         )}
@@ -647,6 +630,93 @@ export default function TimelineScreen({
         onDelete={handleDelete}
         onUpdated={handleUpdate}
       />
+      <Modal
+        visible={!!actionFrag}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActionFrag(null)}
+      >
+        <Pressable style={sheetStyles.backdrop} onPress={() => setActionFrag(null)}>
+          <Pressable style={sheetStyles.sheet} onPress={(e) => e.stopPropagation()}>
+            <Text style={sheetStyles.title} numberOfLines={2}>
+              {actionFrag?.summary || actionFrag?.content || '碎片操作'}
+            </Text>
+            <TouchableOpacity
+              style={sheetStyles.row}
+              onPress={() => {
+                const f = actionFrag;
+                setActionFrag(null);
+                if (f) openDetail(f);
+              }}
+            >
+              <Feather name="eye" size={16} color={T.ink2} />
+              <Text style={sheetStyles.rowText}>查看详情 / 编辑</Text>
+            </TouchableOpacity>
+            {actionFrag?.cat === 'todo' ? (
+              <TouchableOpacity
+                style={sheetStyles.row}
+                onPress={() => {
+                  const f = actionFrag;
+                  setActionFrag(null);
+                  if (!f) return;
+                  const nextDone = !f.done;
+                  void api
+                    .updateFragment(f.id, { done: nextDone, base_updated_at: f.updated_at })
+                    .then((updated) => handleUpdate(updated))
+                    .catch((e) =>
+                      Alert.alert('操作失败', e instanceof Error ? e.message : '更新待办失败'),
+                    );
+                }}
+              >
+                <Feather name="check-square" size={16} color={T.ink2} />
+                <Text style={sheetStyles.rowText}>{actionFrag.done ? '恢复待办' : '标记完成'}</Text>
+              </TouchableOpacity>
+            ) : null}
+            {actionFrag?.meta?.link &&
+            typeof (actionFrag.meta.link as { url?: unknown }).url === 'string' ? (
+              <TouchableOpacity
+                style={sheetStyles.row}
+                onPress={() => {
+                  const f = actionFrag;
+                  setActionFrag(null);
+                  const url = f?.meta?.link ? (f.meta.link as { url?: string }).url : undefined;
+                  if (url) {
+                    void Linking.openURL(url).catch(() => undefined);
+                  }
+                }}
+              >
+                <Feather name="external-link" size={16} color={T.ink2} />
+                <Text style={sheetStyles.rowText}>打开原链接</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={sheetStyles.row}
+              onPress={() => {
+                const f = actionFrag;
+                setActionFrag(null);
+                if (!f) return;
+                Alert.alert('删除碎片', '删除后无法恢复，确认删除？', [
+                  { text: '取消', style: 'cancel' },
+                  {
+                    text: '删除',
+                    style: 'destructive',
+                    onPress: () => void handleDelete(f.id),
+                  },
+                ]);
+              }}
+            >
+              <Feather name="trash-2" size={16} color={T.danger} />
+              <Text style={[sheetStyles.rowText, { color: T.danger }]}>删除碎片</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[sheetStyles.row, sheetStyles.cancel]}
+              onPress={() => setActionFrag(null)}
+            >
+              <Text style={[sheetStyles.rowText, sheetStyles.cancelText]}>取消</Text>
+            </TouchableOpacity>
+          </Pressable>
+        </Pressable>
+      </Modal>
       {showBackTop ? (
         <TouchableOpacity
           style={s.backTopBtn}
@@ -666,28 +736,19 @@ export default function TimelineScreen({
         onRequestClose={() => setMonthPickerOpen(false)}
       >
         <View style={s.sheetBackdrop}>
-          <Pressable
-            style={s.sheetDismiss}
-            onPress={() => setMonthPickerOpen(false)}
-          />
+          <Pressable style={s.sheetDismiss} onPress={() => setMonthPickerOpen(false)} />
           <View style={s.detailSheet}>
             <View style={s.detailHandle} />
             <View style={s.detailHead}>
               <Text style={s.detailTitle}>选择月份</Text>
-              <TouchableOpacity
-                style={s.detailClose}
-                onPress={() => setMonthPickerOpen(false)}
-              >
+              <TouchableOpacity style={s.detailClose} onPress={() => setMonthPickerOpen(false)}>
                 <Text style={s.detailCloseText}>×</Text>
               </TouchableOpacity>
             </View>
 
             <View style={s.monthYearNav}>
               <TouchableOpacity
-                style={[
-                  s.monthYearArrow,
-                  pickYear <= MIN_YEAR && { opacity: 0.25 },
-                ]}
+                style={[s.monthYearArrow, pickYear <= MIN_YEAR && { opacity: 0.25 }]}
                 disabled={pickYear <= MIN_YEAR}
                 onPress={() => setPickYear((y) => y - 1)}
               >
@@ -695,10 +756,7 @@ export default function TimelineScreen({
               </TouchableOpacity>
               <Text style={s.monthYearTitle}>{pickYear}年</Text>
               <TouchableOpacity
-                style={[
-                  s.monthYearArrow,
-                  pickYear >= currentYear && { opacity: 0.25 },
-                ]}
+                style={[s.monthYearArrow, pickYear >= currentYear && { opacity: 0.25 }]}
                 disabled={pickYear >= currentYear}
                 onPress={() => setPickYear((y) => y + 1)}
               >
@@ -715,11 +773,7 @@ export default function TimelineScreen({
                 return (
                   <TouchableOpacity
                     key={m}
-                    style={[
-                      s.monthCell,
-                      on && s.monthCellOn,
-                      !enabled && s.monthCellDisabled,
-                    ]}
+                    style={[s.monthCell, on && s.monthCellOn, !enabled && s.monthCellDisabled]}
                     disabled={!enabled}
                     activeOpacity={0.8}
                     onPress={() => {
@@ -738,12 +792,7 @@ export default function TimelineScreen({
                       {m}月
                     </Text>
                     {isCurrent ? (
-                      <View
-                        style={[
-                          s.monthCellDot,
-                          on && { backgroundColor: '#fff' },
-                        ]}
-                      />
+                      <View style={[s.monthCellDot, on && { backgroundColor: '#fff' }]} />
                     ) : null}
                   </TouchableOpacity>
                 );
@@ -756,3 +805,48 @@ export default function TimelineScreen({
     </View>
   );
 }
+
+const sheetStyles = StyleSheet.create({
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    backgroundColor: T.card,
+    borderTopLeftRadius: 18,
+    borderTopRightRadius: 18,
+    paddingTop: 14,
+    paddingBottom: 24,
+    paddingHorizontal: 16,
+    gap: 4,
+  },
+  title: {
+    fontSize: 12,
+    color: T.ink3,
+    paddingHorizontal: 8,
+    paddingBottom: 8,
+    lineHeight: 1.5,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 8,
+    borderRadius: 10,
+  },
+  rowText: {
+    fontSize: 15,
+    color: T.ink,
+    fontWeight: '500',
+  },
+  cancel: {
+    justifyContent: 'center',
+    marginTop: 4,
+    backgroundColor: T.paper,
+  },
+  cancelText: {
+    color: T.ink2,
+  },
+});

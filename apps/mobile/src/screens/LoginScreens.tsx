@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   Modal,
   SafeAreaView,
   ScrollView,
@@ -106,9 +105,7 @@ export function LoginScreen({
     if (busy) return;
     if (!target.trim()) {
       setErr(
-        mode === 'register' || mode === 'reset'
-          ? '请输入邮箱地址'
-          : '请输入邮箱、手机号或用户名',
+        mode === 'register' || mode === 'reset' ? '请输入邮箱地址' : '请输入邮箱、手机号或用户名',
       );
       return;
     }
@@ -154,7 +151,11 @@ export function LoginScreen({
           setErr('两次输入的密码不一致');
           return;
         }
-        const r = await api.registerPassword({ target: target.trim(), password, invite_token: inviteToken });
+        const r = await api.registerPassword({
+          target: target.trim(),
+          password,
+          invite_token: inviteToken,
+        });
         await finish(r);
       } else {
         if (!password) {
@@ -196,7 +197,10 @@ export function LoginScreen({
 
   return (
     <SafeAreaView style={s.loginRoot}>
-      <StatusBar barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={T.paper} />
+      <StatusBar
+        barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+        backgroundColor={T.paper}
+      />
       <ScrollView
         contentContainerStyle={s.loginScroll}
         keyboardShouldPersistTaps="handled"
@@ -259,9 +263,7 @@ export function LoginScreen({
           <TextInput
             style={s.modalInput}
             placeholder={
-              mode === 'reset' || mode === 'register'
-                ? '邮箱地址'
-                : '邮箱、手机号或用户名'
+              mode === 'reset' || mode === 'register' ? '邮箱地址' : '邮箱、手机号或用户名'
             }
             placeholderTextColor={T.ink3}
             autoCapitalize="none"
@@ -285,7 +287,12 @@ export function LoginScreen({
                   editable={!busy}
                 />
                 <TouchableOpacity
-                  style={[s.ghostBtn, (sending || cooldown > 0 || emailDisabled || !target.trim()) && { opacity: 0.45 }]}
+                  style={[
+                    s.ghostBtn,
+                    (sending || cooldown > 0 || emailDisabled || !target.trim()) && {
+                      opacity: 0.45,
+                    },
+                  ]}
                   disabled={sending || cooldown > 0 || emailDisabled || !target.trim() || busy}
                   onPress={() => void sendCode()}
                 >
@@ -465,7 +472,6 @@ export function LoginScreen({
   );
 }
 
-
 /* ---------------- 外观设置 ---------------- */
 export function ThemeSetting({
   choice,
@@ -525,12 +531,7 @@ export function ThemeSetting({
                   onPress={() => onFontChoice(k)}
                   activeOpacity={0.8}
                 >
-                  <Text
-                    style={[
-                      s.appearanceChipText,
-                      active && s.appearanceChipTextOn,
-                    ]}
-                  >
+                  <Text style={[s.appearanceChipText, active && s.appearanceChipTextOn]}>
                     {label}
                   </Text>
                 </TouchableOpacity>
@@ -542,7 +543,6 @@ export function ThemeSetting({
     </View>
   );
 }
-
 
 /* ---------------- 登录 ---------------- */
 export function LoginModal({
@@ -762,7 +762,11 @@ export function LoginModal({
           setErr('两次输入的密码不一致');
           return;
         }
-        const r = await api.registerPassword({ target: target.trim(), password, invite_token: inviteToken });
+        const r = await api.registerPassword({
+          target: target.trim(),
+          password,
+          invite_token: inviteToken,
+        });
         await finish(r);
       } else {
         if (!password) {
@@ -833,7 +837,11 @@ export function LoginModal({
           />
           {hasToken ? <Text style={s.hint}>切换服务器会退出当前登录</Text> : null}
           <View style={s.modalRow}>
-            <TouchableOpacity style={s.primaryBtn} disabled={serverBusy} onPress={() => void saveServer()}>
+            <TouchableOpacity
+              style={s.primaryBtn}
+              disabled={serverBusy}
+              onPress={() => void saveServer()}
+            >
               <Text style={s.primaryBtnText}>{serverBusy ? '检测中…' : '保存并测试'}</Text>
             </TouchableOpacity>
           </View>
@@ -920,9 +928,7 @@ export function LoginModal({
                         disabled={profileBusy}
                         onPress={() => void saveProfile()}
                       >
-                        <Text style={s.primaryBtnText}>
-                          {profileBusy ? '保存中…' : '保存昵称'}
-                        </Text>
+                        <Text style={s.primaryBtnText}>{profileBusy ? '保存中…' : '保存昵称'}</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -981,9 +987,7 @@ export function LoginModal({
                         disabled={pwBusy}
                         onPress={() => void savePassword()}
                       >
-                        <Text style={s.primaryBtnText}>
-                          {pwBusy ? '保存中…' : '修改密码'}
-                        </Text>
+                        <Text style={s.primaryBtnText}>{pwBusy ? '保存中…' : '修改密码'}</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -1021,11 +1025,7 @@ export function LoginModal({
                       <Feather name="bell" size={13} color={T.ink2} />
                       <Text style={s.serverLabel}>移动端推送</Text>
                     </View>
-                    <TouchableOpacity
-                      style={s.smallBtn}
-                      disabled={pushBusy}
-                      onPress={onTogglePush}
-                    >
+                    <TouchableOpacity style={s.smallBtn} disabled={pushBusy} onPress={onTogglePush}>
                       <Text style={s.smallBtnText}>
                         {pushBusy ? '处理中…' : pushEnabled ? '关闭' : '开启'}
                       </Text>
@@ -1117,7 +1117,11 @@ export function LoginModal({
                       value={code}
                       onChangeText={setCode}
                     />
-                    <TouchableOpacity style={s.ghostBtn} disabled={busy} onPress={() => void sendCode()}>
+                    <TouchableOpacity
+                      style={s.ghostBtn}
+                      disabled={busy}
+                      onPress={() => void sendCode()}
+                    >
                       <Text style={s.ghostBtnText}>获取验证码</Text>
                     </TouchableOpacity>
                   </View>
@@ -1155,7 +1159,11 @@ export function LoginModal({
                   <TouchableOpacity style={s.ghostBtn} onPress={onClose}>
                     <Text style={s.ghostBtnText}>取消</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={s.primaryBtn} disabled={busy} onPress={() => void submit()}>
+                  <TouchableOpacity
+                    style={s.primaryBtn}
+                    disabled={busy}
+                    onPress={() => void submit()}
+                  >
                     <Text style={s.primaryBtnText}>
                       {busy
                         ? mode === 'register'

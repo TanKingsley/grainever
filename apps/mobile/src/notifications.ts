@@ -64,14 +64,21 @@ export async function getDevicePushToken(): Promise<{
         '未授予通知权限：请在系统设置 → 应用 → 拾穗 → 通知中允许，并确认 Android 13+ 已声明通知权限',
       );
     }
-    const extra = Constants.expoConfig?.extra as
-      | { eas?: { projectId?: string } }
-      | undefined;
+    const extra = Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined;
     const projectId = extra?.eas?.projectId ?? 'df22929d-e3f4-481c-b409-9fb0bfa4e95d';
+
+    // 先单独取 FCM/APNs 设备令牌，便于区分是 Google 服务不通还是 Expo 服务不通
+    const deviceToken = await withTimeout(
+      Notifications.getDevicePushTokenAsync(),
+      25000,
+      Platform.OS === 'android'
+        ? '获取 FCM 设备令牌超时：请确认手机有 Google Play 服务且网络能访问 Google/Firebase（国内网络通常需要开启代理）'
+        : '获取 APNs 设备令牌超时：请检查网络连接后重试',
+    );
     const res = await withTimeout(
-      Notifications.getExpoPushTokenAsync({ projectId }),
-      10000,
-      '获取推送令牌超时：请确认网络正常，且 EAS 已为 Android 配置 FCM v1 凭据并在支持 Google 服务的真机上使用',
+      Notifications.getExpoPushTokenAsync({ projectId, devicePushToken: deviceToken }),
+      20000,
+      '获取 Expo 推送令牌超时：请检查网络是否能访问 exp.host',
     );
     if (!res.data) throw new Error('未获取到推送令牌');
     return {
@@ -80,11 +87,12 @@ export async function getDevicePushToken(): Promise<{
     };
   } catch (e) {
     if (Platform.OS === 'android') {
-      // 某些模拟器或未配置 FCM 的设备无法获取 Expo Token，给出可操作提示
       const msg = e instanceof Error ? e.message : String(e);
-      throw new Error(
-        `无法获取推送令牌：${msg}（Android 需在 EAS 构建中配置 FCM，并使用真机）`,
-      );
+      // 已经是可操作的细分错误就直接透传，避免叠加一长串提示
+      if (/Firebase|FCM|Google|Expo 推送令牌|exp\.host/i.test(msg)) {
+        throw new Error(msg);
+      }
+      throw new Error(`无法获取推送令牌：${msg}（Android 需在 EAS 构建中配置 FCM，并使用真机）`);
     }
     throw e;
   }

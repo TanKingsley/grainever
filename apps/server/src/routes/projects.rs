@@ -255,6 +255,7 @@ async fn create_project(
     .bind(&description)
     .fetch_one(&state.pool)
     .await?;
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(project))
 }
 
@@ -323,6 +324,7 @@ async fn update_project(
     .bind(user_id)
     .fetch_one(&state.pool)
     .await?;
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(updated))
 }
 
@@ -339,6 +341,7 @@ async fn delete_project(
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

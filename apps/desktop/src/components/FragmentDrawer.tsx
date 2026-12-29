@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { openExternalUrl } from '../lib/openUrl';
 import { TimePicker } from './TimePicker';
 import { MiniSelect } from './MiniSelect';
-import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, kindMeta } from './ui';
+import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, isVoicePending, kindMeta } from './ui';
 import Modal from './Modal';
 
 /**
@@ -26,6 +26,9 @@ export default function FragmentDrawer({
   onSetDueAt,
   onTogglePrivate,
   onToggleDone,
+  asrEnabled,
+  onRetranscribe,
+  onOpenSettings,
   onDelete,
 }: {
   f: Fragment;
@@ -41,6 +44,9 @@ export default function FragmentDrawer({
   onSetDueAt?: (iso: string | null) => void;
   onTogglePrivate?: () => void;
   onToggleDone?: () => void;
+  asrEnabled?: boolean;
+  onRetranscribe?: () => Promise<number>;
+  onOpenSettings?: () => void;
   onDelete: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -54,6 +60,8 @@ export default function FragmentDrawer({
   const [draft, setDraft] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   const [editErr, setEditErr] = useState('');
+  const [retranscribing, setRetranscribing] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState('');
   const cat = f.cat ?? 'think';
   const c = CATS[cat];
   const catColor = catColorVar(cat);
@@ -62,6 +70,11 @@ export default function FragmentDrawer({
   const img = typeof meta.img === 'string' ? meta.img : '';
   const audio = typeof meta.audio === 'string' ? meta.audio : '';
   const link = meta.link && typeof meta.link === 'object' ? (meta.link as LinkInfo) : null;
+  const extraLinks: LinkInfo[] = Array.isArray(meta.links)
+    ? (meta.links as unknown[])
+        .filter((x): x is LinkInfo => !!x && typeof x === 'object' && typeof (x as LinkInfo).url === 'string')
+        .filter((x) => !link?.url || x.url !== link.url)
+    : [];
   const fileHref = typeof meta.file === 'string' ? meta.file : '';
   const fileName = typeof meta.name === 'string' ? meta.name : '文件';
   const pending = !!(meta.pending || meta.pendingUpdate);
@@ -252,6 +265,57 @@ export default function FragmentDrawer({
               <audio controls preload="none" src={fileUrl(audio)} />
             </div>
           )}
+          {f.kind === 'voice' && isVoicePending(f) && (
+            <div className="drawer-voice-pending">
+              <div className="drawer-voice-pending-main">
+                <span className="pending-badge voice-pending">
+                  {f.status === 'processing' ? '转写中' : '待转写'}
+                </span>
+                <span>
+                  {f.status === 'processing'
+                    ? '正在识别这条语音，完成后会自动更新。'
+                    : asrEnabled
+                      ? '这条语音还没有转写出文字，可以重新转写。'
+                      : '还没有配置语音识别（ASR）模型，配置后即可自动转写。'}
+                </span>
+              </div>
+              <div className="drawer-voice-pending-actions">
+                {asrEnabled ? (
+                  <button
+                    type="button"
+                    className="dk-btn ghost"
+                    disabled={retranscribing || f.status === 'processing'}
+                    onClick={() => {
+                      if (!onRetranscribe || retranscribing) return;
+                      setRetranscribing(true);
+                      setVoiceMsg('');
+                      void onRetranscribe()
+                        .then((queued) => {
+                          setVoiceMsg(
+                            queued > 0
+                              ? '已提交重新转写，完成后会自动更新'
+                              : '该语音没有可用的音频文件',
+                          );
+                        })
+                        .catch((e) =>
+                          setVoiceMsg(e instanceof Error ? e.message : '发起重新转写失败'),
+                        )
+                        .finally(() => setRetranscribing(false));
+                    }}
+                  >
+                    {retranscribing ? '提交中…' : '重新转写'}
+                  </button>
+                ) : (
+                  onOpenSettings && (
+                    <button type="button" className="dk-btn" onClick={onOpenSettings}>
+                      去配置 ASR
+                    </button>
+                  )
+                )}
+              </div>
+              {voiceMsg && <div className="drawer-voice-msg">{voiceMsg}</div>}
+            </div>
+          )}
           {f.kind === 'file' && fileHref && (
             <div className="drawer-link">
               <span className="drawer-link-ic">
@@ -265,10 +329,11 @@ export default function FragmentDrawer({
               </div>
             </div>
           )}
-          {f.kind === 'link' && link && (
+          {link && link.url && (
             <button
               type="button"
               className="drawer-link"
+              data-link-url={link.url || undefined}
               title={link.url ? `打开原链接：${link.url}` : '网页链接'}
               disabled={!link.url}
               onClick={() => link.url && openExternalUrl(link.url)}
@@ -288,6 +353,28 @@ export default function FragmentDrawer({
               )}
             </button>
           )}
+          {extraLinks.map((l) => (
+            <button
+              key={l.url}
+              type="button"
+              className="drawer-link"
+              data-link-url={l.url}
+              title={`打开原链接：${l.url}`}
+              onClick={() => openExternalUrl(l.url)}
+            >
+              <span className="drawer-link-ic">
+                <Icon name="link" size={16} />
+              </span>
+              <div className="drawer-link-main">
+                <div className="t">{l.title || l.domain || l.url}</div>
+                <div className="d">{l.url}</div>
+              </div>
+              <span className="drawer-link-go">
+                打开
+                <Icon name="up" size={12} />
+              </span>
+            </button>
+          ))}
 
           {review && (review.title || review.summary || review.points?.length || review.questions?.length) && (
             <section className="drawer-sec drawer-review">
@@ -341,7 +428,7 @@ export default function FragmentDrawer({
               <Icon name={km.icon} size={13} sw={1.7} color="var(--ink-2)" />
               {f.kind === 'voice' ? '转写原文' : f.kind === 'image' ? '图片原文 / OCR' : f.kind === 'link' ? '原文摘录' : '原文'}
               <div className="drawer-sec-actions">
-                {f.kind === 'link' && link?.url && (
+                {link?.url && (
                   <button className="drawer-copy" onClick={() => openExternalUrl(link.url)}>
                     打开原链接
                   </button>

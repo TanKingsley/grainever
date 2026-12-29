@@ -98,6 +98,18 @@ async fn main() -> anyhow::Result<()> {
         tx,
     };
 
+    // 历史项目归属补全：正文明确出现已有项目名/别名时自动归入项目
+    {
+        let st = state.clone();
+        tokio::spawn(async move {
+            match crate::processor::backfill_project_assignments(&st).await {
+                Ok(n) if n > 0 => tracing::info!("[项目] 已自动归类 {n} 条历史碎片"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("历史碎片项目归类失败: {e}"),
+            }
+        });
+    }
+
     // 历史待办：根据正文/due_label 补推导结构化 due_at（如「下午五点部门周会」）
     {
         let st = state.clone();

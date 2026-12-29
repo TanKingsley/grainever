@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -85,13 +85,7 @@ const emptyAiForm: AiForm = {
   vision: { base: '', model: '', key: '' },
 };
 
-export function AiConfigModal({
-  visible,
-  onClose,
-}: {
-  visible: boolean;
-  onClose: () => void;
-}) {
+export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [form, setForm] = useState<AiForm>(emptyAiForm);
   const [baseline, setBaseline] = useState('');
@@ -139,6 +133,7 @@ export function AiConfigModal({
     setResults({});
     setSelectedCap('chat');
     void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
   const buildPayload = (): SaveAiSettingsInput => {
@@ -218,9 +213,7 @@ export function AiConfigModal({
   const capMeta = AI_CAPS.find((c) => c.k === selectedCap) ?? AI_CAPS[0];
   const dirty = JSON.stringify(form) !== baseline;
   const currentResult = results[selectedCap];
-  const activeCount = settings
-    ? AI_CAPS.filter((c) => settings.active?.[c.activeKey]).length
-    : 0;
+  const activeCount = settings ? AI_CAPS.filter((c) => settings.active?.[c.activeKey]).length : 0;
 
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
@@ -243,14 +236,9 @@ export function AiConfigModal({
             <Text style={s.gateHint}>正在加载 AI 配置…</Text>
           </View>
         ) : (
-          <ScrollView
-            contentContainerStyle={s.privacyScroll}
-            keyboardShouldPersistTaps="handled"
-          >
+          <ScrollView contentContainerStyle={s.privacyScroll} keyboardShouldPersistTaps="handled">
             <View style={s.aiSummaryCard}>
-              <Text style={s.privacySummaryTitle}>
-                已启用 {activeCount}/4 项能力
-              </Text>
+              <Text style={s.privacySummaryTitle}>已启用 {activeCount}/4 项能力</Text>
               <Text style={s.hint}>
                 四类能力独立配置，保存后立即热更新；同一账号在桌面端与移动端共享生效。
               </Text>
@@ -272,10 +260,7 @@ export function AiConfigModal({
                     activeOpacity={0.8}
                   >
                     <View
-                      style={[
-                        s.dot,
-                        { backgroundColor: active ? (on ? '#fff' : T.pine) : T.ink3 },
-                      ]}
+                      style={[s.dot, { backgroundColor: active ? (on ? '#fff' : T.pine) : T.ink3 }]}
                     />
                     <Text style={[s.aiCapTitle, on && s.aiCapTitleOn]}>{c.short}</Text>
                   </TouchableOpacity>
@@ -349,10 +334,7 @@ export function AiConfigModal({
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[
-                  s.primaryBtn,
-                  (saving || !dirty) && { opacity: 0.5 },
-                ]}
+                style={[s.primaryBtn, (saving || !dirty) && { opacity: 0.5 }]}
                 disabled={saving || !dirty}
                 onPress={() => void save()}
               >
@@ -367,7 +349,8 @@ export function AiConfigModal({
                   <Text style={s.serverLabel}>历史语音补转写</Text>
                 </View>
                 <Text style={s.hint}>
-                  将仍停留在「待配置 ASR 转写」占位的普通语音（不含私密）重新交给后台转写，最多 50 条。
+                  将仍停留在「待配置 ASR 转写」占位的普通语音（不含私密）重新交给后台转写，最多 50
+                  条。
                 </Text>
                 <TouchableOpacity
                   style={[
@@ -394,7 +377,6 @@ export function AiConfigModal({
     </Modal>
   );
 }
-
 
 /* ---------------- 项目 ---------------- */
 export function ProjectsModal({
@@ -716,10 +698,7 @@ export function ProjectsModal({
         </View>
 
         {!selectedProject ? (
-          <ScrollView
-            contentContainerStyle={s.privacyScroll}
-            keyboardShouldPersistTaps="handled"
-          >
+          <ScrollView contentContainerStyle={s.privacyScroll} keyboardShouldPersistTaps="handled">
             <View style={s.card}>
               <View style={s.cardTop}>
                 <Text style={s.aiFieldTitle}>新建项目</Text>
@@ -731,9 +710,7 @@ export function ProjectsModal({
                     void loadProjects(next);
                   }}
                 >
-                  <Text style={s.smallBtnText}>
-                    {showArchived ? '隐藏已归档' : '显示已归档'}
-                  </Text>
+                  <Text style={s.smallBtnText}>{showArchived ? '隐藏已归档' : '显示已归档'}</Text>
                 </TouchableOpacity>
               </View>
               <View style={s.todoAddRow}>
@@ -753,10 +730,7 @@ export function ProjectsModal({
                   editable={!creating}
                 />
                 <TouchableOpacity
-                  style={[
-                    s.todoAddBtn,
-                    (!newName.trim() || creating) && { opacity: 0.45 },
-                  ]}
+                  style={[s.todoAddBtn, (!newName.trim() || creating) && { opacity: 0.45 }]}
                   disabled={!newName.trim() || creating}
                   onPress={() => void create()}
                 >
@@ -792,9 +766,7 @@ export function ProjectsModal({
                     <View style={s.chip}>
                       <View style={[s.dot, { backgroundColor: p.color || T.pine }]} />
                       <Text style={s.projectName}>{p.name}</Text>
-                      {p.archived_at ? (
-                        <Text style={s.projectBadge}>已归档</Text>
-                      ) : null}
+                      {p.archived_at ? <Text style={s.projectBadge}>已归档</Text> : null}
                     </View>
                     <View style={s.projectHeadRow}>
                       {typeof p.fragment_count === 'number' ? (
@@ -803,33 +775,22 @@ export function ProjectsModal({
                       <Text style={s.src}>›</Text>
                     </View>
                   </View>
-                  {p.description ? (
-                    <Text style={s.cardText}>{p.description}</Text>
-                  ) : null}
+                  {p.description ? <Text style={s.cardText}>{p.description}</Text> : null}
                   {p.aliases && p.aliases.length > 0 ? (
-                    <Text style={s.detailMetaLine}>
-                      别名：{p.aliases.join(' / ')}
-                    </Text>
+                    <Text style={s.detailMetaLine}>别名：{p.aliases.join(' / ')}</Text>
                   ) : null}
                 </TouchableOpacity>
               ))
             )}
           </ScrollView>
         ) : (
-          <ScrollView
-            contentContainerStyle={s.privacyScroll}
-            keyboardShouldPersistTaps="handled"
-          >
+          <ScrollView contentContainerStyle={s.privacyScroll} keyboardShouldPersistTaps="handled">
             <View style={s.aiSummaryCard}>
               <View style={s.projectHeadRow}>
                 <View style={s.chip}>
-                  <View
-                    style={[s.dot, { backgroundColor: selectedProject.color || T.pine }]}
-                  />
+                  <View style={[s.dot, { backgroundColor: selectedProject.color || T.pine }]} />
                   <Text style={s.projectName}>{selectedProject.name}</Text>
-                  {selectedProject.archived_at ? (
-                    <Text style={s.projectBadge}>已归档</Text>
-                  ) : null}
+                  {selectedProject.archived_at ? <Text style={s.projectBadge}>已归档</Text> : null}
                 </View>
                 {!editingProject ? (
                   <View style={s.projectActionRow}>
@@ -837,7 +798,14 @@ export function ProjectsModal({
                       <Text style={s.smallBtnText}>编辑</Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      style={[s.smallBtn, !selectedProject.archived_at && confirmArchive && { borderColor: T.danger, backgroundColor: T.dangerSoft }]}
+                      style={[
+                        s.smallBtn,
+                        !selectedProject.archived_at &&
+                          confirmArchive && {
+                            borderColor: T.danger,
+                            backgroundColor: T.dangerSoft,
+                          },
+                      ]}
                       disabled={savingProject}
                       onPress={() => void toggleArchive()}
                     >
@@ -909,9 +877,7 @@ export function ProjectsModal({
                     disabled={savingProject}
                     onPress={() => void saveProject()}
                   >
-                    <Text style={s.primaryBtnText}>
-                      {savingProject ? '保存中…' : '保存项目'}
-                    </Text>
+                    <Text style={s.primaryBtnText}>{savingProject ? '保存中…' : '保存项目'}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1027,11 +993,7 @@ export function ProjectsModal({
                 <Text style={s.hint}>暂无摘要。</Text>
               ) : null}
               <TouchableOpacity
-                style={[
-                  s.ghostBtn,
-                  s.projectRefreshBtn,
-                  summaryBusy && { opacity: 0.5 },
-                ]}
+                style={[s.ghostBtn, s.projectRefreshBtn, summaryBusy && { opacity: 0.5 }]}
                 disabled={summaryBusy}
                 onPress={() => void refreshSummary()}
               >
@@ -1046,7 +1008,11 @@ export function ProjectsModal({
                 <Text style={s.sectionTitle}>项目问答</Text>
                 {chat.length > 0 ? (
                   <TouchableOpacity disabled={chatBusy} onPress={() => void clearChat()}>
-                    <Text style={clearConfirm ? [s.chatClearText, { color: T.danger }] : s.chatClearText}>
+                    <Text
+                      style={
+                        clearConfirm ? [s.chatClearText, { color: T.danger }] : s.chatClearText
+                      }
+                    >
                       {clearConfirm ? '确认清空？' : '清空历史'}
                     </Text>
                   </TouchableOpacity>
@@ -1080,14 +1046,9 @@ export function ProjectsModal({
                   {chat.map((m) => {
                     const isUser = m.role === 'user';
                     return (
-                      <View
-                        key={m.id}
-                        style={isUser ? s.chatRowUser : s.chatRowAi}
-                      >
+                      <View key={m.id} style={isUser ? s.chatRowUser : s.chatRowAi}>
                         <View style={isUser ? s.chatBubbleUser : s.chatBubbleAi}>
-                          <Text
-                            style={isUser ? s.chatBubbleUserText : s.chatBubbleAiText}
-                          >
+                          <Text style={isUser ? s.chatBubbleUserText : s.chatBubbleAiText}>
                             {m.content}
                           </Text>
                           {!isUser && m.sources && m.sources.length > 0 ? (

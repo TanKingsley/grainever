@@ -408,6 +408,37 @@ async fn generate_report_inner(
     .fetch_all(&state.pool)
     .await?;
 
+    // 0 条或只有极短噪音（如测试字符）时不生成正式报告，避免每天产出空报告/负反馈
+    let meaningful_count = rows
+        .iter()
+        .filter(|f| {
+            if f.kind == "text" {
+                f.content.trim().chars().count() >= 4
+            } else {
+                true
+            }
+        })
+        .count();
+    if meaningful_count == 0 {
+        tracing::info!(
+            "[报告] 跳过生成：有效内容不足 user={user_id} period_type={period_type} period={period_start} total={}",
+            rows.len()
+        );
+        return Ok(json!({
+            "skipped": true,
+            "reason": "low_content",
+            "message": if period_type == "daily" {
+                "今天还没有可沉淀的内容，记录几条后再来看看"
+            } else {
+                "本周还没有可沉淀的内容，记录几条后再来看看"
+            },
+            "period_type": period_type,
+            "week_start": period_start.to_string(),
+            "week_end": period_end.to_string(),
+        }));
+    }
+    let content_chars: usize = rows.iter().map(|f| f.content.chars().count()).sum();
+
     let prev_total: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM fragments
          WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND created_at >= $2 AND created_at < $3",
@@ -522,7 +553,8 @@ async fn generate_report_inner(
     let mut digest_source = "rule".to_string();
     let llm_arc = state.llm_for(user_id).await;
     if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
-        if !rows.is_empty() {
+        // 内容过少时只出规则简报，不让模型写“信息稀薄/实质为空”之类负反馈
+        if meaningful_count >= 2 || content_chars >= 80 {
             let digest = json!({
                 "period_type": period_type,
                 "period_label": period_label,
@@ -651,6 +683,13 @@ async fn generate_report_inner(
     .execute(&state.pool)
     .await?;
 
+    if !summary
+        .get("skipped")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        crate::routes::sync::broadcast_reload(state, user_id);
+    }
     Ok(summary)
 }
 

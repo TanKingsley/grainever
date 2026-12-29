@@ -131,9 +131,7 @@ function DiaryPanel() {
     }
   };
 
-  const runAssist = async (
-    action: 'title' | 'organize' | 'continue' | 'question',
-  ) => {
+  const runAssist = async (action: 'title' | 'organize' | 'continue' | 'question') => {
     if (assistBusy || busy) return;
     setAssistBusy(action);
     setErr('');
@@ -180,10 +178,7 @@ function DiaryPanel() {
   };
 
   return (
-    <ScrollView
-      contentContainerStyle={s.privacyScroll}
-      keyboardShouldPersistTaps="handled"
-    >
+    <ScrollView contentContainerStyle={s.privacyScroll} keyboardShouldPersistTaps="handled">
       <View style={s.privacySummary}>
         <Text style={s.privacySummaryTitle}>日记</Text>
         <Text style={s.hint}>
@@ -238,13 +233,8 @@ function DiaryPanel() {
                   onPress={() => selectDay(d.day)}
                   activeOpacity={0.8}
                 >
-                  <Text style={[s.diaryRecentDay, on && { color: '#fff' }]}>
-                    {d.day.slice(5)}
-                  </Text>
-                  <Text
-                    style={[s.diaryRecentTitle, on && { color: '#fff' }]}
-                    numberOfLines={1}
-                  >
+                  <Text style={[s.diaryRecentDay, on && { color: '#fff' }]}>{d.day.slice(5)}</Text>
+                  <Text style={[s.diaryRecentTitle, on && { color: '#fff' }]} numberOfLines={1}>
                     {d.title || d.content.slice(0, 12) || '日记'}
                   </Text>
                 </TouchableOpacity>
@@ -308,10 +298,7 @@ function DiaryPanel() {
             ).map(([action, label]) => (
               <TouchableOpacity
                 key={action}
-                style={[
-                  s.diaryAssistBtn,
-                  (!!assistBusy || !!busy) && { opacity: 0.5 },
-                ]}
+                style={[s.diaryAssistBtn, (!!assistBusy || !!busy) && { opacity: 0.5 }]}
                 disabled={!!assistBusy || !!busy}
                 onPress={() => void runAssist(action)}
               >
@@ -367,10 +354,7 @@ function DiaryPanel() {
                     </Text>
                   </TouchableOpacity>
                 ) : null}
-                <TouchableOpacity
-                  style={s.ghostBtn}
-                  onPress={() => setAssistResult(null)}
-                >
+                <TouchableOpacity style={s.ghostBtn} onPress={() => setAssistResult(null)}>
                   <Text style={s.ghostBtnText}>放弃</Text>
                 </TouchableOpacity>
               </View>
@@ -410,18 +394,14 @@ function DiaryPanel() {
                   disabled={!!busy}
                   onPress={() => void generateDraft()}
                 >
-                  <Text style={s.ghostBtnText}>
-                    {busy === 'draft' ? '生成中…' : '生成草稿'}
-                  </Text>
+                  <Text style={s.ghostBtnText}>{busy === 'draft' ? '生成中…' : '生成草稿'}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[s.primaryBtn, busy ? { opacity: 0.5 } : null]}
                   disabled={!!busy}
                   onPress={() => void save()}
                 >
-                  <Text style={s.primaryBtnText}>
-                    {busy === 'save' ? '保存中…' : '保存日记'}
-                  </Text>
+                  <Text style={s.primaryBtnText}>{busy === 'save' ? '保存中…' : '保存日记'}</Text>
                 </TouchableOpacity>
               </View>
               {current ? (
@@ -451,7 +431,9 @@ export function PrivacyModal({
   onClose: () => void;
   onChanged: () => void | Promise<void>;
 }) {
-  const [phase, setPhase] = useState<'loading' | 'setup' | 'locked' | 'unlocked' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'setup' | 'locked' | 'unlocked' | 'error'>(
+    'loading',
+  );
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
   const [busy, setBusy] = useState(false);
@@ -633,7 +615,10 @@ export function PrivacyModal({
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
       <SafeAreaView style={s.root}>
-        <StatusBar barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={T.paper} />
+        <StatusBar
+          barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+          backgroundColor={T.paper}
+        />
         <View style={s.privacyHead}>
           <TouchableOpacity style={s.privacyBack} onPress={onClose}>
             <Text style={s.searchBackText}>‹ 返回</Text>
@@ -662,9 +647,7 @@ export function PrivacyModal({
                 onPress={() => setTab(k)}
                 activeOpacity={0.8}
               >
-                <Text style={[s.privTabText, tab === k && s.privTabTextOn]}>
-                  {label}
-                </Text>
+                <Text style={[s.privTabText, tab === k && s.privTabTextOn]}>{label}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -694,7 +677,9 @@ export function PrivacyModal({
         {phase === 'setup' || phase === 'locked' ? (
           <ScrollView contentContainerStyle={s.privacyScroll} keyboardShouldPersistTaps="handled">
             <View style={s.privacyLockCard}>
-              <Text style={s.privacyLockTitle}>{phase === 'setup' ? '设置隐私密码' : '隐私已锁定'}</Text>
+              <Text style={s.privacyLockTitle}>
+                {phase === 'setup' ? '设置隐私密码' : '隐私已锁定'}
+              </Text>
               <Text style={s.privacyLockDesc}>
                 {phase === 'setup'
                   ? '首次使用隐私，请先设置一个独立的隐私密码（至少 6 位）。'
@@ -775,9 +760,7 @@ export function PrivacyModal({
             </View>
             {msg ? <Text style={s.hintOk}>{msg}</Text> : null}
             {err ? <Text style={s.hintErr}>{err}</Text> : null}
-            {itemsLoading && !items.length ? (
-              <SkeletonList rows={2} padded={false} />
-            ) : null}
+            {itemsLoading && !items.length ? <SkeletonList rows={2} padded={false} /> : null}
             {!itemsLoading && !items.length ? (
               <View style={s.card}>
                 <EmptyState
@@ -852,4 +835,3 @@ export function PrivacyModal({
     </Modal>
   );
 }
-

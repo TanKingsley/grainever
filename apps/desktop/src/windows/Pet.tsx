@@ -1110,7 +1110,7 @@ export default function Pet() {
             ...over,
           },
         });
-      } else if (attachment?.kind === 'link' || /https?:\/\/\S+/i.test(content)) {
+      } else if (attachment?.kind === 'link' || /^https?:\/\/\S+$/i.test(content.trim())) {
         const url =
           attachment?.kind === 'link' ? attachment.url : (content.match(/https?:\/\/\S+/i)?.[0] ?? '');
         const supplement =

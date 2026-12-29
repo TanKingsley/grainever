@@ -79,7 +79,7 @@ async fn load_project_options(state: &AppState, user_id: Uuid) -> Vec<ProjectOpt
     let rows = sqlx::query_as::<_, (String, Vec<String>, String)>(
         "SELECT name, aliases, description FROM projects
          WHERE user_id = $1 AND archived_at IS NULL
-         ORDER BY created_at ASC LIMIT 30",
+         ORDER BY created_at ASC LIMIT 60",
     )
     .bind(user_id)
     .fetch_all(&state.pool)
@@ -117,6 +117,156 @@ async fn resolve_project_suggestion(
             None
         }
     })
+}
+
+type ProjectMatchOption = (Uuid, String, Vec<String>);
+
+async fn load_project_match_options(state: &AppState, user_id: Uuid) -> Vec<ProjectMatchOption> {
+    sqlx::query_as::<_, ProjectMatchOption>(
+        "SELECT id, name, aliases FROM projects
+         WHERE user_id = $1 AND archived_at IS NULL
+         ORDER BY created_at ASC",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default()
+}
+
+fn project_candidate_match(haystack_lower: &str, candidate: &str) -> Option<usize> {
+    let n = candidate.trim().to_lowercase();
+    if n.is_empty() {
+        return None;
+    }
+    let first_ascii = n
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_alphanumeric())
+        .unwrap_or(false);
+    let last_ascii = n
+        .chars()
+        .last()
+        .map(|c| c.is_ascii_alphanumeric())
+        .unwrap_or(false);
+    for (idx, m) in haystack_lower.match_indices(&n) {
+        let before = haystack_lower[..idx].chars().last();
+        let after = haystack_lower[idx + m.len()..].chars().next();
+        if first_ascii
+            && before
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if last_ascii
+            && after
+                .map(|c| c.is_ascii_alphanumeric())
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        return Some(idx);
+    }
+    None
+}
+
+/// 在正文中按项目名/别名做确定性匹配（忽略大小写，拉丁词要求词边界外的开头/中文相邻可匹配）
+fn match_project_text(
+    options: &[ProjectMatchOption],
+    text: &str,
+) -> Option<(Uuid, String)> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || options.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_lowercase();
+    let mut best: Option<(usize, usize, Uuid, String)> = None;
+    for (id, name, aliases) in options {
+        for cand in std::iter::once(name).chain(aliases.iter()) {
+            let n = cand.trim().to_lowercase();
+            let chars = n.chars().count();
+            if chars < 2 || (n.is_ascii() && chars < 3) {
+                continue;
+            }
+            let Some(idx) = project_candidate_match(&lower, &n) else {
+                continue;
+            };
+            let score = if lower.starts_with(&n) {
+                0
+            } else {
+                1 + idx
+            };
+            let better = match &best {
+                None => true,
+                Some((bs, bl, _, _)) => score < *bs || (score == *bs && chars > *bl),
+            };
+            if better {
+                best = Some((score, chars, *id, name.clone()));
+            }
+        }
+    }
+    best.map(|(_, _, id, name)| (id, name))
+}
+
+/// 自动把正文中明确提到项目名/别名的碎片归入对应项目（返回匹配到的项目）
+pub async fn match_project_in_text(
+    state: &AppState,
+    user_id: Uuid,
+    text: &str,
+) -> Option<(Uuid, String)> {
+    let options = load_project_match_options(state, user_id).await;
+    match_project_text(&options, text)
+}
+
+/// 启动时补归类历史未归属碎片（跳过用户手动取消项目归属的碎片）
+pub async fn backfill_project_assignments(state: &AppState) -> anyhow::Result<u64> {
+    let users: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT user_id FROM fragments
+         WHERE deleted_at IS NULL AND project_id IS NULL AND is_private = FALSE",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let mut changed = 0u64;
+    for uid in users {
+        let options = load_project_match_options(state, uid).await;
+        if options.is_empty() {
+            continue;
+        }
+        let rows = sqlx::query_as::<_, Fragment>(
+            "SELECT * FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL AND project_id IS NULL AND is_private = FALSE
+               AND COALESCE(meta->>'project_manual_unassigned', '') <> 'true'
+             ORDER BY created_at DESC
+             LIMIT 1000",
+        )
+        .bind(uid)
+        .fetch_all(&state.pool)
+        .await?;
+        for f in rows {
+            let text = format!("{} {}", f.content, f.raw_text);
+            let Some((pid, _)) = match_project_text(&options, &text) else {
+                continue;
+            };
+            let affected = sqlx::query(
+                "UPDATE fragments
+                 SET project_id = $1,
+                     meta = COALESCE(meta, '{}'::jsonb) - 'project_suggestion',
+                     updated_at = now()
+                 WHERE id = $2 AND user_id = $3 AND project_id IS NULL AND deleted_at IS NULL",
+            )
+            .bind(pid)
+            .bind(f.id)
+            .bind(uid)
+            .execute(&state.pool)
+            .await?
+            .rows_affected();
+            changed += affected;
+        }
+        if changed > 0 {
+            tracing::info!("[项目] 历史碎片自动归类 user={uid} 累计={changed}");
+        }
+    }
+    Ok(changed)
 }
 
 /// 异步加工一个碎片：语音转写 / 图片理解 / 链接抓取总结 → AI 理解归类 → 写回并广播 → 向量化
@@ -477,12 +627,32 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     } else {
         raw_text.clone()
     };
-    let project_ctx = if let Some(pid) = frag.project_id {
+    // 已有项目优先：正文明确提到项目名/别名时直接归属，再交给模型理解（提示词也带上项目名）
+    let mut effective_project_id = frag.project_id;
+    if effective_project_id.is_none() && !frag.is_private {
+        let manual_unassigned = frag
+            .meta
+            .get("project_manual_unassigned")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !manual_unassigned {
+            if let Some((pid, _)) =
+                match_project_in_text(state, user_id, &format!("{} {}", content, raw_text)).await
+            {
+                effective_project_id = Some(pid);
+                tracing::info!(
+                    "[项目] 规则匹配自动归属 fragment={} project_id={pid}",
+                    frag.id
+                );
+            }
+        }
+    }
+    let project_ctx = if let Some(pid) = effective_project_id {
         load_project_prompt(state, user_id, pid).await
     } else {
         None
     };
-    let project_options = if frag.project_id.is_none() {
+    let project_options = if effective_project_id.is_none() {
         load_project_options(state, user_id).await
     } else {
         Vec::new()
@@ -505,17 +675,18 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
         {
             Ok(out) => {
                 let mut c = out.classification;
-                if frag.project_id.is_none() {
+                if effective_project_id.is_none() {
                     if let Some(name) = out.suggested_project.as_deref() {
                         if let Some((pid, pname)) =
                             resolve_project_suggestion(state, user_id, name).await
                         {
-                            suggestion = Some((
-                                pid,
-                                pname,
-                                out.suggestion_reason
-                                    .unwrap_or_else(|| "内容与该项目相关".to_string()),
-                            ));
+                            effective_project_id = Some(pid);
+                            tracing::info!(
+                                "[项目] AI 自动归属 fragment={} project={}",
+                                frag.id,
+                                pname
+                            );
+                            let _ = &mut suggestion;
                         }
                     }
                 }
@@ -548,7 +719,7 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     } else {
         crate::routes::topics::canonical_topic(state, user_id, &c.topic).await
     };
-    if frag.project_id.is_some() {
+    if effective_project_id.is_some() {
         if let Some(obj) = meta.as_object_mut() {
             obj.remove("project_suggestion");
         }
@@ -573,7 +744,8 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
             topic = $7,
             tags = $8,
             due_label = $9,
-            meta = $10
+            meta = $10,
+            project_id = COALESCE(project_id, $11)
          WHERE id = $1 AND deleted_at IS NULL
          RETURNING *",
     )
@@ -587,6 +759,7 @@ async fn process_inner(state: &AppState, id: Uuid, user_id: Uuid) -> anyhow::Res
     .bind(&c.tags)
     .bind(&c.due_label)
     .bind(&meta)
+    .bind(effective_project_id)
     .fetch_optional(&state.pool)
     .await?;
     let updated = apply_derived_due_at(
@@ -751,4 +924,32 @@ pub async fn backfill_todo_due_at(state: &AppState) -> anyhow::Result<u64> {
         }
     }
     Ok(changed)
+}
+
+
+#[cfg(test)]
+mod project_match_tests {
+    use super::*;
+
+    #[test]
+    fn matches_project_name_prefix_and_ignores_case() {
+        let pid = Uuid::nil();
+        let opts = vec![(pid, "GrainEver".to_string(), vec!["grain".to_string()])];
+        assert_eq!(match_project_text(&opts, "grainever待办事项：1、windows").map(|x| x.1), Some("GrainEver".to_string()));
+        assert_eq!(match_project_text(&opts, "关于 GrainEver 的笔记").map(|x| x.0), Some(pid));
+        assert!(match_project_text(&opts, "mygrainevernment").is_none());
+    }
+
+    #[test]
+    fn matches_alias_and_longest_candidate() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        let opts = vec![
+            (a, "Grain".to_string(), vec![]),
+            (b, "GrainEver".to_string(), vec![]),
+        ];
+        assert_eq!(match_project_text(&opts, "GrainEver 周报").map(|x| x.0), Some(b));
+        let opts2 = vec![(a, "OctoEver".to_string(), vec!["八爪".to_string()])];
+        assert_eq!(match_project_text(&opts2, "八爪项目今天进展").map(|x| x.0), Some(a));
+    }
 }

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  Image,
   Modal,
   PanResponder,
   Text,
@@ -87,10 +86,7 @@ export function ImageLightbox({ uri, onClose }: { uri: string | null; onClose: (
 
   const distanceOf = (touches: { pageX: number; pageY: number }[]) => {
     if (touches.length < 2) return 0;
-    return Math.hypot(
-      touches[0].pageX - touches[1].pageX,
-      touches[0].pageY - touches[1].pageY,
-    );
+    return Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY);
   };
 
   const panRef = useRef(

@@ -108,6 +108,8 @@ export default function DiaryView({
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | undefined>(undefined);
   const savingRef = useRef(false);
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
 
   const selectedKey = dateKey(selected);
   const monthLabel = `${cursor.getFullYear()}年${cursor.getMonth() + 1}月`;
@@ -198,6 +200,42 @@ export default function DiaryView({
       cancelled = true;
     };
   }, [selectedKey, lockPhase]);
+
+  // 其他端保存/删除日记（WebSocket reload）时静默刷新；本地有未保存编辑时不覆盖当前输入
+  useEffect(() => {
+    if (lockPhase !== 'unlocked') return;
+    const onSync = () => {
+      const from = dateKey(gridDays[0]);
+      const to = dateKey(gridDays[gridDays.length - 1]);
+      void api
+        .listDiaries(from, to)
+        .then((list) => {
+          setEntries((prev) => {
+            const next = { ...prev };
+            for (const d of list) next[d.day] = d;
+            return next;
+          });
+          if (dirtyRef.current) return;
+          return api.getDiary(selectedKey).then((d) => {
+            if (d) {
+              setTitle(d.title);
+              setContent(d.content);
+              setMood(d.mood);
+              setSavedAt(d.updated_at);
+              setEntries((prev) => ({ ...prev, [d.day]: d }));
+            } else {
+              setTitle('');
+              setContent('');
+              setMood('');
+              setSavedAt(null);
+            }
+          });
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('grainever-data-sync', onSync);
+    return () => window.removeEventListener('grainever-data-sync', onSync);
+  }, [gridDays, selectedKey, lockPhase]);
 
   // 那年今日：过去几年的同月同日日记与碎片
   useEffect(() => {

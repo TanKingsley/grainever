@@ -249,6 +249,84 @@
 .cal-more:hover {
   color: var(--pine);
 }
+/* 月视图格子：只显示彩色圆点与数量，完整标题在悬浮/右侧详情查看 */
+.cal-cell-events--dots {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0 0;
+}
+.cal-cell-events--dots .cal-chip {
+  width: 11px;
+  height: 11px;
+  min-width: 11px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  justify-content: center;
+  gap: 0;
+}
+.cal-cell-events--dots .cal-chip:hover {
+  background: color-mix(in srgb, var(--cal-color) 18%, var(--bg-surface-solid));
+}
+.cal-cell-events--dots .cal-chip-dot {
+  display: block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--cal-color, var(--pine));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cal-color, var(--pine)) 28%, transparent);
+}
+.cal-cell-events--dots .cal-todo-chip .cal-chip-dot {
+  background: var(--cat-todo);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cat-todo) 28%, transparent);
+}
+.cal-cell-events--dots .cal-more {
+  padding: 0 2px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1;
+}
+.cal-cell-events--dots .cal-chip-time,
+.cal-cell-events--dots .cal-chip-title {
+  display: none;
+}
+.cal-hover-tip .tip-events {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 220px;
+}
+.cal-hover-tip .tip-events > div {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+.cal-hover-tip .tip-events > div span {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+.cal-hover-tip .tip-events > div b {
+  font-weight: 500;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cal-hover-tip .tip-events em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--ink-muted);
+}
 
 /* 右侧选中日面板 */
 .cal-side {
@@ -2474,4 +2552,21 @@
   display: inline-block;
   flex-shrink: 0;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--cat-thought, var(--think)) 16%, transparent);
+}
+.cal-briefing-more {
+  margin-top: 8px;
+  align-self: flex-start;
+  border: 1px dashed var(--hairline);
+  background: transparent;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-family: inherit;
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+.cal-briefing-more:hover {
+  border-color: var(--pine);
+  color: var(--pine);
+  background: var(--pine-soft);
 }

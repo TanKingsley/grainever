@@ -26,7 +26,7 @@ jobs:
             args: --bundles nsis
           - platform: macos
             os: macos-latest
-            args: --bundles dmg
+            args: --bundles app,dmg
 
     runs-on: ${{ matrix.os }}
 
@@ -64,7 +64,30 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build installer
-        run: pnpm --filter @grainever/desktop tauri build ${{ matrix.args }}
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "Updater signing key detected, building with updater artifacts..."
+            pnpm --filter @grainever/desktop tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            echo "No updater signing key secret, building normal installers only."
+            pnpm --filter @grainever/desktop tauri build ${{ matrix.args }}
+          fi
+
+      - name: Normalize macOS updater artifact name
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          dir=target/release/bundle/macos
+          if [ -f "$dir/GrainEver.app.tar.gz" ]; then
+            arch=$(uname -m)
+            mv "$dir/GrainEver.app.tar.gz" "$dir/GrainEver_${arch}.app.tar.gz"
+            mv "$dir/GrainEver.app.tar.gz.sig" "$dir/GrainEver_${arch}.app.tar.gz.sig"
+            ls -lh "$dir"
+          fi
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
@@ -85,6 +108,9 @@ jobs:
           path: dist
           merge-multiple: true
           pattern: grainever-*
+      - name: Prepare updater manifest
+        run: |
+          node scripts/generate-update-manifest.mjs dist "${GITHUB_REF_NAME#v}" "https://grainever.huggingbe.cn/downloads/updates"
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -92,3 +118,7 @@ jobs:
             dist/**/*.dmg
             dist/**/*.deb
             dist/**/*.AppImage
+            dist/**/*.sig
+            dist/**/*.tar.gz
+            dist/**/*.zip
+            dist/**/latest.json

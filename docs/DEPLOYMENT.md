@@ -555,7 +555,7 @@ USE_PROD=1 ./scripts/whitelist.sh remove friend@example.com
 
 ```bash
 ssh root@<服务器IP> "mkdir -p /opt/GrainEver/downloads"
-scp target/release/bundle/dmg/GrainEver_0.1.23_aarch64.dmg root@<服务器IP>:/opt/GrainEver/downloads/
+scp target/release/bundle/dmg/GrainEver_0.1.24_aarch64.dmg root@<服务器IP>:/opt/GrainEver/downloads/
 ```
 
 然后在 Nginx 配置中加入（见 2.5 节完整示例）：

@@ -1,15 +1,6 @@
 import React, { useState } from 'react';
-import {
-  Modal,
-  Platform,
-  Pressable,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-import DateTimePicker, {
-  type DateTimePickerEvent,
-} from '@react-native-community/datetimepicker';
+import { Modal, Platform, Pressable, Text, TouchableOpacity, View } from 'react-native';
+import DateTimePicker, { type DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import Feather from '@expo/vector-icons/Feather';
 import { dayPad2, localDayStr } from '../format';
 import { T } from '../theme';
@@ -36,9 +27,7 @@ function parseValue(mode: 'date' | 'time', value: string) {
 }
 
 function formatValue(mode: 'date' | 'time', d: Date) {
-  return mode === 'date'
-    ? localDayStr(d)
-    : `${dayPad2(d.getHours())}:${dayPad2(d.getMinutes())}`;
+  return mode === 'date' ? localDayStr(d) : `${dayPad2(d.getHours())}:${dayPad2(d.getMinutes())}`;
 }
 
 export default function DateTimeField({
@@ -78,11 +67,7 @@ export default function DateTimeField({
         onPress={open}
         disabled={disabled}
       >
-        <Feather
-          name={mode === 'date' ? 'calendar' : 'clock'}
-          size={14}
-          color={T.ink3}
-        />
+        <Feather name={mode === 'date' ? 'calendar' : 'clock'} size={14} color={T.ink3} />
         <Text style={[s.dateTimeFieldText, !value && { color: T.ink3 }]}>
           {value || placeholder || (mode === 'date' ? '选择日期' : '选择时间')}
         </Text>
@@ -110,10 +95,7 @@ export default function DateTimeField({
                 is24Hour
               />
               <View style={s.detailActions}>
-                <TouchableOpacity
-                  style={s.ghostBtn}
-                  onPress={() => setShow(false)}
-                >
+                <TouchableOpacity style={s.ghostBtn} onPress={() => setShow(false)}>
                   <Text style={s.ghostBtnText}>取消</Text>
                 </TouchableOpacity>
                 <TouchableOpacity style={s.primaryBtn} onPress={confirmIos}>

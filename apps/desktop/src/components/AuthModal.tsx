@@ -3,6 +3,7 @@ import { api, detectPlatform, extractInviteToken, fileUrl, getApiBase, getDevice
 import { cacheClear } from '../lib/db';
 import { Icon } from './Icon';
 import Modal from './Modal';
+import { checkDesktopUpdate, installDesktopUpdate, type UpdateCheckResult } from '../lib/updater';
 
 /**
  * 账户弹窗：
@@ -42,6 +43,10 @@ export default function AuthModal({
   const [pwBusy, setPwBusy] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
   const [profileErr, setProfileErr] = useState('');
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState('');
+  const [updateErr, setUpdateErr] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const avatarRef = useRef<HTMLInputElement>(null);
 
   // 邀请管理
@@ -239,6 +244,42 @@ export default function AuthModal({
       setServerErr(e instanceof Error ? e.message : '无法连接该服务器');
     } finally {
       setServerBusy(false);
+    }
+  };
+
+  const checkForUpdate = async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateErr('');
+    setUpdateMsg('');
+    try {
+      const r = await checkDesktopUpdate();
+      setUpdateInfo(r);
+      setUpdateMsg(
+        r.available
+          ? `发现新版本 v${r.version}（当前 v${r.current_version}）`
+          : '当前已是最新版本',
+      );
+    } catch (e) {
+      setUpdateInfo(null);
+      setUpdateErr(e instanceof Error ? e.message : '检查更新失败');
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  const applyUpdate = async () => {
+    if (updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateErr('');
+    setUpdateMsg('');
+    try {
+      const msg = await installDesktopUpdate();
+      setUpdateMsg(msg || '正在安装更新，应用将自动重启…');
+    } catch (e) {
+      setUpdateErr(e instanceof Error ? e.message : '安装更新失败');
+    } finally {
+      setUpdateBusy(false);
     }
   };
 
@@ -635,6 +676,33 @@ export default function AuthModal({
               <div className="auth-note">当前服务端未强制登录（AUTH_REQUIRED=false），未登录时使用开发账号的数据。</div>
             )}
             {serverSection}
+            <div className="auth-section auth-meta">
+              <div className="auth-row">
+                <span className="k">更新</span>
+                <span className="v" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="dk-btn ghost"
+                    disabled={updateBusy}
+                    onClick={() => void checkForUpdate()}
+                  >
+                    {updateBusy ? '处理中…' : '检查更新'}
+                  </button>
+                  {updateInfo?.available && (
+                    <button
+                      type="button"
+                      className="dk-btn"
+                      disabled={updateBusy}
+                      onClick={() => void applyUpdate()}
+                    >
+                      下载并安装
+                    </button>
+                  )}
+                </span>
+              </div>
+              {updateMsg && <div className="auth-note ok">{updateMsg}</div>}
+              {updateErr && <div className="auth-note err">{updateErr}</div>}
+            </div>
             <div className="auth-actions auth-logout-row">
               <button className="dk-btn ghost" onClick={() => void logout()}>
                 退出登录

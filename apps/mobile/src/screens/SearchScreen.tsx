@@ -1,12 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import {
-  Image,
-  ScrollView,
-  Text,
-  TextInput,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import type { Fragment } from '@grainever/core';
 import { api, fileUrl } from '../api';
@@ -21,11 +14,7 @@ import LinkAttachment from '../components/LinkAttachment';
 import { EmptyState, SkeletonList } from '../components/Feedback';
 
 /* ---------------- 检索 ---------------- */
-const SEARCH_SUGGESTIONS = [
-  '上周记了什么？',
-  '这个月有哪些待办？',
-  '我最近在想什么？',
-];
+const SEARCH_SUGGESTIONS = ['上周记了什么？', '这个月有哪些待办？', '我最近在想什么？'];
 
 function renderHighlighted(text: string, query: string) {
   const terms = query
@@ -193,9 +182,7 @@ export default function SearchScreen({
             <Text style={s.answerText}>{answer}</Text>
             {hits.length > 0 ? (
               <View style={s.searchAnswerSources}>
-                <Text style={s.searchAnswerSourcesLabel}>
-                  引用来源 · 点击查看原文
-                </Text>
+                <Text style={s.searchAnswerSourcesLabel}>引用来源 · 点击查看原文</Text>
                 {hits.slice(0, 5).map((h, idx) => (
                   <TouchableOpacity
                     key={h.id}
@@ -226,36 +213,37 @@ export default function SearchScreen({
         {!loading && hits.length > 0 ? (
           <Text style={s.searchHitsHint}>命中 {hits.length} 条，点击卡片查看详情或编辑</Text>
         ) : null}
-        {!loading && hits.map((h) => (
-          <TouchableOpacity
-            key={h.id}
-            style={s.card}
-            activeOpacity={0.85}
-            onPress={() => setSelected(h)}
-          >
-            <View style={s.cardTop}>
-              <View style={s.chip}>
-                <View style={[s.dot, { backgroundColor: catColor(h.cat) }]} />
-                <Text style={[s.chipText, { color: catColor(h.cat) }]}>{catLabel(h.cat)}</Text>
+        {!loading &&
+          hits.map((h) => (
+            <TouchableOpacity
+              key={h.id}
+              style={s.card}
+              activeOpacity={0.85}
+              onPress={() => setSelected(h)}
+            >
+              <View style={s.cardTop}>
+                <View style={s.chip}>
+                  <View style={[s.dot, { backgroundColor: catColor(h.cat) }]} />
+                  <Text style={[s.chipText, { color: catColor(h.cat) }]}>{catLabel(h.cat)}</Text>
+                </View>
+                <Text style={s.cardTime}>{fmtTime(h.created_at)}</Text>
               </View>
-              <Text style={s.cardTime}>{fmtTime(h.created_at)}</Text>
-            </View>
-            {h.kind === 'image' && typeof h.meta?.img === 'string' ? (
-              <TouchableOpacity
-                activeOpacity={0.85}
-                onPress={() => setViewerUri(fileUrl(h.meta.img as string))}
-              >
-                <Image source={{ uri: fileUrl(h.meta.img as string) }} style={s.cardImg} />
-              </TouchableOpacity>
-            ) : null}
-            {h.kind === 'voice' && typeof h.meta?.audio === 'string' ? (
-              <VoicePlayer src={fileUrl(h.meta.audio as string)} />
-            ) : null}
-            {h.kind === 'file' ? <FileAttachment meta={h.meta} /> : null}
-            {h.kind === 'link' ? <LinkAttachment meta={h.meta} /> : null}
-            <Text style={s.cardText}>{renderHighlighted(h.content, q)}</Text>
-          </TouchableOpacity>
-        ))}
+              {h.kind === 'image' && typeof h.meta?.img === 'string' ? (
+                <TouchableOpacity
+                  activeOpacity={0.85}
+                  onPress={() => setViewerUri(fileUrl(h.meta.img as string))}
+                >
+                  <Image source={{ uri: fileUrl(h.meta.img as string) }} style={s.cardImg} />
+                </TouchableOpacity>
+              ) : null}
+              {h.kind === 'voice' && typeof h.meta?.audio === 'string' ? (
+                <VoicePlayer src={fileUrl(h.meta.audio as string)} />
+              ) : null}
+              {h.kind === 'file' ? <FileAttachment meta={h.meta} /> : null}
+              {h.meta?.link ? <LinkAttachment meta={h.meta} /> : null}
+              <Text style={s.cardText}>{renderHighlighted(h.content, q)}</Text>
+            </TouchableOpacity>
+          ))}
       </ScrollView>
       <FragmentDetailModal
         fragment={selected}
@@ -273,4 +261,3 @@ export default function SearchScreen({
     </View>
   );
 }
-

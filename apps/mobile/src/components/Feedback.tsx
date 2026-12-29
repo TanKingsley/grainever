@@ -1,22 +1,10 @@
 import React, { useEffect, useRef } from 'react';
-import {
-  Animated,
-  type DimensionValue,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { Animated, type DimensionValue, Text, TouchableOpacity, View } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import { T } from '../theme';
 import { s } from '../styles';
 
-export function Toast({
-  message,
-  type = 'info',
-}: {
-  message: string;
-  type?: 'info' | 'error';
-}) {
+export function Toast({ message, type = 'info' }: { message: string; type?: 'info' | 'error' }) {
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     if (!message) return;
@@ -39,10 +27,7 @@ export function Toast({
         size={15}
         color={error ? T.danger : T.pine}
       />
-      <Text
-        style={[s.toastText, error && { color: T.danger }]}
-        numberOfLines={3}
-      >
+      <Text style={[s.toastText, error && { color: T.danger }]} numberOfLines={3}>
         {message}
       </Text>
     </Animated.View>
@@ -90,13 +75,7 @@ export function SkeletonBlock({
   );
 }
 
-export function SkeletonList({
-  rows = 4,
-  padded = true,
-}: {
-  rows?: number;
-  padded?: boolean;
-}) {
+export function SkeletonList({ rows = 4, padded = true }: { rows?: number; padded?: boolean }) {
   return (
     <View style={[s.skeletonWrap, !padded && { padding: 0 }]}>
       {Array.from({ length: rows }).map((_, i) => (
@@ -117,13 +96,7 @@ export function SkeletonList({
   );
 }
 
-export function ErrorRetry({
-  message,
-  onRetry,
-}: {
-  message: string;
-  onRetry: () => void;
-}) {
+export function ErrorRetry({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
     <View style={s.errorRetry}>
       <Feather name="wifi-off" size={18} color={T.ink3} />

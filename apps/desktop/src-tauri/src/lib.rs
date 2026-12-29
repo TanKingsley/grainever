@@ -1,6 +1,7 @@
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -765,6 +766,67 @@ fn export_report_pdf(path: String, html: String) -> Result<String, String> {
     res
 }
 
+#[derive(serde::Serialize)]
+struct UpdateCheckResult {
+    available: bool,
+    version: String,
+    current_version: String,
+    notes: Option<String>,
+    date: Option<String>,
+}
+
+/// 检查桌面端是否有新版本（Tauri updater，走 latest.json）
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
+    let current = app.package_info().version.to_string();
+    let updater = app
+        .updater()
+        .map_err(|e| format!("更新服务尚未配置：{e}"))?;
+    match updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?
+    {
+        Some(update) => Ok(UpdateCheckResult {
+            available: true,
+            version: update.version.clone(),
+            current_version: update.current_version.clone(),
+            notes: update.body.clone(),
+            date: update.date.map(|d| d.to_string()),
+        }),
+        None => Ok(UpdateCheckResult {
+            available: false,
+            version: current.clone(),
+            current_version: current,
+            notes: None,
+            date: None,
+        }),
+    }
+}
+
+/// 下载并安装新版本，随后自动重启应用
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<String, String> {
+    let updater = app
+        .updater()
+        .map_err(|e| format!("更新服务尚未配置：{e}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败：{e}"))?
+    else {
+        return Ok("当前已是最新版本".into());
+    };
+    let version = update.version.clone();
+    update
+        .download_and_install(|_chunk, _total| {}, || {})
+        .await
+        .map_err(|e| format!("下载安装更新失败：{e}"))?;
+    app.restart();
+    #[allow(unreachable_code)]
+    Ok(version)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -810,7 +872,9 @@ pub fn run() {
             pet_cursor_local,
             read_clipboard_text,
             set_pet_editing,
-            open_external_url
+            open_external_url,
+            check_update,
+            install_update
         ])
         .setup(|app| {
             // macOS：保持常规激活策略（显示 Dock 图标）；Accessory 策略会导致主窗口无法正常进入全屏/最大化

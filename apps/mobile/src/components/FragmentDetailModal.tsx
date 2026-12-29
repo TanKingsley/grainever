@@ -18,6 +18,7 @@ import { ImageLightbox, VoicePlayer } from './Media';
 import FileAttachment from './FileAttachment';
 import LinkAttachment from './LinkAttachment';
 import DateTimeField from './DateTimeField';
+import { isVoicePendingFragment } from '../logic';
 
 /* ---------------- 碎片详情 / 编辑 ---------------- */
 export default function FragmentDetailModal({
@@ -48,6 +49,8 @@ export default function FragmentDetailModal({
   const [editDueTime, setEditDueTime] = useState('');
   const [projects, setProjects] = useState<Project[]>([]);
   const [editProjectId, setEditProjectId] = useState<string | null>(null);
+  const [retranscribing, setRetranscribing] = useState(false);
+  const [voiceMsg, setVoiceMsg] = useState('');
 
   useEffect(() => {
     setCurrent(fragment);
@@ -57,6 +60,9 @@ export default function FragmentDetailModal({
     setSaving(false);
     setErr('');
     setMsg('');
+    setVoiceMsg('');
+    setRetranscribing(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fragment?.id, fragment?.updated_at]);
 
   useEffect(() => {
@@ -73,6 +79,7 @@ export default function FragmentDetailModal({
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fragment?.id]);
 
   const close = () => {
@@ -306,18 +313,12 @@ export default function FragmentDetailModal({
                       <Text style={s.detailLabel}>所属项目</Text>
                       <View style={s.editCatRow}>
                         <TouchableOpacity
-                          style={[
-                            s.editCatChip,
-                            editProjectId === null && s.editCatChipOn,
-                          ]}
+                          style={[s.editCatChip, editProjectId === null && s.editCatChipOn]}
                           disabled={saving}
                           onPress={() => setEditProjectId(null)}
                         >
                           <Text
-                            style={[
-                              s.editCatText,
-                              editProjectId === null && s.editCatChipTextOn,
-                            ]}
+                            style={[s.editCatText, editProjectId === null && s.editCatChipTextOn]}
                           >
                             无项目
                           </Text>
@@ -342,12 +343,7 @@ export default function FragmentDetailModal({
                                     ]}
                                   />
                                 ) : null}
-                                <Text
-                                  style={[
-                                    s.editCatText,
-                                    on && s.editCatChipTextOn,
-                                  ]}
-                                >
+                                <Text style={[s.editCatText, on && s.editCatChipTextOn]}>
                                   {p.name}
                                 </Text>
                               </View>
@@ -367,8 +363,7 @@ export default function FragmentDetailModal({
                             <Text
                               style={[
                                 s.editCatText,
-                                editProjectId === current.project_id &&
-                                  s.editCatChipTextOn,
+                                editProjectId === current.project_id && s.editCatChipTextOn,
                               ]}
                             >
                               当前项目
@@ -444,9 +439,7 @@ export default function FragmentDetailModal({
                           {detail.topic ? ` · #${detail.topic}` : ''}
                         </Text>
                       </View>
-                      <Text style={s.detailMetaLine}>
-                        创建于 {fmtFullTime(detail.created_at)}
-                      </Text>
+                      <Text style={s.detailMetaLine}>创建于 {fmtFullTime(detail.created_at)}</Text>
                       <Text style={s.detailMetaLine}>
                         来源：{detail.source}
                         {detail.kind === 'voice'
@@ -465,8 +458,7 @@ export default function FragmentDetailModal({
                       {detail.project_id ? (
                         <Text style={s.detailMetaLine}>
                           项目：
-                          {projects.find((p) => p.id === detail.project_id)?.name ??
-                            '已关联项目'}
+                          {projects.find((p) => p.id === detail.project_id)?.name ?? '已关联项目'}
                         </Text>
                       ) : null}
                     </View>
@@ -485,8 +477,46 @@ export default function FragmentDetailModal({
                     {detail.kind === 'voice' && typeof detail.meta?.audio === 'string' ? (
                       <VoicePlayer src={fileUrl(detail.meta.audio)} />
                     ) : null}
+                    {detail.kind === 'voice' && isVoicePendingFragment(detail) ? (
+                      <View style={s.detailMetaCard}>
+                        <Text style={s.detailMetaLine}>
+                          {detail.status === 'processing'
+                            ? '语音转写中，完成后会自动更新…'
+                            : '这条语音还没有转写文本。'}
+                        </Text>
+                        {detail.status !== 'processing' ? (
+                          <TouchableOpacity
+                            style={[s.ghostBtn, retranscribing && { opacity: 0.5 }]}
+                            disabled={retranscribing}
+                            onPress={() => {
+                              if (!detail || retranscribing) return;
+                              setRetranscribing(true);
+                              setVoiceMsg('');
+                              void api
+                                .retranscribeVoiceOne(detail.id)
+                                .then((r) =>
+                                  setVoiceMsg(
+                                    r.queued > 0
+                                      ? '已提交重新转写，完成后会自动更新'
+                                      : '该语音没有可用的音频文件',
+                                  ),
+                                )
+                                .catch((e) =>
+                                  setVoiceMsg(e instanceof Error ? e.message : '发起重新转写失败'),
+                                )
+                                .finally(() => setRetranscribing(false));
+                            }}
+                          >
+                            <Text style={s.ghostBtnText}>
+                              {retranscribing ? '提交中…' : '重新转写'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : null}
+                        {voiceMsg ? <Text style={s.hint}>{voiceMsg}</Text> : null}
+                      </View>
+                    ) : null}
                     {detail.kind === 'file' ? <FileAttachment meta={detail.meta} /> : null}
-                    {detail.kind === 'link' ? <LinkAttachment meta={detail.meta} /> : null}
+                    {detail.meta?.link ? <LinkAttachment meta={detail.meta} /> : null}
                     <View style={s.detailContentCard}>
                       <Text style={s.detailLabel}>内容</Text>
                       <Text style={s.detailContent}>{detail.content}</Text>
@@ -554,18 +584,13 @@ export default function FragmentDetailModal({
                     disabled={deleting}
                     onPress={() => void doDelete()}
                   >
-                    <Text style={s.detailBtnSolidText}>
-                      {deleting ? '删除中…' : '确认删除'}
-                    </Text>
+                    <Text style={s.detailBtnSolidText}>{deleting ? '删除中…' : '确认删除'}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
             ) : (
               <View style={s.detailActions}>
-                <TouchableOpacity
-                  style={[s.detailBtn, s.detailBtnAccent]}
-                  onPress={startEdit}
-                >
+                <TouchableOpacity style={[s.detailBtn, s.detailBtnAccent]} onPress={startEdit}>
                   <Text style={s.detailBtnAccentText}>编辑</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -577,10 +602,7 @@ export default function FragmentDetailModal({
                 >
                   <Text style={s.detailBtnDangerText}>删除</Text>
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={[s.detailBtn, s.detailBtnPrimary]}
-                  onPress={close}
-                >
+                <TouchableOpacity style={[s.detailBtn, s.detailBtnPrimary]} onPress={close}>
                   <Text style={s.detailBtnPrimaryText}>关闭</Text>
                 </TouchableOpacity>
               </View>
@@ -592,4 +614,3 @@ export default function FragmentDetailModal({
     </>
   );
 }
-

@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, listen } from '@tauri-apps/api/event';
+import { ask } from '@tauri-apps/plugin-dialog';
 import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
 import { api, ApiError, clearPrivacyToken, connectSync, fileUrl, getApiBase, getToken, setDeviceId, setToken, type AiStatus, type MeResponse, type Project, type ProjectSearchHit, type CalendarEventSearchHit, type ProjectSummary, type PushSettings, type ReviewDigest, type SyncMessage } from '../lib/api';
 import { cachePutFragment, cacheReplaceFragments, enqueueOutbox, listOutbox, loadCachedFragments, removeOutbox } from '../lib/db';
@@ -24,6 +25,8 @@ import ProjectChatPanel from '../components/ProjectChatPanel';
 import { getProjectSuggestion } from '../lib/projectSuggestion';
 import { MiniSelect } from '../components/MiniSelect';
 import ErrorBoundary from '../components/ErrorBoundary';
+import ContextMenu, { type ContextMenuItem } from '../components/ContextMenu';
+import { openExternalUrl } from '../lib/openUrl';
 const ReportsView = lazy(() => import('../components/ReportsView'));
 const AuthModal = lazy(() => import('../components/AuthModal'));
 const SettingsView = lazy(() => import('../components/SettingsView'));
@@ -211,6 +214,14 @@ export default function MainLibrary() {
   const [authOpen, setAuthOpen] = useState(false);
   const [authVersion, setAuthVersion] = useState(0);
   const [syncOk, setSyncOk] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    kind: 'fragment' | 'link' | 'blank';
+    fragmentId?: string;
+    url?: string;
+    selectedText?: string;
+  } | null>(null);
   const [calendarFocus, setCalendarFocus] = useState<{ date: string; eventId?: string | null; nonce: number } | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
@@ -218,6 +229,9 @@ export default function MainLibrary() {
   const fragmentsRef = useRef<Fragment[]>([]);
   fragmentsRef.current = fragments;
   const localCreatedRef = useRef<Set<string>>(new Set());
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  const refreshProjectsRef = useRef<() => void>(() => {});
+  const syncEverConnectedRef = useRef(false);
 
   const petSay = (anim: string, say: string) => {
     void emit('pet-action', { anim, say }).catch(() => undefined);
@@ -242,6 +256,7 @@ export default function MainLibrary() {
       .listProjects()
       .then(setProjects)
       .catch(() => undefined);
+  refreshProjectsRef.current = refreshProjects;
 
   const handleProjectsChanged = async () => {
     const list = await api.listProjects().catch(() => projects);
@@ -264,6 +279,7 @@ export default function MainLibrary() {
       setLoading(false);
     }
   };
+  reloadRef.current = reload;
 
   // 启动：先读本地 SQLite 缓存（离线可看），再拉服务端数据
   useEffect(() => {
@@ -443,7 +459,17 @@ export default function MainLibrary() {
 
   // WebSocket 实时同步：其他设备（或宠物窗口）写入的碎片即时出现
   useEffect(() => {
+    const syncAll = () => {
+      void reloadRef.current();
+      refreshProjectsRef.current();
+      window.dispatchEvent(new CustomEvent('grainever-data-sync'));
+      window.dispatchEvent(new CustomEvent('grainever-calendar-sync'));
+    };
     const applyMsg = (msg: SyncMessage) => {
+      if (msg.type === 'reload') {
+        syncAll();
+        return;
+      }
       if (msg.type === 'calendar_event') {
         window.dispatchEvent(new CustomEvent('grainever-calendar-sync'));
         return;
@@ -467,9 +493,38 @@ export default function MainLibrary() {
         }
       }
     };
-    const close = connectSync(applyMsg, setSyncOk);
+    const close = connectSync(applyMsg, (ok) => {
+      setSyncOk(ok);
+      if (ok) {
+        // 断线重连后补拉一次，避免错过断线期间的变更
+        if (syncEverConnectedRef.current) syncAll();
+        syncEverConnectedRef.current = true;
+      }
+    });
     return close;
   }, [authVersion]);
+
+  // 兜底同步：窗口重新获得焦点/回到前台时刷新；页面可见时每 60 秒轻量对齐一次
+  useEffect(() => {
+    const syncAll = () => {
+      if (document.visibilityState === 'hidden') return;
+      void reloadRef.current();
+      refreshProjectsRef.current();
+      window.dispatchEvent(new CustomEvent('grainever-data-sync'));
+      window.dispatchEvent(new CustomEvent('grainever-calendar-sync'));
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') syncAll();
+    };
+    window.addEventListener('focus', syncAll);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(syncAll, 60000);
+    return () => {
+      window.removeEventListener('focus', syncAll);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, []);
 
   // 联网 / WebSocket 恢复后自动补推离线队列；另外每 15 秒尝试一次
   useEffect(() => {
@@ -487,6 +542,81 @@ export default function MainLibrary() {
       window.removeEventListener('online', onOnline);
     };
   }, []);
+
+  // 应用级右键菜单：拦截 WebView 默认的 Reload 菜单；输入框保留系统编辑菜单
+  useEffect(() => {
+    const onCtx = (e: MouseEvent) => {
+      if (e.defaultPrevented) return;
+      const el = e.target as HTMLElement | null;
+      if (!el) return;
+      if (
+        el.closest(
+          'input, textarea, select, [contenteditable="true"], .cal-context-menu, .app-context-menu',
+        )
+      ) {
+        return;
+      }
+      const selectedText = window.getSelection()?.toString().trim() || '';
+      const linkEl = el.closest('[data-link-url]') as HTMLElement | null;
+      const fragEl = el.closest('[data-fragment-id]') as HTMLElement | null;
+      e.preventDefault();
+      if (linkEl?.dataset.linkUrl) {
+        setCtxMenu({
+          x: e.clientX,
+          y: e.clientY,
+          kind: 'link',
+          url: linkEl.dataset.linkUrl,
+          selectedText,
+        });
+      } else if (fragEl?.dataset.fragmentId) {
+        setCtxMenu({
+          x: e.clientX,
+          y: e.clientY,
+          kind: 'fragment',
+          fragmentId: fragEl.dataset.fragmentId,
+          selectedText,
+        });
+      } else {
+        setCtxMenu({ x: e.clientX, y: e.clientY, kind: 'blank', selectedText });
+      }
+    };
+    window.addEventListener('contextmenu', onCtx);
+    return () => window.removeEventListener('contextmenu', onCtx);
+  }, []);
+
+  const copyPlainText = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    void navigator.clipboard.writeText(t).catch(() => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = t;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } catch {
+        /* 忽略 */
+      }
+    });
+  };
+
+  const confirmDeleteFromMenu = (f: Fragment) => {
+    void (async () => {
+      let ok = false;
+      try {
+        ok = await ask('删除后无法恢复，确认删除这条碎片？', {
+          title: '删除碎片',
+          kind: 'warning',
+        });
+      } catch {
+        ok = window.confirm('删除后无法恢复，确认删除这条碎片？');
+      }
+      if (ok) void removeFrag(f);
+    })();
+  };
 
   useEffect(() => {
     if (view === 'search') searchRef.current?.focus();
@@ -640,7 +770,7 @@ export default function MainLibrary() {
     const all = [...new Set([currentMonth, visibleMonth, ...monthsInData])].sort().reverse();
     return all.map((m) => ({
       value: m,
-      label: `${monthLabelOf(m)} · ${monthCounts.get(m) ?? 0} 条`,
+      label: monthLabelOf(m),
     }));
   }, [currentMonth, visibleMonth, monthsInData, monthCounts]);
 
@@ -1652,7 +1782,9 @@ export default function MainLibrary() {
 
         <div className="dk-side-sep" />
         <div className="dk-side-h">分类</div>
-        {(Object.keys(CATS) as Category[]).map((k) => (
+        {(Object.keys(CATS) as Category[])
+          .filter((k) => k !== 'proj')
+          .map((k) => (
           <span
             key={k}
             className={'dk-cat' + (view === 'timeline' && catFilter === k ? ' on' : '')}
@@ -2520,6 +2652,16 @@ export default function MainLibrary() {
             onSetDueAt={(iso) => setTodoDueAt(detail, iso)}
             onTogglePrivate={() => void togglePrivate(detail)}
             onToggleDone={() => void toggleTodo(detail)}
+            asrEnabled={!!aiStatus?.asr}
+            onRetranscribe={async () => {
+              const r = await api.retranscribeVoiceOne(detail.id);
+              void reload();
+              return r.queued;
+            }}
+            onOpenSettings={() => {
+              setDetailId(null);
+              setSettingsOpen(true);
+            }}
             onDelete={() => {
               setDetailId(null);
               void removeFrag(detail);
@@ -2589,6 +2731,170 @@ export default function MainLibrary() {
           />
         </Suspense>
       )}
+
+      {ctxMenu && (() => {
+        const selectedText = ctxMenu.selectedText?.trim() || '';
+        const copySelectedItem: ContextMenuItem[] = selectedText
+          ? [
+              {
+                key: 'copy-selection',
+                label: '复制选中文本',
+                icon: 'pen',
+                onSelect: () => copyPlainText(selectedText),
+              },
+              { key: 'sep-selection', separator: true },
+            ]
+          : [];
+        if (ctxMenu.kind === 'link' && ctxMenu.url) {
+          const url = ctxMenu.url;
+          return (
+            <ContextMenu
+              x={ctxMenu.x}
+              y={ctxMenu.y}
+              title={url}
+              onClose={() => setCtxMenu(null)}
+              items={[
+                ...copySelectedItem,
+                {
+                  key: 'open-link',
+                  label: '在浏览器中打开',
+                  icon: 'link',
+                  onSelect: () => openExternalUrl(url),
+                },
+                {
+                  key: 'copy-link',
+                  label: '复制链接',
+                  icon: 'pen',
+                  onSelect: () => copyPlainText(url),
+                },
+              ]}
+            />
+          );
+        }
+        if (ctxMenu.kind === 'fragment' && ctxMenu.fragmentId) {
+          const f = fragments.find((x) => x.id === ctxMenu.fragmentId);
+          if (!f) return null;
+          const meta = (f.meta ?? {}) as Record<string, unknown>;
+          const rawLink = meta.link;
+          const linkUrl =
+            rawLink && typeof rawLink === 'object' && typeof (rawLink as { url?: unknown }).url === 'string'
+              ? ((rawLink as { url: string }).url)
+              : Array.isArray(meta.links) && meta.links[0] && typeof meta.links[0] === 'object'
+                ? ((meta.links[0] as { url?: string }).url ?? '')
+                : '';
+          const items: ContextMenuItem[] = [
+            ...copySelectedItem,
+            {
+              key: 'open',
+              label: '打开详情',
+              icon: 'eye',
+              onSelect: () => setDetailId(f.id),
+            },
+            { key: 'sep-1', separator: true },
+            {
+              key: 'copy-raw',
+              label: f.kind === 'voice' ? '复制转写原文' : f.kind === 'link' ? '复制原文摘录' : '复制原文',
+              icon: 'pen',
+              onSelect: () => copyPlainText(f.raw_text || f.content || ''),
+            },
+            {
+              key: 'copy-summary',
+              label: '复制摘要',
+              icon: 'book',
+              disabled: !f.summary,
+              onSelect: () => f.summary && copyPlainText(f.summary),
+            },
+            ...(linkUrl
+              ? [
+                  {
+                    key: 'open-link',
+                    label: '打开原链接',
+                    icon: 'link' as IconName,
+                    onSelect: () => openExternalUrl(linkUrl),
+                  },
+                  {
+                    key: 'copy-link',
+                    label: '复制链接',
+                    icon: 'link' as IconName,
+                    onSelect: () => copyPlainText(linkUrl),
+                  },
+                ]
+              : []),
+            { key: 'sep-2', separator: true },
+            ...(f.cat === 'todo'
+              ? [
+                  {
+                    key: 'toggle-done',
+                    label: f.done ? '恢复待办' : '标记完成',
+                    icon: 'check' as IconName,
+                    onSelect: () => void toggleTodo(f),
+                  },
+                ]
+              : []),
+            {
+              key: 'toggle-private',
+              label: f.is_private ? '取消私密' : '设为私密',
+              icon: 'lock',
+              onSelect: () => void togglePrivate(f),
+            },
+            {
+              key: 'delete',
+              label: '删除碎片',
+              icon: 'trash',
+              danger: true,
+              onSelect: () => confirmDeleteFromMenu(f),
+            },
+          ];
+          return (
+            <ContextMenu
+              x={ctxMenu.x}
+              y={ctxMenu.y}
+              title={f.summary || f.content || '碎片'}
+              items={items}
+              onClose={() => setCtxMenu(null)}
+            />
+          );
+        }
+        return (
+          <ContextMenu
+            x={ctxMenu.x}
+            y={ctxMenu.y}
+            onClose={() => setCtxMenu(null)}
+            items={[
+              ...copySelectedItem,
+              {
+                key: 'refresh',
+                label: '刷新数据',
+                icon: 'refresh',
+                onSelect: () => {
+                  void reloadRef.current();
+                  refreshProjectsRef.current();
+                  window.dispatchEvent(new CustomEvent('grainever-data-sync'));
+                  window.dispatchEvent(new CustomEvent('grainever-calendar-sync'));
+                },
+              },
+              {
+                key: 'settings',
+                label: '打开设置',
+                icon: 'settings',
+                onSelect: () => setSettingsOpen(true),
+              },
+              {
+                key: 'pet',
+                label: '唤出 / 隐藏宠物',
+                icon: 'bird',
+                onSelect: () => togglePet(),
+              },
+              {
+                key: 'inspector',
+                label: inspectorCollapsed ? '展开右侧栏' : '收起右侧栏',
+                icon: 'list',
+                onSelect: () => setInspectorCollapsed((v) => !v),
+              },
+            ]}
+          />
+        );
+      })()}
     </div>
   );
 }

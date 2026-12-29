@@ -10,10 +10,17 @@ import type { CreateFragmentInput, Fragment, UpdateFragmentInput } from '@graine
  */
 declare const process: { env?: Record<string, string | undefined> } | undefined;
 declare const __DEV__: boolean | undefined;
-const envBase = typeof process !== 'undefined' && process?.env ? process.env.EXPO_PUBLIC_API_BASE : undefined;
+const envBase =
+  typeof process !== 'undefined' && process?.env ? process.env.EXPO_PUBLIC_API_BASE : undefined;
 const API_BASE_KEY = 'grainever-api-base';
-const devBase = typeof __DEV__ !== 'undefined' && __DEV__ ? 'http://127.0.0.1:8080' : 'https://grainever.huggingbe.cn';
-const DEFAULT_API_BASE = (envBase && /^https?:\/\//i.test(envBase) ? envBase : devBase).replace(/\/+$/, '');
+const devBase =
+  typeof __DEV__ !== 'undefined' && __DEV__
+    ? 'http://127.0.0.1:8080'
+    : 'https://grainever.huggingbe.cn';
+const DEFAULT_API_BASE = (envBase && /^https?:\/\//i.test(envBase) ? envBase : devBase).replace(
+  /\/+$/,
+  '',
+);
 
 let apiBase = DEFAULT_API_BASE;
 
@@ -32,6 +39,114 @@ export async function initApiBase() {
     /* 忽略 */
   }
   return apiBase;
+}
+
+export interface MobileSyncMessage {
+  type: 'fragment' | 'calendar_event' | 'reload';
+  action?: 'upsert' | 'delete' | 'reload';
+  fragment?: Fragment;
+  id?: string | null;
+}
+
+/**
+ * 移动端 WebSocket 实时同步：断线自动重连；重连后通过 onStatus(true) 通知调用方补拉数据。
+ */
+export function connectRealtimeSync(
+  onMessage: (msg: MobileSyncMessage) => void,
+  onStatus?: (ok: boolean) => void,
+): () => void {
+  let closed = false;
+  let ws: WebSocket | null = null;
+  let retry = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+  const clearTimers = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (pingTimer) {
+      clearInterval(pingTimer);
+      pingTimer = null;
+    }
+  };
+
+  const schedule = () => {
+    if (closed || timer) return;
+    retry = Math.min(retry + 1, 6);
+    timer = setTimeout(
+      () => {
+        timer = null;
+        void open();
+      },
+      Math.min(1000 * 2 ** (retry - 1), 15000),
+    );
+  };
+
+  const open = async () => {
+    if (closed) return;
+    try {
+      const token = await loadToken();
+      if (closed) return;
+      const base = getApiBase().replace(/^http/i, 'ws');
+      ws = new WebSocket(`${base}/api/v1/ws${token ? `?token=${encodeURIComponent(token)}` : ''}`);
+      ws.onopen = () => {
+        retry = 0;
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          try {
+            if (ws && ws.readyState === 1) ws.send('ping');
+          } catch {
+            /* 忽略 */
+          }
+        }, 20000);
+        onStatus?.(true);
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as MobileSyncMessage;
+          if (
+            msg &&
+            (msg.type === 'fragment' || msg.type === 'calendar_event' || msg.type === 'reload')
+          ) {
+            onMessage(msg);
+          }
+        } catch {
+          /* 忽略非 JSON 消息 */
+        }
+      };
+      ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        ws = null;
+        onStatus?.(false);
+        schedule();
+      };
+      ws.onerror = () => {
+        try {
+          ws?.close();
+        } catch {
+          /* 忽略 */
+        }
+      };
+    } catch {
+      schedule();
+    }
+  };
+
+  void open();
+  return () => {
+    closed = true;
+    clearTimers();
+    try {
+      ws?.close();
+    } catch {
+      /* 忽略 */
+    }
+  };
 }
 
 /** 支持粘贴完整邀请链接或邀请码 */
@@ -488,7 +603,10 @@ export const api = {
       body: JSON.stringify(input),
     });
   },
-  changePassword(input: { current_password?: string; new_password: string }): Promise<{ ok: boolean }> {
+  changePassword(input: {
+    current_password?: string;
+    new_password: string;
+  }): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>('/api/v1/me/password', {
       method: 'PUT',
       body: JSON.stringify(input),
@@ -525,15 +643,9 @@ export const api = {
     return request<Fragment>(`/api/v1/fragments/${id}`, { method: 'DELETE' });
   },
   listProjects(includeArchived = false): Promise<Project[]> {
-    return request<Project[]>(
-      `/api/v1/projects${includeArchived ? '?include_archived=1' : ''}`,
-    );
+    return request<Project[]>(`/api/v1/projects${includeArchived ? '?include_archived=1' : ''}`);
   },
-  createProject(input: {
-    name: string;
-    description?: string;
-    color?: string;
-  }): Promise<Project> {
+  createProject(input: { name: string; description?: string; color?: string }): Promise<Project> {
     return request<Project>('/api/v1/projects', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -555,15 +667,12 @@ export const api = {
     });
   },
   listProjectChat(projectId: string): Promise<ProjectChatRecord[]> {
-    return request<ProjectChatRecord[]>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/chat`,
-    );
+    return request<ProjectChatRecord[]>(`/api/v1/projects/${encodeURIComponent(projectId)}/chat`);
   },
   clearProjectChat(projectId: string): Promise<{ ok: boolean }> {
-    return request<{ ok: boolean }>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/chat`,
-      { method: 'DELETE' },
-    );
+    return request<{ ok: boolean }>(`/api/v1/projects/${encodeURIComponent(projectId)}/chat`, {
+      method: 'DELETE',
+    });
   },
   getProjectSummary(id: string, refresh = false): Promise<ProjectSummary> {
     return request<ProjectSummary>(
@@ -633,6 +742,12 @@ export const api = {
   retranscribeVoice(): Promise<{ queued: number }> {
     return request<{ queued: number }>('/api/v1/fragments/retranscribe-voice', {
       method: 'POST',
+    });
+  },
+  retranscribeVoiceOne(id: string): Promise<{ queued: number }> {
+    return request<{ queued: number }>('/api/v1/fragments/retranscribe-voice', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
     });
   },
   assistDiary(input: DiaryAssistInput): Promise<DiaryAssistResult> {
@@ -730,10 +845,16 @@ export const api = {
     return request<TextResult>('/api/v1/ocr', { method: 'POST', body: JSON.stringify({ key }) });
   },
   transcribeAudio(key: string): Promise<TextResult> {
-    return request<TextResult>('/api/v1/transcribe', { method: 'POST', body: JSON.stringify({ key }) });
+    return request<TextResult>('/api/v1/transcribe', {
+      method: 'POST',
+      body: JSON.stringify({ key }),
+    });
   },
   fetchLink(url: string): Promise<LinkInfo> {
-    return request<LinkInfo>('/api/v1/links/fetch', { method: 'POST', body: JSON.stringify({ url }) });
+    return request<LinkInfo>('/api/v1/links/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
   },
   reviewDaily(): Promise<{ day: string | null; items: ReviewItem[] }> {
     return request('/api/v1/review/daily');
@@ -748,10 +869,17 @@ export const api = {
     return request(`/api/v1/reports?type=${type}`);
   },
   generateReport(type: 'daily' | 'weekly', date?: string) {
-    return request<{ period_type: string; week_start: string; week_end: string; summary: WeeklyReport['summary'] }>(
-      '/api/v1/reports/generate',
-      { method: 'POST', body: JSON.stringify(date ? { type, date } : { type }) },
-    );
+    return request<{
+      period_type: string;
+      week_start: string;
+      week_end: string;
+      summary?: WeeklyReport['summary'];
+      skipped?: boolean;
+      message?: string;
+    }>('/api/v1/reports/generate', {
+      method: 'POST',
+      body: JSON.stringify(date ? { type, date } : { type }),
+    });
   },
   ask(q: string, projectId?: string): Promise<AskResponse> {
     return request<AskResponse>('/api/v1/ask', {
@@ -760,34 +888,49 @@ export const api = {
     });
   },
   requestOtp(target: string): Promise<{ ok: boolean; dev_code?: string }> {
-    return request('/api/v1/auth/request-otp', { method: 'POST', body: JSON.stringify({ target }) });
-  },
-  async verifyOtp(target: string, code: string): Promise<{ token: string; user_id: string; device_id: string }> {
-    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/verify', {
+    return request('/api/v1/auth/request-otp', {
       method: 'POST',
-      body: JSON.stringify({
-        target,
-        code,
-        device_name: '拾穗手机端',
-        platform: devicePlatform(),
-        device_id: await loadDeviceId(),
-      }),
+      body: JSON.stringify({ target }),
     });
+  },
+  async verifyOtp(
+    target: string,
+    code: string,
+  ): Promise<{ token: string; user_id: string; device_id: string }> {
+    const r = await request<{ token: string; user_id: string; device_id: string }>(
+      '/api/v1/auth/verify',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          target,
+          code,
+          device_name: '拾穗手机端',
+          platform: devicePlatform(),
+          device_id: await loadDeviceId(),
+        }),
+      },
+    );
     await saveDeviceId(r.device_id);
     await saveUserId(r.user_id);
     return r;
   },
-  async loginPassword(target: string, password: string): Promise<{ token: string; user_id: string; device_id: string }> {
-    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/password', {
-      method: 'POST',
-      body: JSON.stringify({
-        target,
-        password,
-        device_name: '拾穗手机端',
-        platform: devicePlatform(),
-        device_id: await loadDeviceId(),
-      }),
-    });
+  async loginPassword(
+    target: string,
+    password: string,
+  ): Promise<{ token: string; user_id: string; device_id: string }> {
+    const r = await request<{ token: string; user_id: string; device_id: string }>(
+      '/api/v1/auth/password',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          target,
+          password,
+          device_name: '拾穗手机端',
+          platform: devicePlatform(),
+          device_id: await loadDeviceId(),
+        }),
+      },
+    );
     await saveDeviceId(r.device_id);
     await saveUserId(r.user_id);
     return r;
@@ -810,15 +953,18 @@ export const api = {
     display_name?: string;
     invite_token?: string;
   }): Promise<{ token: string; user_id: string; device_id: string }> {
-    const r = await request<{ token: string; user_id: string; device_id: string }>('/api/v1/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...input,
-        device_name: '拾穗手机端',
-        platform: devicePlatform(),
-        device_id: await loadDeviceId(),
-      }),
-    });
+    const r = await request<{ token: string; user_id: string; device_id: string }>(
+      '/api/v1/auth/register',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          ...input,
+          device_name: '拾穗手机端',
+          platform: devicePlatform(),
+          device_id: await loadDeviceId(),
+        }),
+      },
+    );
     await saveDeviceId(r.device_id);
     await saveUserId(r.user_id);
     return r;

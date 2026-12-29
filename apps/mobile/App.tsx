@@ -18,6 +18,7 @@ import type { Fragment } from '@grainever/core';
 import {
   api,
   clearUserId,
+  connectRealtimeSync,
   getApiBase,
   initApiBase,
   isOfflineError,
@@ -103,6 +104,7 @@ function AppContent() {
   const [pushMsg, setPushMsg] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [gate, setGate] = useState<'checking' | 'login' | 'app'>('checking');
+  const [syncTick, setSyncTick] = useState(0);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [gateErr, setGateErr] = useState('');
 
@@ -110,10 +112,13 @@ function AppContent() {
   useEffect(() => {
     const msg = error || notice;
     if (!msg) return;
-    const timer = setTimeout(() => {
-      setError('');
-      setNotice('');
-    }, error ? 4500 : 3200);
+    const timer = setTimeout(
+      () => {
+        setError('');
+        setNotice('');
+      },
+      error ? 4500 : 3200,
+    );
     return () => clearTimeout(timer);
   }, [error, notice]);
   const systemScheme = useColorScheme();
@@ -132,6 +137,7 @@ function AppContent() {
   const queueRef = useRef<PendingTextItem[]>([]);
   const fragmentsRef = useRef<Fragment[]>([]);
   const pushSyncingRef = useRef(false);
+  const wsEverConnectedRef = useRef(false);
   const loadingMoreRef = useRef(false);
   const hasMoreRef = useRef(true);
   const syncingRef = useRef(false);
@@ -168,9 +174,7 @@ function AppContent() {
     try {
       let processed = 0;
       while (processed < initialCount) {
-        const item = onlyId
-          ? queueRef.current.find((x) => x.id === onlyId)
-          : queueRef.current[0];
+        const item = onlyId ? queueRef.current.find((x) => x.id === onlyId) : queueRef.current[0];
         if (!item) break;
         try {
           let f: Fragment;
@@ -683,6 +687,41 @@ function AppContent() {
     };
   }, [gate, loggedIn, refresh]);
 
+  // WebSocket 实时同步：其他端新增/修改/删除碎片即时更新；断线自动重连，重连后补拉一次
+  useEffect(() => {
+    if (gate !== 'app') return;
+    const close = connectRealtimeSync(
+      (msg) => {
+        if (msg.type === 'fragment' && msg.fragment) {
+          const f = msg.fragment;
+          if (msg.action === 'delete' || f.deleted_at || f.is_private) {
+            setFragments((prev) => prev.filter((x) => x.id !== f.id));
+          } else {
+            setFragments((prev) => {
+              const exists = prev.some((x) => x.id === f.id);
+              const next = exists ? prev.map((x) => (x.id === f.id ? f : x)) : [f, ...prev];
+              return next.sort((a, b) => +new Date(b.created_at) - +new Date(a.created_at));
+            });
+          }
+          return;
+        }
+        if (msg.type === 'reload' || msg.type === 'calendar_event') {
+          void refresh();
+          setSyncTick((t) => t + 1);
+        }
+      },
+      (ok) => {
+        if (!ok) return;
+        if (wsEverConnectedRef.current) {
+          void refresh();
+          setSyncTick((t) => t + 1);
+        }
+        wsEverConnectedRef.current = true;
+      },
+    );
+    return close;
+  }, [gate, refresh]);
+
   const onCreated = (f: Fragment) => {
     if (f.is_private) {
       setNotice('该内容已归入隐私空间，移动端暂不展示');
@@ -696,7 +735,10 @@ function AppContent() {
     const nextDone = !t.done;
     setFragments((fs) => fs.map((x) => (x.id === t.id ? { ...x, done: nextDone } : x)));
     try {
-      const updated = await api.updateFragment(t.id, { done: nextDone, base_updated_at: t.updated_at });
+      const updated = await api.updateFragment(t.id, {
+        done: nextDone,
+        base_updated_at: t.updated_at,
+      });
       setFragments((fs) => fs.map((x) => (x.id === t.id ? updated : x)));
     } catch (e) {
       setFragments((fs) => fs.map((x) => (x.id === t.id ? t : x)));
@@ -718,10 +760,7 @@ function AppContent() {
     setFragments((fs) => fs.map((x) => (x.id === f.id ? f : x)));
   };
 
-  const addTodo = async (
-    content: string,
-    dueAt?: string | null,
-  ): Promise<'ok' | 'queued'> => {
+  const addTodo = async (content: string, dueAt?: string | null): Promise<'ok' | 'queued'> => {
     const trimmed = content.trim();
     if (!trimmed) throw new Error('请输入待办内容');
     try {
@@ -770,7 +809,10 @@ function AppContent() {
   if (gate === 'checking') {
     return (
       <SafeAreaView style={s.root}>
-        <StatusBar barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={T.paper} />
+        <StatusBar
+          barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+          backgroundColor={T.paper}
+        />
         <View style={s.center}>
           <ActivityIndicator color={T.pine} />
           <Text style={s.gateHint}>正在连接服务器…</Text>
@@ -811,7 +853,10 @@ function AppContent() {
 
   return (
     <SafeAreaView style={s.root}>
-      <StatusBar barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={T.paper} />
+      <StatusBar
+        barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+        backgroundColor={T.paper}
+      />
       <View style={s.header}>
         <View style={s.brandRow}>
           <BrandLogo size={32} />
@@ -918,56 +963,57 @@ function AppContent() {
             onRefresh={refresh}
           />
         )}
-        {tab === 'review' && <ReviewScreen />}
+        {tab === 'review' && <ReviewScreen syncTick={syncTick} />}
         {tab === 'report' && (
-          <ReportScreen onDelete={removeFragment} onUpdate={replaceFragment} />
+          <ReportScreen onDelete={removeFragment} onUpdate={replaceFragment} syncTick={syncTick} />
         )}
       </Animated.View>
 
       {!keyboardVisible && !composerFocused ? (
-      <View style={s.tabbarWrap}>
-        <View style={s.tabbarBg} />
-        <View style={s.tabbar}>
-          {TABS.map((t) => {
-            const on = tab === t.k;
-            if (t.k === 'capture') {
+        <View style={s.tabbarWrap}>
+          <View style={s.tabbarBg} />
+          <View style={s.tabbar}>
+            {TABS.map((t) => {
+              const on = tab === t.k;
+              if (t.k === 'capture') {
+                return (
+                  <TouchableOpacity
+                    key={t.k}
+                    style={s.tabCenter}
+                    onPress={() => switchTab(t.k)}
+                    activeOpacity={0.85}
+                    accessibilityLabel="记录"
+                  >
+                    <View style={[s.tabCenterBtn, on && s.tabCenterBtnOn]}>
+                      <Feather name="edit-3" size={21} color="#fff" />
+                    </View>
+                    <Text style={[s.tabText, s.tabCenterLabel, on && s.tabTextOn]}>{t.label}</Text>
+                  </TouchableOpacity>
+                );
+              }
               return (
                 <TouchableOpacity
                   key={t.k}
-                  style={s.tabCenter}
+                  style={[s.tabItem, on && s.tabItemOn]}
                   onPress={() => switchTab(t.k)}
-                  activeOpacity={0.85}
-                  accessibilityLabel="记录"
+                  activeOpacity={0.75}
+                  accessibilityLabel={t.label}
                 >
-                  <View style={[s.tabCenterBtn, on && s.tabCenterBtnOn]}>
-                    <Feather name="edit-3" size={21} color="#fff" />
-                  </View>
-                  <Text style={[s.tabText, s.tabCenterLabel, on && s.tabTextOn]}>
-                    {t.label}
-                  </Text>
+                  <Feather name={t.icon} size={18} color={on ? T.pine : T.ink3} />
+                  <Text style={[s.tabText, on && s.tabTextOn]}>{t.label}</Text>
                 </TouchableOpacity>
               );
-            }
-            return (
-              <TouchableOpacity
-                key={t.k}
-                style={[s.tabItem, on && s.tabItemOn]}
-                onPress={() => switchTab(t.k)}
-                activeOpacity={0.75}
-                accessibilityLabel={t.label}
-              >
-                <Feather name={t.icon} size={18} color={on ? T.pine : T.ink3} />
-                <Text style={[s.tabText, on && s.tabTextOn]}>{t.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
+            })}
+          </View>
         </View>
-      </View>
       ) : null}
 
       <Modal visible={searchOpen} animationType="slide" onRequestClose={() => setSearchOpen(false)}>
         <SafeAreaView style={s.root}>
-          <StatusBar barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'} backgroundColor={T.paper} />
+          <StatusBar
+            barStyle={T.mode === 'dark' ? 'light-content' : 'dark-content'}
+            backgroundColor={T.paper}
+          />
           <SearchScreen
             onBack={() => setSearchOpen(false)}
             onDelete={removeFragment}
@@ -1049,7 +1095,11 @@ function AppContent() {
       />
 
       <AiConfigModal visible={showAiConfig} onClose={() => setShowAiConfig(false)} />
-      <CalendarModal visible={showCalendar} onClose={() => setShowCalendar(false)} />
+      <CalendarModal
+        visible={showCalendar}
+        onClose={() => setShowCalendar(false)}
+        syncTick={syncTick}
+      />
       <ProjectsModal
         visible={showProjects}
         onClose={() => setShowProjects(false)}

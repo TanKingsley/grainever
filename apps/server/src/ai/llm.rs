@@ -424,6 +424,7 @@ impl LlmClient {
 3. actions 最多 3 条，只写数据里能看出或明显合理的下一步动作；没有则返回空数组。
 4. citations 用来标注每条结论对应的来源碎片：输入数据中 fragments 每条都带有 ref 编号（1 起）；lead、paragraphs 的每个段落、actions 的每个行动分别给出 0-3 个来源 ref 编号，必须真实对应支撑该结论的碎片，无法确定就返回空数组。不要在正文里写 [1] 之类的编号，编号由系统渲染。
 5. 语气克制、具体，不要写“以下是报告”“作为AI”之类的套话，不要使用 emoji。
+6. 如果本期碎片很少或内容零散，只客观记录已有信息和事实，禁止写“实质为空”“信息量有限”“内容未知”“信息稀薄”“无有效内容”等评价性或贬低用户的表述；宁可少写，也不要输出负反馈。
 只输出 JSON。"#;
         let sys = sys.replace("__TITLE__", period_label);
         let raw = self
@@ -497,6 +498,69 @@ impl LlmClient {
                 "actions": action_refs,
             }
         }))
+    }
+
+    /// 主题聚类建议：找出现有主题中明显同义、应合并的主题对
+    pub async fn suggest_topic_merges(
+        &self,
+        topics: &[(String, i64)],
+    ) -> anyhow::Result<Vec<(String, String, String)>> {
+        if topics.len() < 2 {
+            return Ok(Vec::new());
+        }
+        let list = topics
+            .iter()
+            .map(|(t, n)| format!("- {}（{} 条）", t, n))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sys = r#"你是个人碎片管理助手。下面列出了用户现有的主题名和碎片数量。请找出明显同义、指向同一领域或可合并的主题对，只输出 JSON：
+{"merges":[{"source":"需要被合并的源主题","target":"保留的目标主题","reason":"简短原因"}]}
+要求：
+1. source 和 target 必须严格来自输入列表且不能相同；
+2. 只合并确实同义/重复的主题（例如“问候测试”和“寒暄问候”），不确定就不要合并；
+3. target 优先选择碎片更多、名称更规范的主题；
+4. 最多返回 5 条，没有就给空数组 [];
+5. 只输出 JSON，不要解释。"#;
+        let raw = self
+            .chat_completion(
+                &self.chat,
+                json!([
+                    {"role": "system", "content": sys},
+                    {"role": "user", "content": format!("主题列表：\n{}", list)}
+                ]),
+            )
+            .await?;
+        let cleaned = clean_json_block(&raw);
+        let v: Value = serde_json::from_str(&cleaned).unwrap_or(Value::Null);
+        let Some(arr) = v.get("merges").and_then(|x| x.as_array()) else {
+            return Ok(Vec::new());
+        };
+        let names: std::collections::HashSet<String> = topics
+            .iter()
+            .map(|(t, _)| t.to_lowercase())
+            .collect();
+        let mut out = Vec::new();
+        for item in arr {
+            let source = item.get("source").and_then(|x| x.as_str()).unwrap_or("").trim().trim_start_matches('#').trim().to_string();
+            let target = item.get("target").and_then(|x| x.as_str()).unwrap_or("").trim().trim_start_matches('#').trim().to_string();
+            let reason = item.get("reason").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+            if source.is_empty()
+                || target.is_empty()
+                || source.eq_ignore_ascii_case(&target)
+                || !names.contains(&source.to_lowercase())
+                || !names.contains(&target.to_lowercase())
+            {
+                continue;
+            }
+            if out.iter().any(|(s, t, _): &(String, String, String)| s.eq_ignore_ascii_case(&source) && t.eq_ignore_ascii_case(&target)) {
+                continue;
+            }
+            out.push((source, target, reason));
+            if out.len() >= 5 {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// 重温策展：对规则预筛出的候选碎片做语义/重要性筛选，输出结构化重温内容
@@ -600,7 +664,7 @@ entities：抽取人名、项目名、产品名等关键实体，没有则空数
                 .collect::<Vec<_>>()
                 .join("；");
             sys.push_str(&format!(
-                "\n用户已有项目：{list}。只有当碎片内容明显属于其中某个项目时，suggested_project 才填写该项目的完整名称（必须原样返回）；不确定或不属于任何项目时返回 null。project_reason 用 20 字内说明原因。"
+                "\n用户已有项目：{list}。判断归属时优先考虑已有项目：只要碎片内容明确提到其中某个项目名或别名（忽略大小写，项目名紧邻中文、位于开头或正文中都算），就必须把完整项目名填入 suggested_project（必须原样返回项目列表中的名称）；只有内容确实与所有已有项目无关时才返回 null。project_reason 用 20 字内说明原因。"
             ));
         } else {
             sys.push_str("\n用户还没有创建项目，suggested_project 和 project_reason 返回 null。");

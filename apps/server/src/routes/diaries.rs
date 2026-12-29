@@ -219,6 +219,7 @@ async fn save_diary(
     .fetch_one(&state.pool)
     .await?;
     decrypt_row(&state, &mut row);
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(row))
 }
 
@@ -238,6 +239,7 @@ async fn delete_diary(
     if res.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

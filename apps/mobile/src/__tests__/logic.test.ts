@@ -26,12 +26,7 @@ import {
   monthsForYear,
   shiftMonthKey,
 } from '../logic';
-import {
-  getStorageScope,
-  loadPendingQueue,
-  savePendingQueue,
-  setStorageScope,
-} from '../offline';
+import { getStorageScope, loadPendingQueue, savePendingQueue, setStorageScope } from '../offline';
 
 describe('commands parser', () => {
   it('parses /todo prefix', () => {
@@ -115,18 +110,14 @@ describe('offline storage scope', () => {
   it('isolates queue storage per server and account scope', async () => {
     setStorageScope('https://example.com::user-a');
     expect(getStorageScope()).toBe('https:__example_com::user-a');
-    await savePendingQueue([
-      { id: '1', content: '离线一条', created_at: '2026-12-27T00:00:00Z' },
-    ]);
+    await savePendingQueue([{ id: '1', content: '离线一条', created_at: '2026-12-27T00:00:00Z' }]);
     await expect(loadPendingQueue()).resolves.toHaveLength(1);
 
     setStorageScope('https://example.com::user-b');
     await expect(loadPendingQueue()).resolves.toHaveLength(0);
 
     setStorageScope('https://example.com::user-a');
-    await expect(loadPendingQueue()).resolves.toMatchObject([
-      { id: '1', content: '离线一条' },
-    ]);
+    await expect(loadPendingQueue()).resolves.toMatchObject([{ id: '1', content: '离线一条' }]);
   });
 });
 

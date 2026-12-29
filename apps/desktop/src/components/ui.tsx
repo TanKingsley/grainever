@@ -122,6 +122,19 @@ const KIND_LABEL: Record<string, string> = {
   file: '文件',
 };
 
+/** 语音是否尚未转写完成（占位文本或处理中） */
+export function isVoicePending(f: Fragment): boolean {
+  if (f.kind !== 'voice') return false;
+  const meta = (f.meta ?? {}) as Record<string, unknown>;
+  if (!meta.audio && !meta.audioKey) return false;
+  if (f.status === 'processing') return true;
+  return /待配置 ASR 转写|正在转写语音|语音已保存/.test(f.content || '');
+}
+
+function voicePendingLabel(f: Fragment): string {
+  return f.status === 'processing' ? '转写中' : '待转写';
+}
+
 interface MiniLink {
   title?: string;
   domain?: string;
@@ -315,10 +328,11 @@ export function FragCard({
         'frag-card dk-frag kind-' + f.kind + (fresh ? ' fresh' : '') + (onOpen ? ' clickable' : '')
       }
       style={{ ['--strat-c' as string]: catColorVar(cat) }}
+      data-fragment-id={f.id}
       onClick={onOpen}
     >
       <div className="top">
-        {f.status === 'processing' && !pending ? (
+        {f.status === 'processing' && !pending && !isVoicePending(f) ? (
           <span className="processing-chip">
             <span className="spin" />
             AI 理解中…
@@ -333,6 +347,9 @@ export function FragCard({
           </span>
         )}
         {pending && <span className="pending-badge">待同步</span>}
+        {isVoicePending(f) && (
+          <span className="pending-badge voice-pending">{voicePendingLabel(f)}</span>
+        )}
         <span className={'kind-pill kind-' + f.kind}>
           <Icon name={km.icon} size={10} sw={2} />
           {KIND_LABEL[f.kind] ?? km.label}
@@ -357,10 +374,11 @@ export function FragCard({
         </div>
       )}
 
-      {f.kind === 'link' && (
+      {(f.kind === 'link' || Boolean(link?.url)) && (
         <button
           type="button"
           className="dk-frag-link"
+          data-link-url={link?.url || undefined}
           title={link?.url ? `打开原链接：${link.url}` : '查看链接详情'}
           onClick={(e) => {
             if (!link?.url) return;
@@ -463,6 +481,7 @@ export function FragmentRow({
         (selectable ? ' selectable' : '') +
         (selected ? ' selected' : '')
       }
+      data-fragment-id={f.id}
       onClick={() => {
         if (selectable) onToggleSelect?.();
         else onOpen?.();
@@ -485,15 +504,18 @@ export function FragmentRow({
             私密
           </span>
         )}
-        {f.status === 'processing' && !pending && (
+        {f.status === 'processing' && !pending && !isVoicePending(f) && (
           <span className="processing-chip">
             <span className="spin" />
             AI 理解中…
           </span>
         )}
         {pending && <span className="pending-badge">待同步</span>}
-        {f.kind === 'link' && (
-          <div className="row-link">
+        {isVoicePending(f) && (
+          <span className="pending-badge voice-pending">{voicePendingLabel(f)}</span>
+        )}
+        {(f.kind === 'link' || Boolean(link?.url)) && (
+          <div className="row-link" data-link-url={link?.url || undefined}>
             <Icon name="link" size={11} sw={1.8} />
             {link?.domain || '链接'}
           </div>

@@ -34,6 +34,13 @@ export default function TopicsView({
   const [merging, setMerging] = useState(false);
   const [mergeErr, setMergeErr] = useState('');
   const [mergeNotice, setMergeNotice] = useState('');
+  const [suggestions, setSuggestions] = useState<
+    { source: string; target: string; reason: string }[]
+  >([]);
+  const [suggesting, setSuggesting] = useState(false);
+  const [suggestErr, setSuggestErr] = useState('');
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [looseOpen, setLooseOpen] = useState(false);
 
   const stats = useMemo(() => {
     const map = new Map<string, Fragment[]>();
@@ -62,21 +69,34 @@ export default function TopicsView({
       .sort((a, b) => b.items.length - a.items.length || +new Date(b.lastAt) - +new Date(a.lastAt));
   }, [fragments]);
 
+  const mainStats = useMemo(() => stats.filter((s) => s.items.length > 1), [stats]);
+  const looseStats = useMemo(() => stats.filter((s) => s.items.length <= 1), [stats]);
+
   useEffect(() => {
-    api
-      .listTopicSummaries()
-      .then((list) => {
-        const m: Record<string, { summary: string; updated_at: string }> = {};
-        for (const s of list) m[s.topic] = { summary: s.summary, updated_at: s.updated_at };
-        setSummaries(m);
-      })
-      .catch(() => undefined);
+    const loadSummaries = () => {
+      api
+        .listTopicSummaries()
+        .then((list) => {
+          const m: Record<string, { summary: string; updated_at: string }> = {};
+          for (const s of list) m[s.topic] = { summary: s.summary, updated_at: s.updated_at };
+          setSummaries(m);
+        })
+        .catch(() => undefined);
+    };
+    loadSummaries();
+    const onSync = () => loadSummaries();
+    window.addEventListener('grainever-data-sync', onSync);
+    return () => window.removeEventListener('grainever-data-sync', onSync);
   }, []);
 
   useEffect(() => {
     if (selected && stats.some((s) => s.topic === selected)) return;
-    setSelected(stats[0]?.topic ?? null);
-  }, [stats, selected]);
+    setSelected((mainStats[0] ?? stats[0])?.topic ?? null);
+  }, [stats, mainStats, selected]);
+
+  useEffect(() => {
+    if (mainStats.length === 0 && looseStats.length > 0) setLooseOpen(true);
+  }, [mainStats.length, looseStats.length]);
 
   const cur = stats.find((s) => s.topic === selected) ?? null;
   const sm = cur ? summaries[cur.topic] : undefined;
@@ -96,6 +116,25 @@ export default function TopicsView({
     setMergeOpen(true);
   };
 
+  const mergePair = async (source: string, target: string) => {
+    const res = await api.mergeTopics(source, target);
+    setSummaries((m) => {
+      const next = { ...m };
+      delete next[source];
+      delete next[res.target];
+      return next;
+    });
+    setSuggestions((prev) =>
+      prev.filter(
+        (x) => x.source !== source && x.target !== source && x.source !== res.target,
+      ),
+    );
+    setMergeNotice(`已将「${source}」的 ${res.moved} 条碎片合并到「${res.target}」`);
+    setSelected(res.target);
+    await onMerged?.();
+    return res;
+  };
+
   const doMerge = async () => {
     if (!cur || merging) return;
     const target = mergeTarget.trim().replace(/^#+/, '');
@@ -111,23 +150,90 @@ export default function TopicsView({
     setMergeErr('');
     setMergeNotice('');
     try {
-      const res = await api.mergeTopics(cur.topic, target);
-      setSummaries((m) => {
-        const next = { ...m };
-        delete next[cur.topic];
-        delete next[res.target];
-        return next;
-      });
-      setMergeNotice(`已将「${cur.topic}」的 ${res.moved} 条碎片合并到「${res.target}」`);
+      await mergePair(cur.topic, target);
       setMergeOpen(false);
-      setSelected(res.target);
-      await onMerged?.();
     } catch (e) {
       setMergeErr(e instanceof Error ? e.message : '合并主题失败');
     } finally {
       setMerging(false);
     }
   };
+
+  const loadSuggestions = async () => {
+    if (suggesting) return;
+    setSuggestOpen(true);
+    setSuggestErr('');
+    if (!aiEnabled) {
+      setSuggestErr('尚未配置对话模型，请先到「设置 → AI 模型」配置后保存');
+      return;
+    }
+    setSuggesting(true);
+    try {
+      const res = await api.topicMergeSuggestions();
+      setSuggestions(res.merges);
+      if (!res.merges.length) setSuggestErr('暂时没有明显重复的主题');
+    } catch (e) {
+      setSuggestErr(e instanceof Error ? e.message : '获取合并建议失败');
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
+  const applySuggestion = async (s: { source: string; target: string; reason: string }) => {
+    if (merging) return;
+    setMerging(true);
+    setSuggestErr('');
+    try {
+      await mergePair(s.source, s.target);
+    } catch (e) {
+      setSuggestErr(e instanceof Error ? e.message : '合并主题失败');
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const applyAllSuggestions = async () => {
+    if (merging || !suggestions.length) return;
+    setMerging(true);
+    setSuggestErr('');
+    let ok = 0;
+    const failed: string[] = [];
+    for (const s of [...suggestions]) {
+      try {
+        const res = await api.mergeTopics(s.source, s.target);
+        ok += 1;
+        setSummaries((m) => {
+          const next = { ...m };
+          delete next[s.source];
+          delete next[res.target];
+          return next;
+        });
+        setSelected(res.target);
+      } catch (e) {
+        failed.push(`${s.source}→${s.target}`);
+      }
+    }
+    setSuggestions([]);
+    if (ok > 0) {
+      setMergeNotice(`已合并 ${ok} 组重复主题`);
+      await onMerged?.();
+    }
+    if (failed.length) setSuggestErr(`部分未合并：${failed.join('、')}`);
+    setMerging(false);
+  };
+
+  const quickPrompts = useMemo(() => {
+    if (!cur) return [];
+    const contentChars = cur.items.reduce((n, f) => n + (f.content || '').length, 0);
+    if (cur.items.length < 2 || (cur.items.length < 3 && contentChars < 80)) return [];
+    const prompts: string[] = [];
+    if (cur.pendingTodos.length > 0) prompts.push('提炼下一步行动');
+    if (cur.counts.proj > 0) prompts.push('梳理进展脉络');
+    if (cur.counts.know > 0) prompts.push('归纳关键要点');
+    if (prompts.length === 0) prompts.push('梳理进展脉络');
+    if (prompts.length < 2) prompts.push('回看想法变化');
+    return Array.from(new Set(prompts)).slice(0, 3);
+  }, [cur]);
 
   const generateSummary = async (focus?: string) => {
     if (!cur || summarizing) return;
@@ -196,7 +302,7 @@ export default function TopicsView({
       <div className="topics-body">
         <aside className="topics-side">
           <div className="tps-head">
-            <span>全部主题</span>
+            <span>主题</span>
             <span className="tps-head-n num-mono">{stats.length}</span>
           </div>
           <div className="tps-list">
@@ -209,7 +315,7 @@ export default function TopicsView({
                 <span className="dk-empty-sub">记几条碎片后，AI 会把同类内容归到同一个主题下</span>
               </div>
             )}
-            {stats.map((s) => {
+            {mainStats.map((s) => {
               const on = s.topic === selected;
               return (
                 <button
@@ -223,6 +329,33 @@ export default function TopicsView({
                 </button>
               );
             })}
+            {looseStats.length > 0 && (
+              <button
+                type="button"
+                className="tps-loose-toggle"
+                onClick={() => setLooseOpen((v) => !v)}
+                title="只出现过一次的主题默认收纳在零散里"
+              >
+                <Icon name={looseOpen ? 'chev' : 'chev'} size={11} sw={2} style={{ transform: looseOpen ? 'rotate(90deg)' : 'none' }} />
+                <span>零散 · 单条主题</span>
+                <span className="tps-n num-mono">{looseStats.length}</span>
+              </button>
+            )}
+            {looseOpen &&
+              looseStats.map((s) => {
+                const on = s.topic === selected;
+                return (
+                  <button
+                    key={s.topic}
+                    className={'tps-item tps-item--loose' + (on ? ' on' : '')}
+                    onClick={() => setSelected(s.topic)}
+                  >
+                    <span className="tps-hash">#</span>
+                    <b className="tps-name">{s.topic}</b>
+                    <span className="tps-n num-mono">{s.items.length}</span>
+                  </button>
+                );
+              })}
           </div>
         </aside>
 
@@ -250,13 +383,64 @@ export default function TopicsView({
                   <button
                     type="button"
                     className="tp-merge-link"
+                    onClick={() => void loadSuggestions()}
+                    disabled={suggesting}
+                    title={aiEnabled ? '让 AI 找出可合并的重复主题' : '需要先配置对话模型'}
+                  >
+                    {suggesting ? '分析中…' : 'AI 合并建议'}
+                  </button>
+                  <button
+                    type="button"
+                    className="tp-merge-link"
                     onClick={openMerge}
-                    title="把同义或重复主题合并到另一个主题下"
+                    title="手动把同义或重复主题合并到另一个主题下"
                   >
                     合并主题…
                   </button>
                 </div>
                 {mergeNotice && <div className="tp-merge-notice">{mergeNotice}</div>}
+                {suggestOpen && (
+                  <div className="tp-merge-panel tp-suggest-panel">
+                    <div className="tp-merge-row">
+                      <span>AI 合并建议</span>
+                      <span className="grow" />
+                      {suggestions.length > 0 && (
+                        <button
+                          type="button"
+                          className="dk-btn"
+                          disabled={merging}
+                          onClick={() => void applyAllSuggestions()}
+                        >
+                          {merging ? '合并中…' : '全部合并'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="dk-btn ghost"
+                        onClick={() => setSuggestOpen(false)}
+                      >
+                        关闭
+                      </button>
+                    </div>
+                    {suggestErr && <div className="tp-merge-hint">{suggestErr}</div>}
+                    {suggestions.map((s) => (
+                      <div className="tp-suggest-row" key={`${s.source}->${s.target}`}>
+                        <span className="tp-suggest-pair">
+                          <b>#{s.source}</b> → <b>#{s.target}</b>
+                        </span>
+                        {s.reason && <span className="tp-suggest-reason">{s.reason}</span>}
+                        <button
+                          type="button"
+                          className="dk-btn ghost"
+                          disabled={merging}
+                          onClick={() => void applySuggestion(s)}
+                        >
+                          合并
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {mergeOpen && (
                   <div className="tp-merge-panel">
                     <div className="tp-merge-row">
@@ -373,20 +557,22 @@ export default function TopicsView({
                     </div>
                   </>
                 )}
-                <div className="tp-quick-row">
-                  <span className="tp-quick-hint">快捷提问</span>
-                  {['梳理进展脉络', '对比方案优劣', '提炼下一步行动'].map((p) => (
-                    <button
-                      key={p}
-                      className="tp-quick"
-                      disabled={summarizing || !aiEnabled}
-                      title={!aiEnabled ? '需要先配置对话模型' : `让 AI 侧重「${p}」重新综述`}
-                      onClick={() => void generateSummary(p)}
-                    >
-                      {p}
-                    </button>
-                  ))}
-                </div>
+                {quickPrompts.length > 0 && (
+                  <div className="tp-quick-row">
+                    <span className="tp-quick-hint">快捷提问</span>
+                    {quickPrompts.map((p) => (
+                      <button
+                        key={p}
+                        className="tp-quick"
+                        disabled={summarizing || !aiEnabled}
+                        title={!aiEnabled ? '需要先配置对话模型' : `让 AI 侧重「${p}」重新综述`}
+                        onClick={() => void generateSummary(p)}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {cur.pendingTodos.length > 0 && (

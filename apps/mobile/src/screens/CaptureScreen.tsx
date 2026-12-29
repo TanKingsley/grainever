@@ -19,7 +19,7 @@ import type { Fragment } from '@grainever/core';
 import { api, fileUrl, isOfflineError } from '../api';
 import { describeCommand, overrideOf, parseCommandInput } from '../commands';
 import { clearDraft, loadDraft, saveDraft, type PendingTextItem } from '../offline';
-import { mediumHaptic, successHaptic, tapHaptic, warningHaptic } from '../haptics';
+import { mediumHaptic, successHaptic, warningHaptic } from '../haptics';
 import { fmtFileSize } from '../format';
 import { catColor, catLabel, fmtTime, T } from '../theme';
 import { s } from '../styles';
@@ -250,11 +250,9 @@ export default function CaptureScreen({
         }
         setAttachments(list.slice(doneCount));
         const rawMsg = e instanceof Error ? e.message : '';
-        const friendly =
-          /未知 kind|unknown kind/i.test(rawMsg)
-            ? '服务端版本过旧，暂不支持文件碎片，请先升级并重新部署服务端'
-            : rawMsg ||
-              (list[doneCount]?.kind === 'file' ? '文件上传失败' : '图片上传失败');
+        const friendly = /未知 kind|unknown kind/i.test(rawMsg)
+          ? '服务端版本过旧，暂不支持文件碎片，请先升级并重新部署服务端'
+          : rawMsg || (list[doneCount]?.kind === 'file' ? '文件上传失败' : '图片上传失败');
         onError(friendly);
         return;
       } finally {
@@ -327,8 +325,7 @@ export default function CaptureScreen({
         const name = asset.name || '文件';
         const mime = asset.mimeType || '';
         const isImage =
-          mime.startsWith('image/') ||
-          /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(name);
+          mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(name);
         if (!isImage && typeof asset.size === 'number' && asset.size > 25 * 1024 * 1024) {
           skippedBig += 1;
           continue;
@@ -464,7 +461,12 @@ export default function CaptureScreen({
         content,
         raw_text: raw || content,
         source: '手机',
-        meta: { src: '语音', audio: up.url, audioKey: up.key, ...(raw ? { transcribed: true } : {}) },
+        meta: {
+          src: '语音',
+          audio: up.url,
+          audioKey: up.key,
+          ...(raw ? { transcribed: true } : {}),
+        },
       });
       successHaptic();
       onCreated(f);
@@ -556,7 +558,8 @@ export default function CaptureScreen({
     return () => {
       clearRecTimer();
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-      if (recordingRef.current) void recordingRef.current.stopAndUnloadAsync().catch(() => undefined);
+      if (recordingRef.current)
+        void recordingRef.current.stopAndUnloadAsync().catch(() => undefined);
     };
   }, []);
 
@@ -608,9 +611,7 @@ export default function CaptureScreen({
         {recent.length > 0 || queue.length > 0 ? (
           <View style={s.recentHead}>
             <Text style={s.recentHeadTitle}>最近记录</Text>
-            <Text style={s.recentHeadSub}>
-              {recent.length + queue.length} 条
-            </Text>
+            <Text style={s.recentHeadSub}>{recent.length + queue.length} 条</Text>
           </View>
         ) : null}
         {recent.map((f) => (
@@ -621,7 +622,10 @@ export default function CaptureScreen({
             onPress={() => setSelectedFrag(f)}
           >
             {f.kind === 'image' && typeof f.meta?.img === 'string' && (
-              <TouchableOpacity activeOpacity={0.85} onPress={() => setViewerUri(fileUrl(f.meta.img as string))}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => setViewerUri(fileUrl(f.meta.img as string))}
+              >
                 <Image source={{ uri: fileUrl(f.meta.img) }} style={s.bubbleImg} />
               </TouchableOpacity>
             )}
@@ -629,7 +633,7 @@ export default function CaptureScreen({
               <VoicePlayer src={fileUrl(f.meta.audio)} />
             )}
             {f.kind === 'file' ? <FileAttachment meta={f.meta} /> : null}
-            {f.kind === 'link' ? <LinkAttachment meta={f.meta} /> : null}
+            {f.meta?.link ? <LinkAttachment meta={f.meta} /> : null}
             <View style={s.bubble}>
               <Text style={s.bubbleText}>{f.content}</Text>
             </View>
@@ -653,10 +657,7 @@ export default function CaptureScreen({
         {queue.map((p) => (
           <View key={p.id} style={s.bubbleWrap}>
             {p.kind === 'image' && p.uri ? (
-              <TouchableOpacity
-                activeOpacity={0.85}
-                onPress={() => setViewerUri(p.uri ?? null)}
-              >
+              <TouchableOpacity activeOpacity={0.85} onPress={() => setViewerUri(p.uri ?? null)}>
                 <Image source={{ uri: p.uri }} style={s.bubbleImg} />
               </TouchableOpacity>
             ) : null}
@@ -688,22 +689,12 @@ export default function CaptureScreen({
               </View>
             ) : null}
             <View style={s.bubbleMeta}>
-              <View
-                style={[
-                  s.dot,
-                  { backgroundColor: p.last_error ? T.danger : T.warning },
-                ]}
-              />
+              <View style={[s.dot, { backgroundColor: p.last_error ? T.danger : T.warning }]} />
               <Text
-                style={[
-                  s.bubbleMetaText,
-                  !!p.last_error && { color: T.danger },
-                ]}
+                style={[s.bubbleMetaText, !!p.last_error && { color: T.danger }]}
                 numberOfLines={2}
               >
-                {p.last_error
-                  ? `同步失败：${p.last_error}`
-                  : '待同步 · 联网后自动发送'}
+                {p.last_error ? `同步失败：${p.last_error}` : '待同步 · 联网后自动发送'}
               </Text>
               {p.last_error ? (
                 <>
@@ -818,19 +809,14 @@ export default function CaptureScreen({
                 ? ({
                     rows: Math.min(
                       5,
-                      Math.max(
-                        1,
-                        text.split('\n').length + Math.floor(text.length / 16),
-                      ),
+                      Math.max(1, text.split('\n').length + Math.floor(text.length / 16)),
                     ),
                   } as object)
                 : {})}
               style={[
                 s.inputPillText,
                 { textAlignVertical: text.includes('\n') ? 'top' : 'center' },
-                Platform.OS === 'web'
-                  ? ({ outlineStyle: 'none', resize: 'none' } as object)
-                  : null,
+                Platform.OS === 'web' ? ({ outlineStyle: 'none', resize: 'none' } as object) : null,
               ]}
               placeholder=""
               value={text}
@@ -856,7 +842,11 @@ export default function CaptureScreen({
             {!inputFocused && !text ? (
               <View
                 {...panResponder.panHandlers}
-                style={[s.inputOverlay, recording && s.inputOverlayRec, recCancel && s.inputOverlayCancel]}
+                style={[
+                  s.inputOverlay,
+                  recording && s.inputOverlayRec,
+                  recCancel && s.inputOverlayCancel,
+                ]}
               >
                 {recording && !recCancel ? (
                   <View style={s.recWave}>
@@ -866,7 +856,11 @@ export default function CaptureScreen({
                         style={[
                           s.recWaveBar,
                           {
-                            height: 4 + Math.round(12 * recLevel * factor * (0.8 + 0.2 * Math.sin(recSeconds + i))),
+                            height:
+                              4 +
+                              Math.round(
+                                12 * recLevel * factor * (0.8 + 0.2 * Math.sin(recSeconds + i)),
+                              ),
                           },
                         ]}
                       />
@@ -935,4 +929,3 @@ export default function CaptureScreen({
     </KeyboardAvoidingView>
   );
 }
-

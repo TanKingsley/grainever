@@ -15,6 +15,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/topics/summaries", get(list_summaries))
         .route("/api/v1/topics/summarize", post(summarize_topic))
         .route("/api/v1/topics/merge", post(merge_topics))
+        .route("/api/v1/topics/merge-suggestions", post(merge_suggestions))
 }
 
 async fn list_summaries(
@@ -115,6 +116,7 @@ async fn summarize_topic(
     .fetch_one(&state.pool)
     .await?;
 
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(serde_json::json!({
         "topic": topic,
         "summary": summary.trim(),
@@ -140,6 +142,46 @@ pub async fn canonical_topic(state: &AppState, user_id: Uuid, topic: &str) -> St
     .ok()
     .flatten()
     .unwrap_or_else(|| trimmed.to_string())
+}
+
+/// AI 主题聚类建议：返回当前主题里明显同义/可合并的主题对
+async fn merge_suggestions(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let llm_arc = state.llm_for(user_id).await;
+    let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) else {
+        return Err(AppError::BadRequest("未配置对话模型，无法生成主题合并建议".into()));
+    };
+    let rows = sqlx::query(
+        "SELECT topic, count(*)::bigint AS n FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
+           AND topic IS NOT NULL AND btrim(topic) <> ''
+         GROUP BY topic
+         ORDER BY n DESC, topic ASC
+         LIMIT 80",
+    )
+    .bind(user_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let topics: Vec<(String, i64)> = rows
+        .iter()
+        .map(|r| (r.get::<String, _>("topic"), r.get::<i64, _>("n")))
+        .collect();
+    if topics.len() < 2 {
+        return Ok(Json(serde_json::json!({ "merges": [] })));
+    }
+    let merges = llm
+        .suggest_topic_merges(&topics)
+        .await
+        .map_err(AppError::Internal)?;
+    let list: Vec<serde_json::Value> = merges
+        .into_iter()
+        .map(|(source, target, reason)| {
+            serde_json::json!({ "source": source, "target": target, "reason": reason })
+        })
+        .collect();
+    Ok(Json(serde_json::json!({ "merges": list })))
 }
 
 #[derive(Deserialize)]
@@ -219,6 +261,7 @@ async fn merge_topics(
         target,
         moved
     );
+    crate::routes::sync::broadcast_reload(&state, user_id);
     Ok(Json(serde_json::json!({
         "ok": true,
         "source": source,

@@ -133,6 +133,88 @@ async fn list_fragments(
 }
 
 
+/// 从正文中提取 http/https 链接（不抓取、不解析页面，仅保留原链接用于单独展示）
+fn extract_http_urls(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < lower.len() {
+        let rest = &lower[i..];
+        let scheme_len = if rest.starts_with("https://") {
+            8
+        } else if rest.starts_with("http://") {
+            7
+        } else {
+            0
+        };
+        if scheme_len > 0 {
+            let prev_ok = lower[..i]
+                .chars()
+                .last()
+                .map(|c| !c.is_ascii_alphanumeric())
+                .unwrap_or(true);
+            if prev_ok {
+                let mut j = i + scheme_len;
+                while j < text.len() {
+                    let ch = text[j..].chars().next().unwrap();
+                    if ch.is_ascii_whitespace()
+                        || !ch.is_ascii()
+                        || matches!(ch, '<' | '>' | '"' | '\'' | '`')
+                    {
+                        break;
+                    }
+                    j += ch.len_utf8();
+                }
+                let mut url = &text[i..j];
+                while url.ends_with(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}')) {
+                    url = &url[..url.len() - 1];
+                }
+                if url.len() > scheme_len && !out.iter().any(|u| u == url) {
+                    out.push(url.to_string());
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().unwrap().len_utf8();
+    }
+    out.truncate(10);
+    out
+}
+
+fn link_preview_entry(url: &str) -> serde_json::Value {
+    let domain = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    serde_json::json!({ "url": url, "domain": domain, "title": domain })
+}
+
+/// 给正文类碎片补充链接元数据（不触发网页抓取/解析）
+pub fn attach_text_links(meta: &mut serde_json::Value, text: &str) {
+    let urls = extract_http_urls(text);
+    if urls.is_empty() {
+        return;
+    }
+    if !meta.is_object() {
+        *meta = serde_json::json!({});
+    }
+    let Some(obj) = meta.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("link") {
+        obj.insert("link".into(), link_preview_entry(&urls[0]));
+    }
+    if !obj.contains_key("links") {
+        let list: Vec<serde_json::Value> = urls.iter().map(|u| link_preview_entry(u)).collect();
+        obj.insert("links".into(), serde_json::Value::Array(list));
+    }
+}
+
 /// 高信号敏感词规则（本地检测，与前端保持一致；命中即自动按私密处理，不调用模型）
 pub fn detect_sensitive_keyword(text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
@@ -204,6 +286,11 @@ async fn create_fragment(
         tracing::info!("[隐私] 命中敏感词规则，自动设为私密 user={} keyword={}", user_id, kw);
     }
 
+    // 混合正文中的链接：保留完整正文与链接，仅提取展示元数据，不自动抓取解析
+    if !is_private && body.kind == "text" {
+        attach_text_links(&mut meta, &format!("{} {}", body.content, raw_text));
+    }
+
     // 私密内容在入库前对敏感字段做字段级加密；返回给客户端前解密
     let stored_raw = if is_private { encrypt_text(&state.cipher, &raw_text) } else { raw_text.clone() };
     let stored_content = if is_private {
@@ -251,6 +338,15 @@ async fn create_fragment(
         project_id = Some(
             crate::routes::projects::resolve_or_create_by_name(&state, user_id, pname).await?,
         );
+    }
+    // 已有项目优先：正文明确出现项目名/别名时直接归属
+    if project_id.is_none() && !is_private && body.kind != "link" && body.kind != "file" {
+        if let Some((pid, _)) =
+            crate::processor::match_project_in_text(&state, user_id, &format!("{} {}", body.content, raw_text))
+                .await
+        {
+            project_id = Some(pid);
+        }
     }
 
     // 先瞬时落库（status=processing），AI 理解放到后台异步执行，不阻塞用户
@@ -347,9 +443,14 @@ async fn update_fragment(
         None => cur.project_id,
     };
     let mut new_meta = cur.meta.clone();
-    if body.project_id.is_some() {
+    if let Some(pid_opt) = &body.project_id {
         if let Some(obj) = new_meta.as_object_mut() {
             obj.remove("project_suggestion");
+            if pid_opt.is_none() {
+                obj.insert("project_manual_unassigned".into(), serde_json::json!(true));
+            } else {
+                obj.remove("project_manual_unassigned");
+            }
         }
     }
 
@@ -388,6 +489,13 @@ async fn update_fragment(
     } else {
         cur.summary.clone()
     };
+    if text_changed && !new_is_private && cur.kind == "text" {
+        if let Some(obj) = new_meta.as_object_mut() {
+            obj.remove("link");
+            obj.remove("links");
+        }
+        attach_text_links(&mut new_meta, &format!("{} {}", new_content, new_raw));
+    }
 
     // 入库形态：私密切换为密文，取消私密切回明文
     let (stored_content, stored_raw, stored_summary, stored_meta) = if new_is_private {
@@ -626,10 +734,17 @@ async fn weekly_summary(
 }
 
 
-/// 重新转写历史占位语音（仅普通碎片，不含私密；需要已配置 ASR）
+#[derive(Deserialize, Default)]
+struct RetranscribeVoiceReq {
+    /// 可选：只重新转写指定碎片；不传则批量处理历史占位语音
+    id: Option<Uuid>,
+}
+
+/// 重新转写语音（单条或历史占位批量；仅普通碎片，不含私密；需要已配置 ASR）
 async fn retranscribe_voice(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    body: Option<Json<RetranscribeVoiceReq>>,
 ) -> AppResult<Json<serde_json::Value>> {
     let has_asr = state
         .llm_for(user_id)
@@ -642,17 +757,32 @@ async fn retranscribe_voice(
             "请先配置并保存语音识别（ASR）模型后再重新转写".into(),
         ));
     }
-    let ids: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND kind = 'voice'
-           AND meta ? 'audioKey'
-           AND (content LIKE '%待配置 ASR 转写%' OR content LIKE '%正在转写语音%' OR content LIKE '%语音已保存%')
-         ORDER BY created_at DESC
-         LIMIT 50",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await?;
+    let single_id = body.and_then(|Json(b)| b.id);
+    let ids: Vec<Uuid> = if let Some(id) = single_id {
+        sqlx::query_scalar(
+            "SELECT id FROM fragments
+             WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL AND is_private = FALSE
+               AND kind = 'voice' AND meta ? 'audioKey'",
+        )
+        .bind(id)
+        .bind(user_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .into_iter()
+        .collect()
+    } else {
+        sqlx::query_scalar(
+            "SELECT id FROM fragments
+             WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE AND kind = 'voice'
+               AND meta ? 'audioKey'
+               AND (content LIKE '%待配置 ASR 转写%' OR content LIKE '%正在转写语音%' OR content LIKE '%语音已保存%')
+             ORDER BY created_at DESC
+             LIMIT 50",
+        )
+        .bind(user_id)
+        .fetch_all(&state.pool)
+        .await?
+    };
     let mut queued = 0usize;
     for id in ids {
         let updated = sqlx::query(

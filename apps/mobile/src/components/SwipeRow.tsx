@@ -42,9 +42,7 @@ export default function SwipeRow({
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, g) =>
-          !disabled &&
-          Math.abs(g.dx) > 12 &&
-          Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+          !disabled && Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
         onPanResponderMove: (_, g) => {
           const base = openRef.current ? -84 : 0;
           translateX.setValue(Math.max(-96, Math.min(0, base + g.dx)));
@@ -56,6 +54,7 @@ export default function SwipeRow({
         },
         onPanResponderTerminate: () => close(),
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [disabled, translateX],
   );
 
