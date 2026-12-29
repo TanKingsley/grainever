@@ -91,6 +91,29 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up 
 
 > 注意：数据库用户 `grainever` 需要权限执行 `CREATE EXTENSION`（compose 默认创建的 POSTGRES_USER 为超级用户，可直接创建）。若使用外部托管 PostgreSQL 且无权限安装扩展，服务端会自动回退数组方案，不影响使用。
 
+## GitHub Actions 自动构建与自动部署（可选）
+
+推送 `v*` tag 时，`Build Desktop Installers` workflow 会构建 macOS / Windows / Linux 三平台桌面端，生成 Release，并在配置了部署 Secrets 时自动把安装包和自动更新文件上传到服务器：
+
+在 GitHub 仓库 **Settings → Secrets and variables → Actions** 配置：
+
+| Secret | 必填 | 说明 |
+|---|---|---|
+| `DEPLOY_HOST` | 是 | 服务器 IP 或域名 |
+| `DEPLOY_USER` | 是 | SSH 用户，例如 `root` |
+| `DEPLOY_SSH_KEY` | 是 | SSH 私钥内容（需把对应公钥加入服务器 `~/.ssh/authorized_keys`） |
+| `DEPLOY_PORT` | 否 | SSH 端口，默认 `22` |
+| `DEPLOY_PATH` | 否 | 服务器部署目录，默认 `/opt/GrainEver` |
+
+配置后每次 tag 构建会：
+
+1. 只打包最终安装包与更新产物（不再上传 `.app` / AppDir 等大目录），artifact 和 Release Assets 下载会快很多；
+2. 自动运行 `scripts/generate-update-manifest.mjs` 生成 `latest.json`；
+3. 通过 SSH 把 `.dmg / .exe / .deb / .AppImage` 上传到 `$DEPLOY_PATH/downloads/`；
+4. 把 `latest.json` 和所有带 `.sig` 签名的更新产物（`.app.tar.gz`、`*.zip`、AppImage 相关包等）上传到 `$DEPLOY_PATH/downloads/updates/`。
+
+未配置 `DEPLOY_HOST` 时该 deploy job 会自动跳过，不影响普通构建。Android APK 仍由 EAS 构建，需要单独上传。服务端镜像（`grainever-server`）仍可按原来的方式更新；如需也可以在 Actions 中构建并推送 GHCR 后让服务器直接 `docker compose pull server`。
+
 ## 备份
 
 ```bash

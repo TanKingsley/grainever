@@ -82,8 +82,10 @@ jobs:
           dir=target/release/bundle/macos
           if [ -f "$dir/GrainEver.app.tar.gz" ]; then
             arch=$(uname -m)
-            mv "$dir/GrainEver.app.tar.gz" "$dir/GrainEver_${arch}.app.tar.gz"
-            mv "$dir/GrainEver.app.tar.gz.sig" "$dir/GrainEver_${arch}.app.tar.gz.sig"
+            [ "$arch" = "arm64" ] && arch=aarch64
+            ver=$(node -p "require('./apps/desktop/src-tauri/tauri.conf.json').version")
+            mv "$dir/GrainEver.app.tar.gz" "$dir/GrainEver_${ver}_${arch}.app.tar.gz"
+            mv "$dir/GrainEver.app.tar.gz.sig" "$dir/GrainEver_${ver}_${arch}.app.tar.gz.sig"
             ls -lh "$dir"
           fi
 
@@ -91,8 +93,22 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: grainever-${{ matrix.platform }}
-          path: target/release/bundle/**
           if-no-files-found: error
+          # 只上传最终安装包与更新产物，排除 .app / AppDir 等体积很大的中间目录
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/macos/*.app.tar.gz
+            target/release/bundle/macos/*.app.tar.gz.sig
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/*.exe.sig
+            target/release/bundle/nsis/*.zip
+            target/release/bundle/nsis/*.zip.sig
+            target/release/bundle/nsis/*.sig
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            target/release/bundle/appimage/*.AppImage.tar.gz
+            target/release/bundle/appimage/*.AppImage.tar.gz.sig
+            target/release/bundle/appimage/*.sig
 
   release:
     needs: build
@@ -120,3 +136,77 @@ jobs:
             dist/**/*.tar.gz
             dist/**/*.zip
             dist/**/latest.json
+
+
+  deploy:
+    needs: [build, release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - name: Skip notice when deploy secrets are not configured
+        if: env.DEPLOY_HOST == ''
+        run: echo "未配置 DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY，跳过自动部署到服务器"
+
+      - uses: actions/download-artifact@v4
+        if: env.DEPLOY_HOST != ''
+        with:
+          path: dist
+          merge-multiple: true
+          pattern: grainever-*
+
+      - name: Prepare updater manifest
+        if: env.DEPLOY_HOST != ''
+        run: node scripts/generate-update-manifest.mjs dist "${GITHUB_REF_NAME#v}" "https://grainever.huggingbe.cn/downloads/updates"
+
+      - name: Upload artifacts to server
+        if: env.DEPLOY_HOST != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          port="${DEPLOY_PORT:-22}"
+          remote_path="${DEPLOY_PATH:-/opt/GrainEver}"
+          remote_path="${remote_path%/}"
+          ssh-keyscan -p "$port" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+
+          ssh -i ~/.ssh/deploy_key -p "$port" -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "mkdir -p '$remote_path/downloads' '$remote_path/downloads/updates'"
+
+          rm -rf stage
+          mkdir -p stage/downloads stage/updates
+
+          # 安装包：官网下载目录
+          find dist -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) \
+            -exec cp -f {} stage/downloads/ \;
+
+          # 自动更新：latest.json + 所有有 .sig 签名的更新产物
+          if [ -f dist/latest.json ]; then
+            cp -f dist/latest.json stage/updates/
+          else
+            echo "::warning::未生成 latest.json（可能未配置 TAURI_SIGNING_PRIVATE_KEY），本次只上传安装包"
+          fi
+          while IFS= read -r sig; do
+            base="${sig%.sig}"
+            cp -f "$sig" stage/updates/
+            if [ -f "$base" ]; then
+              cp -f "$base" stage/updates/
+            fi
+          done < <(find dist -type f -name '*.sig')
+
+          if [ -n "$(ls -A stage/downloads 2>/dev/null)" ]; then
+            scp -i ~/.ssh/deploy_key -P "$port" -o StrictHostKeyChecking=yes \
+              stage/downloads/* "$DEPLOY_USER@$DEPLOY_HOST:$remote_path/downloads/"
+          fi
+          if [ -n "$(ls -A stage/updates 2>/dev/null)" ]; then
+            scp -i ~/.ssh/deploy_key -P "$port" -o StrictHostKeyChecking=yes \
+              stage/updates/* "$DEPLOY_USER@$DEPLOY_HOST:$remote_path/downloads/updates/"
+          fi
+          echo "已上传到 $DEPLOY_HOST:$remote_path/downloads 与 updates"
