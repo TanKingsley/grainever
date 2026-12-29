@@ -4,13 +4,14 @@ import {
   Pressable,
   RefreshControl,
   ScrollView,
+  Share,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import type { Category, Fragment } from '@grainever/core';
-import { api, type ReviewItem, type WeeklyReport } from '../api';
+import { api, getApiBase, type ReviewItem, type WeeklyReport } from '../api';
 import { WEEKDAYS } from '../format';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
@@ -243,6 +244,16 @@ export function ReportScreen({
     }
   };
 
+  const shareReport = () => {
+    if (!selected) return;
+    const url = `${getApiBase()}/r/${selected.id}`;
+    void Share.share({
+      title: '拾穗沉淀报告',
+      message: `拾穗 · ${reportType === 'daily' ? '每日' : '每周'}沉淀报告\n${url}`,
+      url,
+    }).catch(() => undefined);
+  };
+
   const selected =
     reports.find((r) => r.id === selectedId) ??
     reports.find((r) => r.week_start === currentStart) ??
@@ -324,15 +335,22 @@ export function ReportScreen({
                   : '每周一份本周沉淀报告'}
             </Text>
           </View>
-          <TouchableOpacity
-            style={[s.ghostBtn, busy && { opacity: 0.5 }]}
-            disabled={busy}
-            onPress={() => void generate()}
-          >
-            <Text style={s.ghostBtnText}>
-              {busy ? '生成中…' : selected ? '重新生成' : '生成报告'}
-            </Text>
-          </TouchableOpacity>
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+            {selected ? (
+              <TouchableOpacity style={s.ghostBtn} onPress={shareReport}>
+                <Text style={s.ghostBtnText}>分享</Text>
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              style={[s.ghostBtn, busy && { opacity: 0.5 }]}
+              disabled={busy}
+              onPress={() => void generate()}
+            >
+              <Text style={s.ghostBtnText}>
+                {busy ? '生成中…' : selected ? '重新生成' : '生成报告'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
 
         <View style={s.segTabs}>

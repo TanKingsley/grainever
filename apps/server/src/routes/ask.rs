@@ -971,7 +971,7 @@ async fn generate_report(
     }
 }
 
-/// 公开分享页：GET /r/{id} 返回某份周报的完整 HTML（无需登录，uuid 不可枚举，供邮件/飞书/钉钉/微信等推送链接使用）
+/// 公开分享页：GET /r/{id} 返回某份报告的完整 HTML（无需登录，uuid 不可枚举，供分享/推送使用）
 pub async fn public_report(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
@@ -984,10 +984,6 @@ pub async fn public_report(
     .await?
     .ok_or(AppError::NotFound)?;
     let summary: serde_json::Value = row.get("summary");
-    let body = weekly::sanitize_report_html(summary["html"].as_str().unwrap_or(""));
-    if body.is_empty() {
-        return Err(AppError::NotFound);
-    }
     let period_type: String = row.get("period_type");
     let is_daily = period_type == "daily";
     let week_start: NaiveDate = row.get("week_start");
@@ -1004,42 +1000,197 @@ pub async fn public_report(
         format!("{} — {}", week_start, week_end)
     };
     let report_title = if is_daily { "每日沉淀报告" } else { "每周沉淀报告" };
+
+    fn esc(v: &str) -> String {
+        v.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+    fn text_of(v: Option<&serde_json::Value>) -> String {
+        v.and_then(|x| x.as_str()).unwrap_or("").trim().to_string()
+    }
+
+    let digest = summary.get("digest").filter(|d| d.is_object());
+    let lead = text_of(digest.and_then(|d| d.get("lead")));
+    let paragraphs: Vec<String> = digest
+        .and_then(|d| d.get("paragraphs"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    let actions: Vec<String> = digest
+        .and_then(|d| d.get("actions"))
+        .and_then(|v| v.as_array())
+        .map(|arr| arr.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    let total = summary.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
+    let delta_label = text_of(summary.get("delta_label"));
+    let themes: Vec<(String, u64)> = summary
+        .get("themes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let topic = text_of(t.get("topic"));
+                    if topic.is_empty() { None } else { Some((topic, t.get("count").and_then(|c| c.as_u64()).unwrap_or(0))) }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let todos: Vec<String> = summary
+        .get("todos")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    if t.get("done").and_then(|x| x.as_bool()).unwrap_or(false) {
+                        return None;
+                    }
+                    let content = text_of(t.get("content"));
+                    if content.is_empty() { None } else { Some(content) }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let forgot = summary
+        .get("forgot")
+        .and_then(|f| f.get("content"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let sources: Vec<(u64, String)> = summary
+        .get("sources")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let n = s.get("ref").and_then(|x| x.as_u64())?;
+                    let title = s
+                        .get("summary")
+                        .and_then(|x| x.as_str())
+                        .or_else(|| s.get("topic").and_then(|x| x.as_str()))
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if title.is_empty() { None } else { Some((n, title)) }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut body_html = String::new();
+    if !lead.is_empty() || !paragraphs.is_empty() {
+        body_html.push_str("<section class=\"mg-hero\">");
+        if total > 0 {
+            body_html.push_str(&format!(
+                "<aside class=\"mg-kpi\"><div class=\"mg-num\">{total:02}</div><div class=\"mg-kpi-label\">{}新增碎片</div>{}</aside>",
+                if is_daily { "当日" } else { "本周" },
+                if delta_label.is_empty() { String::new() } else { format!("<span class=\"mg-delta\">{}</span>", esc(&delta_label)) }
+            ));
+        }
+        body_html.push_str("<div class=\"mg-prose\">");
+        if !lead.is_empty() {
+            body_html.push_str(&format!("<p class=\"mg-lead\">{}</p>", esc(&lead)));
+        }
+        for para in &paragraphs {
+            body_html.push_str(&format!("<p class=\"mg-para\">{}</p>", esc(para)));
+        }
+        body_html.push_str("</div></section>");
+        if !actions.is_empty() {
+            body_html.push_str("<section class=\"mg-section\"><h2>脉络与动作</h2><ul class=\"mg-actions\">");
+            for a in &actions {
+                body_html.push_str(&format!("<li>{}</li>", esc(a)));
+            }
+            body_html.push_str("</ul></section>");
+        }
+    } else {
+        // 旧报告 / 规则模板回退到原始 HTML 模板
+        let old = weekly::sanitize_report_html(summary["html"].as_str().unwrap_or(""));
+        body_html.push_str(&format!("<section class=\"mg-legacy\">{old}</section>"));
+    }
+
+    if !themes.is_empty() {
+        body_html.push_str("<section class=\"mg-section\"><h2>主题索引</h2><div class=\"mg-tags\">");
+        for (topic, count) in &themes {
+            body_html.push_str(&format!("<span>#{} <em>×{}</em></span>", esc(topic), count));
+        }
+        body_html.push_str("</div></section>");
+    }
+    if !todos.is_empty() {
+        body_html.push_str("<section class=\"mg-section\"><h2>待办与下一步</h2><ul class=\"mg-todos\">");
+        for t in &todos {
+            body_html.push_str(&format!("<li>{}</li>", esc(t)));
+        }
+        body_html.push_str("</ul></section>");
+    }
+    if !forgot.is_empty() {
+        body_html.push_str(&format!(
+            "<section class=\"mg-section\"><h2>你可能忘了</h2><blockquote class=\"mg-forgot\">「{}」</blockquote></section>",
+            esc(&forgot)
+        ));
+    }
+    if !sources.is_empty() {
+        body_html.push_str("<section class=\"mg-section mg-sources\"><h2>来源碎片</h2><ol>");
+        for (n, title) in &sources {
+            body_html.push_str(&format!("<li value=\"{}\">{}</li>", n, esc(title)));
+        }
+        body_html.push_str("</ol></section>");
+    }
+    if body_html.is_empty() {
+        return Err(AppError::NotFound);
+    }
+
     let page_title = format!("拾穗 · {}（{}）", report_title, period_text);
     let page = format!(
         r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>{page_title}</title>
 <style>
-  body{{margin:0;background:#F3EFE6;padding:28px 14px;color:#1F2421;font-family:'Inter','PingFang SC',-apple-system,sans-serif}}
-  .mono-wrap{{max-width:860px;margin:0 auto;background:#FBF8F1;border:1px solid rgba(31,36,33,.14);border-radius:6px;padding:34px clamp(18px,3.2vw,46px) 26px;box-shadow:0 18px 46px -18px rgba(31,36,33,.22);position:relative;overflow:hidden;box-sizing:border-box}}
+  :root{{--paper:#F6F2E9;--ink:#1F2421;--ink2:#55605A;--ink3:#8A918C;--line:rgba(31,36,33,.14);--seal:#A8382B;--pine:#33604F}}
+  *{{box-sizing:border-box}}
+  body{{margin:0;background:#F3EFE6;padding:28px 14px 46px;color:var(--ink);font-family:'Inter','PingFang SC',-apple-system,sans-serif;line-height:1.75}}
+  .mono-wrap{{max-width:980px;margin:0 auto;background:var(--paper);border:1px solid var(--line);border-radius:4px;padding:44px clamp(20px,4vw,54px) 28px;box-shadow:0 24px 60px -28px rgba(31,36,33,.24);position:relative;overflow:hidden}}
   .mono-wrap::before{{content:'';position:absolute;inset:0;background-image:radial-gradient(rgba(31,36,33,.035) 1px,transparent 1px);background-size:18px 18px;pointer-events:none}}
   .mono-wrap>*{{position:relative}}
-  .mono-kicker{{display:flex;justify-content:space-between;font-family:'JetBrains Mono','SF Mono',monospace;font-size:10px;letter-spacing:2.2px;text-transform:uppercase;color:#8A918C}}
-  .mono-title-row{{display:flex;align-items:center;gap:16px;margin-top:10px}}
-  .mono-title{{flex:1;margin:0;font-family:'Noto Serif SC','Songti SC',Georgia,serif;font-size:clamp(24px,3.4vw,34px);font-weight:700;letter-spacing:2px}}
-  .mono-seal{{width:46px;height:46px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;border:2px solid #A8382B;border-radius:6px;color:#A8382B;font-family:'Songti SC',Georgia,serif;font-size:14px;font-weight:700;line-height:1.05;transform:rotate(-4deg);opacity:.88;box-shadow:inset 0 0 0 2px rgba(168,56,43,.14)}}
-  .mono-meta{{display:flex;justify-content:space-between;margin-top:10px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:11px;color:#58605B;letter-spacing:.4px}}
-  .mono-rule{{height:3px;margin-top:12px;border-top:1px solid rgba(31,36,33,.5);border-bottom:1px solid rgba(31,36,33,.22)}}
-  .mono-body{{margin-top:20px;font-size:13.5px}}
-  .mono-body>div{{max-width:100%!important;width:100%!important;margin:0!important;box-sizing:border-box}}
-  .mono-body img{{max-width:100%;height:auto}}
-  .mono-foot{{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:24px;padding-top:11px;border-top:1px solid rgba(31,36,33,.18);font-family:'JetBrains Mono','SF Mono',monospace;font-size:9.5px;letter-spacing:1.2px;color:#8A918C;text-transform:uppercase}}
+  .mono-kicker{{display:flex;justify-content:space-between;gap:12px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:10px;letter-spacing:1.8px;text-transform:uppercase;color:var(--ink3)}}
+  .mono-title-row{{display:flex;align-items:center;gap:16px;margin-top:10px;padding-bottom:18px;border-bottom:1.5px solid var(--ink)}}
+  .mono-title{{flex:1;margin:0;font-family:'Noto Serif SC','Songti SC',Georgia,serif;font-size:clamp(26px,3.6vw,36px);font-weight:700;letter-spacing:2px}}
+  .mono-right{{text-align:right;flex-shrink:0}}
+  .mono-period{{display:block;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--ink2);margin-bottom:8px}}
+  .mono-seal{{display:inline-flex;width:44px;height:44px;align-items:center;justify-content:center;border:2px solid var(--seal);border-radius:5px;color:var(--seal);font-family:'Songti SC',serif;font-size:13px;font-weight:700;letter-spacing:1px;transform:rotate(-4deg);opacity:.88}}
+  .mg-hero{{display:grid;grid-template-columns:170px minmax(0,1fr);gap:38px;margin-top:28px;padding-bottom:24px;border-bottom:1px solid var(--line)}}
+  .mg-kpi-label{{margin-top:10px;font-size:12px;letter-spacing:1px;color:var(--ink2)}}
+  .mg-num{{font-family:'Noto Serif SC','Songti SC',Georgia,serif;font-size:clamp(52px,7vw,72px);line-height:.95;font-weight:500}}
+  .mg-delta{{display:inline-block;margin-top:10px;padding:3px 7px;border:1px solid rgba(51,96,79,.25);border-radius:3px;font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--pine);background:rgba(51,96,79,.05)}}
+  .mg-prose{{min-width:0}}
+  .mg-lead{{margin:0 0 14px;font-family:'Noto Serif SC','Songti SC',Georgia,serif;font-size:clamp(18px,2.2vw,22px);line-height:1.7;font-weight:600}}
+  .mg-para{{margin:0 0 12px;font-size:14px;color:var(--ink2);line-height:1.9}}
+  .mg-section{{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}}
+  .mg-section h2{{margin:0 0 12px;font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:1.8px;text-transform:uppercase;color:var(--ink3);font-weight:600}}
+  .mg-actions,.mg-todos{{margin:0;padding-left:20px;font-size:13.5px;color:var(--ink2);line-height:1.9}}
+  .mg-tags{{display:flex;flex-wrap:wrap;gap:8px}}
+  .mg-tags span{{padding:4px 9px;border:1px solid var(--line);border-radius:3px;font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--ink2)}}
+  .mg-tags em{{font-style:normal;color:var(--ink3);margin-left:4px}}
+  .mg-forgot{{margin:0;padding:12px 16px;border-left:3px solid var(--seal);background:rgba(168,56,43,.05);font-family:'Songti SC',serif;font-size:14px;line-height:1.9}}
+  .mg-sources ol{{margin:0;padding-left:22px;font-size:12px;color:var(--ink3);line-height:1.8}}
+  .mono-foot{{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:28px;padding-top:12px;border-top:1px solid var(--line);font-family:'JetBrains Mono',monospace;font-size:9.5px;letter-spacing:1.2px;color:var(--ink3);text-transform:uppercase}}
+  @media (max-width:720px){{.mg-hero{{grid-template-columns:1fr;gap:18px}}.mono-title-row{{align-items:flex-start}}.mono-right{{text-align:left}}}}
+  @media print{{body{{background:#fff;padding:0}}.mono-wrap{{box-shadow:none;border:none;max-width:none;padding:0}}}}
 </style></head><body>
 <div class="mono-wrap">
   <header>
     <div class="mono-kicker"><span>拾穗 · 沉淀报告</span><span>{kind_en}</span></div>
-    <div class="mono-title-row"><h1 class="mono-title">{report_title}</h1><div class="mono-seal"><span>拾</span><span>穗</span></div></div>
-    <div class="mono-meta"><span>{period_text}</span><span>{archive_no}</span></div>
-    <div class="mono-rule"></div>
+    <div class="mono-title-row"><h1 class="mono-title">{report_title}</h1><div class="mono-right"><span class="mono-period">{period_text}</span><span class="mono-seal">拾穗</span></div></div>
   </header>
-  <div class="mono-body">{body}</div>
+  {body}
   <footer class="mono-foot"><span>GRAINEVER ARCHIVE</span><span>{archive_no}</span><span>{generated} 生成</span></footer>
 </div>
 </body></html>"#,
-        page_title = page_title,
+        page_title = esc(&page_title),
         kind_en = if is_daily { "DAILY ARCHIVE" } else { "WEEKLY ARCHIVE" },
-        report_title = report_title,
-        period_text = period_text,
-        archive_no = archive_no,
-        body = body,
+        report_title = esc(report_title),
+        period_text = esc(&period_text),
+        body = body_html,
+        archive_no = esc(&archive_no),
         generated = generated_at.format("%Y-%m-%d %H:%M"),
     );
     Ok(Html(page))

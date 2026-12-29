@@ -1,11 +1,24 @@
 import { useEffect, useState } from 'react';
-import { api, fileUrl, getApiBase, type MeResponse, type PushResult, type ReviewDigest, type WeeklyReport } from '../lib/api';
+import {
+  api,
+  fileUrl,
+  getApiBase,
+  type MeResponse,
+  type PushResult,
+  type ReviewDigest,
+  type WeeklyReport,
+} from '../lib/api';
 import { Icon } from './Icon';
 import { fmtDate, fmtTime } from './ui';
 import ReportPoster from './ReportPoster';
 import ReviewCard from './ReviewCard';
 
-const CHANNEL_LABEL: Record<string, string> = { feishu: '飞书', dingtalk: '钉钉', wecom: '企业微信', email: '邮箱' };
+const CHANNEL_LABEL: Record<string, string> = {
+  feishu: '飞书',
+  dingtalk: '钉钉',
+  wecom: '企业微信',
+  email: '邮箱',
+};
 
 export default function WeeklyView({
   me,
@@ -32,9 +45,15 @@ export default function WeeklyView({
   const fmtDateStr = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const today = new Date();
   // 日报：报告的是「昨天」的完整一天；周报：本周一
-  const yesterdayStr = fmtDateStr(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1));
+  const yesterdayStr = fmtDateStr(
+    new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1),
+  );
   const mondayStr = (() => {
-    const mon = new Date(today.getFullYear(), today.getMonth(), today.getDate() - ((today.getDay() + 6) % 7));
+    const mon = new Date(
+      today.getFullYear(),
+      today.getMonth(),
+      today.getDate() - ((today.getDay() + 6) % 7),
+    );
     return fmtDateStr(mon);
   })();
   const currentStart = reportType === 'daily' ? yesterdayStr : mondayStr;
@@ -63,7 +82,9 @@ export default function WeeklyView({
       try {
         const list = (await api.listReports(reportType))
           .filter((r) => (r.period_type ?? 'weekly') === reportType)
-          .filter((r) => Number((r.summary as Record<string, unknown> | undefined)?.total ?? 1) > 0);
+          .filter(
+            (r) => Number((r.summary as Record<string, unknown> | undefined)?.total ?? 1) > 0,
+          );
         setReports(list);
         setSelectedId((prev) => {
           if (prev && list.some((r) => r.id === prev)) return prev;
@@ -86,7 +107,6 @@ export default function WeeklyView({
     setNotice('');
     void load(reportType);
   }, [reportType]);
-
 
   const regenerate = async () => {
     if (generating) return;
@@ -187,14 +207,29 @@ export default function WeeklyView({
         </div>
 
         <div className="report-tabs" style={{ marginLeft: 'auto' }}>
-          <span className={reportType === 'daily' ? 'on' : ''} onClick={() => setReportType('daily')}>
+          <span
+            className={reportType === 'daily' ? 'on' : ''}
+            onClick={() => setReportType('daily')}
+          >
             日报
           </span>
-          <span className={reportType === 'weekly' ? 'on' : ''} onClick={() => setReportType('weekly')}>
+          <span
+            className={reportType === 'weekly' ? 'on' : ''}
+            onClick={() => setReportType('weekly')}
+          >
             周报
           </span>
         </div>
 
+        <button
+          className="dk-btn ghost"
+          disabled={!selected}
+          onClick={() => void copyShare()}
+          title="复制公开分享链接"
+        >
+          <Icon name="link" size={13} sw={1.8} />
+          {copied ? '已复制' : '分享'}
+        </button>
         <div className="report-more">
           <button
             className="dk-btn ghost"
@@ -203,7 +238,12 @@ export default function WeeklyView({
             title="更多手动操作（自动生成仍按报告计划执行）"
           >
             {generating || pushing ? '处理中…' : '更多'}
-            <Icon name="chev" size={11} sw={2} style={{ transform: moreOpen ? 'rotate(90deg)' : 'none' }} />
+            <Icon
+              name="chev"
+              size={11}
+              sw={2}
+              style={{ transform: moreOpen ? 'rotate(90deg)' : 'none' }}
+            />
           </button>
           {moreOpen && (
             <>
@@ -235,7 +275,18 @@ export default function WeeklyView({
             </>
           )}
         </div>
-        <div className="dk-avatar" onClick={onOpenAuth} style={{ cursor: 'pointer' }} title={me ? '管理账户' : '点击登录'}>{me?.user.avatar_url ? <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" /> : (me?.user.display_name || '拾').slice(0, 1)}</div>
+        <div
+          className="dk-avatar"
+          onClick={onOpenAuth}
+          style={{ cursor: 'pointer' }}
+          title={me ? '管理账户' : '点击登录'}
+        >
+          {me?.user.avatar_url ? (
+            <img className="dk-avatar-img" src={fileUrl(me.user.avatar_url)} alt="头像" />
+          ) : (
+            (me?.user.display_name || '拾').slice(0, 1)
+          )}
+        </div>
       </div>
 
       {err && <div className="dk-error">{err}</div>}
@@ -292,12 +343,11 @@ export default function WeeklyView({
                           {(() => {
                             const sum = (r.summary ?? {}) as Record<string, unknown>;
                             const total = Number(sum.total ?? 0);
-                            const digest = sum.digest && typeof sum.digest === 'object'
-                              ? (sum.digest as Record<string, unknown>)
-                              : null;
-                            const lead = String(
-                              digest?.lead || sum.summary || '',
-                            )
+                            const digest =
+                              sum.digest && typeof sum.digest === 'object'
+                                ? (sum.digest as Record<string, unknown>)
+                                : null;
+                            const lead = String(digest?.lead || sum.summary || '')
                               .replace(/<[^>]*>/g, '')
                               .replace(/\s+/g, ' ')
                               .trim();
@@ -347,7 +397,9 @@ export default function WeeklyView({
                 <span className="dk-empty-ic">
                   <Icon name="chart" size={22} color="var(--ink-3)" />
                 </span>
-                <span className="dk-empty-title">还没有{reportType === 'daily' ? '日报' : '周报'}</span>
+                <span className="dk-empty-title">
+                  还没有{reportType === 'daily' ? '日报' : '周报'}
+                </span>
                 <span className="dk-empty-sub">
                   {reportType === 'daily'
                     ? '每日报告会在次日上午 06:00 自动生成（可在设置里改时间）；也可以现在手动生成昨天的日报'
