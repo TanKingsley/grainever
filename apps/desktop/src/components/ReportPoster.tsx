@@ -91,6 +91,318 @@ const CATS: { key: 'proj' | 'think' | 'know' | 'todo'; label: string }[] = [
   { key: 'todo', label: '待办' },
 ];
 
+type RhythmBucket = {
+  label?: string;
+  count?: number;
+  proj?: number;
+  think?: number;
+  know?: number;
+  todo?: number;
+};
+
+type HighlightItem = {
+  ref?: number;
+  id?: string;
+  kind?: string;
+  cat?: string | null;
+  topic?: string | null;
+  text?: string;
+  summary?: string;
+  created_at?: string;
+};
+
+type ReportStats = {
+  active_days?: number;
+  continuous_days?: number;
+  active_day?: { label?: string; date?: string; count?: number } | null;
+  peak_hour?: { hour?: number; label?: string; count?: number } | null;
+  top_tags?: Array<{ tag?: string; count?: number }>;
+};
+
+const REPORT_CAT_COLORS: Record<string, string> = {
+  项目: '#4C5E9C',
+  随想: '#A8752C',
+  知识: '#2F7A68',
+  待办: '#BF5B3F',
+};
+
+function reportCatColor(cat?: string | null): string {
+  return (cat && REPORT_CAT_COLORS[cat]) || '#8A918C';
+}
+
+/** 封面生成式 SVG 插画：按分类构成绘制沉积层，无外部图片依赖 */
+function ReportCoverArt({
+  total,
+  comp,
+  themeCount,
+}: {
+  total: number;
+  comp: { proj: number; think: number; know: number; todo: number };
+  themeCount: number;
+}) {
+  const layers = [
+    { key: 'proj', color: '#4C5E9C', value: comp.proj },
+    { key: 'think', color: '#A8752C', value: comp.think },
+    { key: 'know', color: '#2F7A68', value: comp.know },
+    { key: 'todo', color: '#BF5B3F', value: comp.todo },
+  ];
+  const sum = layers.reduce((n, l) => n + l.value, 0);
+  const denom = Math.max(1, sum);
+  let acc = 0;
+  const bands = layers.map((l, i) => {
+    const frac = sum > 0 ? l.value / denom : 0.25;
+    const h = Math.max(8, frac * 88);
+    const y = 178 - acc - h;
+    acc += h;
+    const wave = (i % 2 === 0 ? 1 : -1) * (4 + ((i * 3) % 5));
+    return {
+      ...l,
+      d: `M0 ${y + 6} C 72 ${y - wave}, 150 ${y + wave}, 320 ${y + 4} L 320 ${y + h + 4} C 220 ${y + h - wave}, 90 ${y + h + wave}, 0 ${y + h} Z`,
+    };
+  });
+  const seed = (total + themeCount * 3) % 9;
+  return (
+    <svg
+      className="monograph-cover-art"
+      viewBox="0 0 320 200"
+      role="img"
+      aria-label="本期沉积层插画"
+    >
+      <defs>
+        <pattern id="mono-grain-dots" width="7" height="7" patternUnits="userSpaceOnUse">
+          <circle cx="1.2" cy="1.2" r=".65" fill="#1F2421" opacity=".09" />
+        </pattern>
+      </defs>
+      <rect x="0" y="0" width="320" height="200" rx="4" fill="#EFE8D9" />
+      <rect x="0" y="0" width="320" height="200" rx="4" fill="url(#mono-grain-dots)" />
+      <circle cx="252" cy="50" r="34" fill="#E7D6B8" stroke="#1F2421" strokeWidth="1" opacity=".9" />
+      <path d="M52 48 Q 135 8 226 43" fill="none" stroke="#1F2421" strokeWidth="1" opacity=".35" />
+      <g stroke="#1F2421" strokeWidth="1" fill="none" opacity=".58">
+        <line x1="42" y1="138" x2="42" y2="34" />
+        <path d={`M42 ${54 + seed} C 30 ${48 + seed}, 25 ${38 + seed}, 34 ${31 + seed}`} />
+        <path d={`M42 ${66 + seed} C 56 ${60 + seed}, 60 ${49 + seed}, 50 ${43 + seed}`} />
+        <path d={`M42 ${78 + seed} C 29 ${72 + seed}, 24 ${62 + seed}, 33 ${56 + seed}`} />
+        <path d={`M42 ${92 + seed} C 57 ${86 + seed}, 61 ${74 + seed}, 52 ${68 + seed}`} />
+      </g>
+      {bands.map((b) => (
+        <path
+          key={b.key}
+          d={b.d}
+          fill={b.color}
+          opacity=".86"
+          stroke="#1F2421"
+          strokeWidth=".8"
+        />
+      ))}
+      <line x1="0" y1="192" x2="320" y2="192" stroke="#1F2421" strokeWidth="1" />
+      <text
+        x="12"
+        y="187"
+        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+        fontSize="8"
+        letterSpacing="1.4"
+        fill="#1F2421"
+      >
+        DEPOSIT · {String(total).padStart(2, '0')}
+      </text>
+      <text
+        x="308"
+        y="187"
+        textAnchor="end"
+        fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+        fontSize="8"
+        letterSpacing="1.2"
+        fill="#1F2421"
+      >
+        THEMES {themeCount}
+      </text>
+    </svg>
+  );
+}
+
+function RhythmChart({ buckets, daily }: { buckets: RhythmBucket[]; daily: boolean }) {
+  const total = buckets.reduce((n, b) => n + Number(b.count ?? 0), 0);
+  if (!buckets.length || total === 0) return null;
+  const max = Math.max(1, ...buckets.map((b) => Number(b.count ?? 0)));
+  const cats = [
+    { key: 'proj' as const, color: '#4C5E9C' },
+    { key: 'think' as const, color: '#A8752C' },
+    { key: 'know' as const, color: '#2F7A68' },
+    { key: 'todo' as const, color: '#BF5B3F' },
+  ];
+  return (
+    <section className="monograph-rhythm-section">
+      <div className="monograph-section-kicker">
+        <span>{daily ? '一天沉积节奏' : '一周沉积节奏'}</span>
+        <span>DEPOSIT RHYTHM</span>
+      </div>
+      <div className="monograph-rhythm-chart">
+        {buckets.map((b, i) => {
+          const count = Number(b.count ?? 0);
+          const h = count ? Math.max(5, Math.round((count / max) * 94)) : 2;
+          return (
+            <div
+              className="rhythm-col"
+              key={`${b.label ?? i}-${i}`}
+              title={`${b.label ?? ''} · ${count} 条`}
+            >
+              <div className="rhythm-count">{count > 0 ? count : ''}</div>
+              <div className="rhythm-bar" style={{ height: h, opacity: count ? 1 : 0.35 }}>
+                {cats.map((c) => {
+                  const n = Number(b[c.key] ?? 0);
+                  if (!count || !n) return null;
+                  return <span key={c.key} style={{ flexGrow: n, background: c.color }} />;
+                })}
+              </div>
+              <div className="rhythm-label">{b.label ?? ''}</div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ThemeShelf({ themes }: { themes: ThemeItem[] }) {
+  const visible = themes.slice(0, 10);
+  if (!visible.length) return null;
+  const max = Math.max(1, ...visible.map((t) => Number(t.count ?? 1)));
+  return (
+    <section className="monograph-shelf-section">
+      <div className="monograph-section-kicker">
+        <span>主题书架</span>
+        <span>THEME SHELF</span>
+      </div>
+      <div className="monograph-bookshelf">
+        {visible.map((t, i) => {
+          const count = Math.max(1, Number(t.count ?? 1));
+          const h = Math.round(62 + (count / max) * 42 + ((i * 7) % 9));
+          const w = Math.round(32 + (count / max) * 22);
+          return (
+            <div
+              className="shelf-book"
+              key={`${t.topic}-${i}`}
+              title={`#${t.topic} × ${count}`}
+              style={{ height: h, width: w, background: reportCatColor(t.cat) }}
+            >
+              <span className="shelf-book-title">#{t.topic}</span>
+              <em>{count}</em>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function HighlightsSection({
+  items,
+  onOpenFragment,
+}: {
+  items: HighlightItem[];
+  onOpenFragment?: (id: string) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <section className="monograph-highlights-section">
+      <div className="monograph-section-kicker">
+        <span>本期高光</span>
+        <span>SELECTED FRAGMENTS</span>
+      </div>
+      <div className="monograph-highlights-grid">
+        {items.map((h, i) => {
+          const id = typeof h.id === 'string' ? h.id : '';
+          const text = String(h.text || h.summary || '').trim();
+          if (!text) return null;
+          const inner = (
+            <>
+              <span className="hl-bar" style={{ background: reportCatColor(h.cat) }} />
+              <div className="hl-meta">
+                <span>
+                  {h.cat || '碎片'}
+                  {h.topic ? ` · #${h.topic}` : ''}
+                </span>
+                <em>REF {String(h.ref ?? i + 1).padStart(2, '0')}</em>
+              </div>
+              <p className="hl-text">「{text}」</p>
+              <div className="hl-foot">
+                <span>{h.created_at ? fmtDate(h.created_at) : ''}</span>
+                {id && onOpenFragment ? <span>点击查看原文 ›</span> : null}
+              </div>
+            </>
+          );
+          return id && onOpenFragment ? (
+            <button
+              key={`${id}-${i}`}
+              type="button"
+              className="hl-card"
+              onClick={() => onOpenFragment(id)}
+            >
+              {inner}
+            </button>
+          ) : (
+            <div key={`${id}-${i}`} className="hl-card">
+              {inner}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function ReportStatsStrip({ stats, daily }: { stats: ReportStats | null; daily: boolean }) {
+  if (!stats) return null;
+  const cells: Array<{ value: string; label: string }> = [];
+  if ((stats.active_days ?? 0) > 0) {
+    cells.push({ value: `${stats.active_days}`, label: '活跃天数' });
+  }
+  if ((stats.continuous_days ?? 0) > 0) {
+    cells.push({ value: `${stats.continuous_days}`, label: '最长连续沉积（天）' });
+  }
+  if (!daily && stats.active_day?.label) {
+    cells.push({
+      value: stats.active_day.label,
+      label: `最活跃日${stats.active_day.date ? ` · ${stats.active_day.date}` : ''}${
+        stats.active_day.count ? ` · ${stats.active_day.count} 条` : ''
+      }`,
+    });
+  }
+  if (stats.peak_hour?.label) {
+    cells.push({
+      value: stats.peak_hour.label,
+      label: `最集中时段${stats.peak_hour.count ? ` · ${stats.peak_hour.count} 条` : ''}`,
+    });
+  }
+  const tags = (stats.top_tags ?? []).filter((t) => String(t.tag ?? '').trim());
+  if (!cells.length && !tags.length) return null;
+  return (
+    <>
+      {cells.length > 0 && (
+        <div className="monograph-stats-strip">
+          {cells.map((c, i) => (
+            <div className="monograph-stat-cell" key={`${c.label}-${i}`}>
+              <b className="num-mono">{c.value}</b>
+              <span>{c.label}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {tags.length > 0 && (
+        <div className="monograph-top-tags">
+          <span className="monograph-footer-label">高频标签</span>
+          {tags.map((t, i) => (
+            <em key={`${t.tag}-${i}`}>
+              #{t.tag}
+              {t.count && t.count > 1 ? ` ×${t.count}` : ''}
+            </em>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
 /**
  * 档案刊物样式报告：只渲染唯一一份 .report-monograph
  * 数据来自后端结构化 summary（total / delta / composition / themes / digest），不再直接渲染裸 HTML。
@@ -193,6 +505,32 @@ export default function ReportPoster({
       </span>
     );
   };
+  const rhythmRaw =
+    sum.rhythm && typeof sum.rhythm === 'object'
+      ? (sum.rhythm as { unit?: string; buckets?: RhythmBucket[] })
+      : null;
+  const rhythmBuckets: RhythmBucket[] = Array.isArray(rhythmRaw?.buckets)
+    ? (rhythmRaw!.buckets as RhythmBucket[])
+    : [];
+  const statsRaw =
+    sum.stats && typeof sum.stats === 'object' ? (sum.stats as ReportStats) : null;
+  const highlightsRaw: HighlightItem[] = Array.isArray(sum.highlights)
+    ? (sum.highlights as HighlightItem[])
+    : [];
+  const highlightItems: HighlightItem[] = (
+    highlightsRaw.length
+      ? highlightsRaw
+      : sources.slice(0, 4).map((s) => ({
+          ref: s.ref,
+          id: s.id,
+          cat: s.cat,
+          topic: s.topic,
+          text: s.summary,
+          summary: s.summary,
+          created_at: s.created_at,
+        }))
+  ).filter((h) => String(h.text || h.summary || '').trim().length > 0);
+
   const lead = cleanText(digest?.lead) || cleanText(sum.summary);
   const paragraphs = (Array.isArray(digest?.paragraphs) ? digest!.paragraphs! : [])
     .map(cleanText)
@@ -292,6 +630,7 @@ export default function ReportPoster({
               {isDaily ? '当日新增碎片' : '本周新增碎片'}
             </div>
             {deltaLabel && <div className="monograph-delta">{deltaLabel}</div>}
+            <ReportCoverArt total={total} comp={comp} themeCount={themes.length} />
           </aside>
 
           <div className="monograph-body">
@@ -333,6 +672,11 @@ export default function ReportPoster({
             )}
           </div>
         </div>
+
+        <ReportStatsStrip stats={statsRaw} daily={isDaily} />
+        <RhythmChart buckets={rhythmBuckets} daily={isDaily} />
+        <ThemeShelf themes={themes} />
+        <HighlightsSection items={highlightItems} onOpenFragment={onOpenFragment} />
 
         <footer className="monograph-footer">
           <div className="monograph-comp">

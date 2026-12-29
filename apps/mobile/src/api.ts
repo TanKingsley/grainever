@@ -396,8 +396,28 @@ export interface AskResponse {
   answer: string;
   answer_source: string;
   semantic: boolean;
+  search_mode?: string;
   terms: string[];
   hits: Fragment[];
+}
+
+export interface EmbeddingStatus {
+  configured: boolean;
+  model: string | null;
+  total: number;
+  embedded: number;
+  stale: number;
+  pending: number;
+  backend?: 'pgvector' | 'array' | string;
+}
+
+export interface BackfillResult {
+  total: number;
+  embedded: number;
+  failed: number;
+  remaining: number;
+  stale: number;
+  model: string;
 }
 
 export interface LinkInfo {
@@ -737,6 +757,15 @@ export const api = {
     return request('/api/v1/push/unregister', {
       method: 'POST',
       body: JSON.stringify({ token }),
+    });
+  },
+  embeddingsStatus(): Promise<EmbeddingStatus> {
+    return request<EmbeddingStatus>('/api/v1/embeddings/status');
+  },
+  backfillEmbeddings(limit = 100): Promise<BackfillResult> {
+    return request<BackfillResult>('/api/v1/embeddings/backfill', {
+      method: 'POST',
+      body: JSON.stringify({ limit }),
     });
   },
   retranscribeVoice(): Promise<{ queued: number }> {

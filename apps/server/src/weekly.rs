@@ -469,7 +469,7 @@ async fn generate_report_inner(
         .map(|(t, (n, c))| (t, n, c))
         .collect();
     themes.sort_by(|a, b| b.1.cmp(&a.1));
-    themes.truncate(4);
+    themes.truncate(8);
 
     let forgot = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments
@@ -626,6 +626,105 @@ async fn generate_report_inner(
         "know": by_cat(Category::Know),
         "todo": by_cat(Category::Todo),
     });
+    // 沉积节奏：周报按天、日报按 3 小时分桶，带分类构成
+    let mut rhythm_buckets: Vec<serde_json::Value> = Vec::new();
+    for b in 0..if is_daily { 8 } else { 7 } {
+        let (label, date_filter) = if is_daily {
+            (format!("{:02}-{:02}", b * 3, b * 3 + 3), None)
+        } else {
+            let d = period_start + Duration::days(b as i64);
+            let wd = ["一", "二", "三", "四", "五", "六", "日"]
+                [(d.weekday().num_days_from_monday() as usize).min(6)];
+            (format!("周{wd}"), Some(d))
+        };
+        let (mut c_proj, mut c_think, mut c_know, mut c_todo) = (0i64, 0i64, 0i64, 0i64);
+        for f in &rows {
+            let local_dt = f.created_at.with_timezone(&Local);
+            let in_bucket = if is_daily {
+                (local_dt.hour() as usize) / 3 == b
+            } else {
+                date_filter == Some(local_dt.date_naive())
+            };
+            if !in_bucket {
+                continue;
+            }
+            match f.cat {
+                Some(Category::Proj) => c_proj += 1,
+                Some(Category::Think) => c_think += 1,
+                Some(Category::Know) => c_know += 1,
+                Some(Category::Todo) => c_todo += 1,
+                None => {}
+            }
+        }
+        rhythm_buckets.push(json!({
+            "label": label,
+            "count": c_proj + c_think + c_know + c_todo,
+            "proj": c_proj,
+            "think": c_think,
+            "know": c_know,
+            "todo": c_todo,
+        }));
+    }
+
+    // 高光摘录：优先覆盖不同分类并选择有实质文字的碎片
+    let mut picked: Vec<usize> = Vec::new();
+    let mut seen_cats: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (idx, f) in rows.iter().enumerate() {
+        let text = f
+            .summary
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| f.content.clone());
+        if text.trim().chars().count() < 8 {
+            continue;
+        }
+        let key = f.cat.map(fmt_cat).unwrap_or("none").to_string();
+        if seen_cats.insert(key) {
+            picked.push(idx);
+        }
+        if picked.len() >= 4 {
+            break;
+        }
+    }
+    for (idx, f) in rows.iter().enumerate() {
+        if picked.len() >= 5 {
+            break;
+        }
+        if picked.contains(&idx) {
+            continue;
+        }
+        let text = f
+            .summary
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| f.content.clone());
+        if text.trim().chars().count() >= 12 {
+            picked.push(idx);
+        }
+    }
+    picked.sort_unstable();
+    let highlights: Vec<serde_json::Value> = picked
+        .into_iter()
+        .map(|idx| {
+            let f = &rows[idx];
+            let text = f
+                .summary
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| f.content.clone());
+            let text: String = text.trim().chars().take(140).collect();
+            json!({
+                "ref": idx + 1,
+                "id": f.id,
+                "kind": f.kind,
+                "cat": f.cat.map(fmt_cat),
+                "topic": f.topic,
+                "text": text,
+                "created_at": f.created_at,
+            })
+        })
+        .collect();
+
     let cited_refs = collect_citation_refs(&report_digest["citations"]);
     let sources: Vec<serde_json::Value> = cited_refs
         .into_iter()
@@ -642,6 +741,68 @@ async fn generate_report_inner(
             })
         })
         .collect();
+    // 补充稳定统计：活跃天数、最长连续、最活跃日、最集中时段、高频标签
+    let mut day_counts: HashMap<NaiveDate, usize> = HashMap::new();
+    let mut hour_counts = [0usize; 24];
+    let mut tag_counts: HashMap<String, usize> = HashMap::new();
+    for f in &rows {
+        let local = f.created_at.with_timezone(&Local);
+        *day_counts.entry(local.date_naive()).or_default() += 1;
+        hour_counts[local.hour() as usize] += 1;
+        for tag in &f.tags {
+            let t = tag.trim();
+            if !t.is_empty() {
+                *tag_counts.entry(t.to_string()).or_default() += 1;
+            }
+        }
+    }
+    let active_days = day_counts.len();
+    let mut sorted_days: Vec<NaiveDate> = day_counts.keys().copied().collect();
+    sorted_days.sort_unstable();
+    let mut continuous_days = 0usize;
+    let mut run = 0usize;
+    let mut prev_day: Option<NaiveDate> = None;
+    for d in &sorted_days {
+        run = if prev_day.map(|p| *d == p + Duration::days(1)).unwrap_or(false) {
+            run + 1
+        } else {
+            1
+        };
+        continuous_days = continuous_days.max(run);
+        prev_day = Some(*d);
+    }
+    let active_day_json = day_counts
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(d, n)| {
+            let wd = ["一", "二", "三", "四", "五", "六", "日"]
+                [(d.weekday().num_days_from_monday() as usize).min(6)];
+            json!({
+                "label": format!("周{wd}"),
+                "date": d.format("%m.%d").to_string(),
+                "count": n,
+            })
+        });
+    let peak_hour_json = hour_counts
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(&a.0)))
+        .filter(|(_, n)| **n > 0)
+        .map(|(h, n)| {
+            json!({
+                "hour": h,
+                "label": format!("{:02}:00–{:02}:00", h, h + 1),
+                "count": n,
+            })
+        });
+    let mut top_tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
+    top_tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    top_tags.truncate(6);
+    let top_tags_json: Vec<serde_json::Value> = top_tags
+        .into_iter()
+        .map(|(tag, count)| json!({ "tag": tag, "count": count }))
+        .collect();
+
     let summary = json!({
         "period_type": period_type,
         "issue_no": issue_no,
@@ -665,6 +826,18 @@ async fn generate_report_inner(
         "digest": report_digest,
         "digest_source": digest_source,
         "sources": sources,
+        "rhythm": {
+            "unit": if is_daily { "hour" } else { "day" },
+            "buckets": rhythm_buckets,
+        },
+        "highlights": highlights,
+        "stats": {
+            "active_days": active_days,
+            "continuous_days": continuous_days,
+            "active_day": active_day_json,
+            "peak_hour": peak_hour_json,
+            "top_tags": top_tags_json,
+        },
         "html": html,
         "html_source": html_source,
     });

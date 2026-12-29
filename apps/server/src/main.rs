@@ -98,6 +98,9 @@ async fn main() -> anyhow::Result<()> {
         tx,
     };
 
+    // 若数据库带 pgvector 扩展，初始化向量索引表并同步历史数组向量；否则自动回退数组检索
+    crate::routes::ask::init_pgvector(&state.pool).await;
+
     // 历史项目归属补全：正文明确出现已有项目名/别名时自动归入项目
     {
         let st = state.clone();

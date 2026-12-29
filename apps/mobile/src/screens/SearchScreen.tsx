@@ -47,6 +47,7 @@ export default function SearchScreen({
   const [q, setQ] = useState('');
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState('');
+  const [mode, setMode] = useState('');
   const [hits, setHits] = useState<Fragment[]>([]);
   const [asked, setAsked] = useState(false);
   const [viewerUri, setViewerUri] = useState<string | null>(null);
@@ -77,10 +78,18 @@ export default function SearchScreen({
     try {
       const res = await api.ask(text);
       setAnswer(res.answer);
+      setMode(
+        res.search_mode === 'hybrid' || (res.semantic && res.search_mode !== 'keyword_no_vectors')
+          ? '语义+关键词'
+          : res.search_mode === 'keyword_no_vectors'
+            ? '关键词（向量待生成）'
+            : '关键词',
+      );
       setHits(res.hits.filter((h) => !h.is_private));
       setAsked(true);
     } catch (e) {
       setAnswer(e instanceof Error ? e.message : '检索失败');
+      setMode('');
       setHits([]);
       setAsked(true);
     } finally {
@@ -178,7 +187,7 @@ export default function SearchScreen({
         {loading ? <SkeletonList rows={2} /> : null}
         {!loading && asked && answer ? (
           <View style={s.answerCard}>
-            <Text style={s.answerLabel}>拾穗的回答 · 基于你的原文</Text>
+            <Text style={s.answerLabel}>拾穗的回答 · 基于你的原文{mode ? ` · ${mode}` : ''}</Text>
             <Text style={s.answerText}>{answer}</Text>
             {hits.length > 0 ? (
               <View style={s.searchAnswerSources}>

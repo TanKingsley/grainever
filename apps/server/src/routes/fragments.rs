@@ -674,7 +674,7 @@ pub struct SearchParams {
     pub limit: Option<i64>,
 }
 
-/// 关键词检索（trigram 模糊匹配）。语义混合检索见 /api/v1/ask。
+/// 统一检索：关键词 + 语义混合（未配置/无向量时自动退化为关键词）
 async fn search_fragments(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
@@ -684,22 +684,10 @@ async fn search_fragments(
     if q.is_empty() {
         return Ok(Json(vec![]));
     }
-    let limit = params.limit.unwrap_or(30).clamp(1, 100);
-    let rows = sqlx::query_as::<_, Fragment>(
-        "SELECT * FROM fragments
-         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
-           AND (content % $2 OR content ILIKE '%' || $2 || '%'
-                OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
-                OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%'))
-         ORDER BY similarity(content, $2) DESC, created_at DESC
-         LIMIT $3",
-    )
-    .bind(user_id)
-    .bind(q)
-    .bind(limit)
-    .fetch_all(&state.pool)
-    .await?;
-    Ok(Json(rows))
+    let limit = params.limit.unwrap_or(30).clamp(1, 50);
+    let terms = crate::routes::ask::extract_terms(q);
+    let (hits, _, _) = crate::routes::ask::search_hybrid(&state, user_id, &terms, q, limit).await?;
+    Ok(Json(hits))
 }
 
 /// 本周沉淀概览（周报生成接口的雏形）

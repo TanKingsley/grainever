@@ -189,7 +189,7 @@ export default function MainLibrary() {
   const [eventHits, setEventHits] = useState<CalendarEventSearchHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [hitCat, setHitCat] = useState<Category | 'all'>('all');
-  const [answer, setAnswer] = useState<{ text: string; source: string; semantic: boolean; memories?: number } | null>(null);
+  const [answer, setAnswer] = useState<{ text: string; source: string; semantic: boolean; mode?: string; memories?: number } | null>(null);
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
 
   const [topicSel, setTopicSel] = useState<string | null>(null);
@@ -898,14 +898,14 @@ export default function MainLibrary() {
       setHits(res.hits);
       setProjectHits(res.projects ?? []);
       setEventHits(res.events ?? []);
-      setAnswer({ text: res.answer, source: res.answer_source, semantic: res.semantic, memories: res.memories_used ?? 0 });
+      setAnswer({ text: res.answer, source: res.answer_source, semantic: res.semantic, mode: res.search_mode, memories: res.memories_used ?? 0 });
       setError('');
     } catch (e) {
       setError(e instanceof Error ? e.message : '检索失败');
       setHits([]);
       setProjectHits([]);
       setEventHits([]);
-      setAnswer({ text: '检索失败，请确认服务端已启动。', source: 'template', semantic: false });
+      setAnswer({ text: '检索失败，请确认服务端已启动。', source: 'template', semantic: false, mode: 'keyword' });
     } finally {
       setSearching(false);
     }
@@ -2367,7 +2367,16 @@ export default function MainLibrary() {
                   {aiStatus && (
                     <div className="dk-ai-status">
                       <span>问答：{aiStatus.llm ? 'LLM 已接入' : '模板回答（未配置 LLM）'}</span>
-                      <span>· 语义检索：{aiStatus.embedding ? '已启用' : '未配置'}</span>
+                      <span>
+                        · 语义检索：
+                        {!aiStatus.embedding
+                          ? '未配置'
+                          : (aiStatus.embedding_stale ?? 0) > 0
+                            ? `待重建（${aiStatus.embedding_stale} 条旧模型向量）`
+                            : (aiStatus.embedding_vectors ?? 0) > 0
+                              ? `已就绪（${aiStatus.embedding_vectors}/${aiStatus.embedding_total} 条）`
+                              : `已配置 · 待生成向量（0/${aiStatus.embedding_total ?? 0}）`}
+                      </span>
                     </div>
                   )}
                 </div>
@@ -2380,7 +2389,7 @@ export default function MainLibrary() {
                         拾穗的回答 · 基于你的原文
                         {answer && (
                           <span className="src-badge">
-                            {answer.source === 'llm' ? 'AI 归纳' : '模板'} · {answer.semantic ? '语义+关键词' : '关键词'}
+                            {answer.source === 'llm' ? 'AI 归纳' : '模板'} · {answer.mode === 'hybrid' || (answer.semantic && answer.mode !== 'keyword_no_vectors') ? '语义+关键词' : answer.mode === 'keyword_no_vectors' ? '关键词（向量待生成）' : '关键词'}
                             {(answer.memories ?? 0) > 0 ? ` · 参考 ${answer.memories} 条长期记忆` : ''}
                           </span>
                         )}

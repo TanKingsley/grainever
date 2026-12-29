@@ -252,7 +252,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 | 桌面壳 | Tauri 2；插件：sql、global-shortcut、autostart、single-instance、dialog、updater；macOS objc2（服务菜单、NSPanel、KVO 兼容）；CoreGraphics 原生坐标 |
 | 前端 | React 18、TypeScript、Vite 5；Three.js；html-to-image；@tauri-apps/api |
 | 后端 | Rust（edition 2021）、Axum 0.8（ws/multipart）、Tokio、SQLx 0.8（runtime-tokio + tls-rustls）、tower-http、tracing、jsonwebtoken、sha2、hmac、ring（AES-256-GCM）、sha1、base64、reqwest（rustls）、aws-sdk-s3、lettre（SMTP） |
-| 数据库 | PostgreSQL 16 + pg_trgm（trigram 模糊检索；pgvector 预留未启用） |
+| 数据库 | PostgreSQL 16 + pg_trgm（trigram 模糊检索）；可选 pgvector 扩展（`PG_IMAGE=pgvector/pgvector:pg16`）启用 HNSW 向量索引，未安装时自动回退数组余弦 |
 | 对象存储 | MinIO（S3 兼容） |
 | AI | OpenAI 兼容接口：chat / embeddings / audio transcriptions / vision；每个用户独立配置 |
 | 移动端 | Expo 51、React Native 0.74、expo-av、expo-image-picker、AsyncStorage；生产 APK 通过 EAS 构建 |
@@ -357,7 +357,7 @@ docs/               PRODUCT_ARCHITECTURE.md · DEPLOYMENT.md
 4. **Windows 桌面端已可构建、待真机验证；Linux 未适配**：已有 `scripts/build-windows.ps1` 一键出 NSIS 安装包（`cargo check` + `tauri build` 均通过，产物 `GrainEver_<version>_x64-setup.exe`）；剪贴板带入（`arboard`）、PDF 导出（Windows Chrome/Edge 路径）、`icon.ico`、开机自启（跨平台插件）均已补齐。遗留：未做代码签名（SmartScreen 提示未知发布者）、宠物窗口为普通透明置顶窗（无 macOS NSPanel 的跨全屏置顶 / 可成 key window 行为）、全局快捷键/托盘/宠物焦点等需真机回归；Linux 仍待适配
 5. **发布运维**：Tauri updater endpoints/pubkey 未配置；macOS 未公证；Windows 未签名；监控告警未接入
 6. **加密范围**：私密字段与 MinIO 对象存储附件均已使用 AES-256-GCM 加密（服务端透明解密；服务器运行时仍可读取原文）；`DATA_ENCRYPTION_KEY` / `JWT_SECRET` 修改会导致已有密文字段与附件不可读，需要固定并备份
-7. **pgvector 未启用**：向量存普通数组表服务端计算余弦，规模上来后可迁 HNSW
+7. **pgvector 可选**：默认镜像仍用数组向量 + 服务端余弦；切换 `PG_IMAGE=pgvector/pgvector:pg16` 后启动时自动建 `fragment_vec_<dim>` 表/HNSW 索引并同步历史向量，详见 `deploy/README.md`
 8. **短信验证码**：未接入（按需求暂缓）；邮箱验证码仅用于找回密码
 9. **默认账号**：首次部署自动创建，请登录后及时修改默认密码；已存在账号不会被环境变量覆盖密码
 10. **样式层**：旧 `styles.css` 仍作为基础层存在，新 `src/styles/` 覆盖；少量历史组件依赖 `theme-fixes.css` 显式修补

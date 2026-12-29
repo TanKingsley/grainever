@@ -216,6 +216,7 @@ export interface AskResponse {
   answer: string;
   answer_source: 'llm' | 'template';
   semantic: boolean;
+  search_mode?: 'hybrid' | 'keyword_no_embedding' | 'keyword_no_vectors' | 'keyword';
   terms: string[];
   hits: Fragment[];
   memories_used?: number;
@@ -255,9 +256,33 @@ export interface Memory {
 export interface AiStatus {
   llm: boolean;
   embedding: boolean;
+  embedding_model?: string | null;
+  embedding_total?: number;
+  embedding_vectors?: number;
+  embedding_stale?: number;
+  embedding_ready?: boolean;
   asr: boolean;
   vision: boolean;
   storage: boolean;
+}
+
+export interface EmbeddingStatus {
+  configured: boolean;
+  model: string | null;
+  total: number;
+  embedded: number;
+  stale: number;
+  pending: number;
+  backend?: 'pgvector' | 'array' | string;
+}
+
+export interface BackfillResult {
+  total: number;
+  embedded: number;
+  failed: number;
+  remaining: number;
+  stale: number;
+  model: string;
 }
 
 export interface WeeklyReport {
@@ -815,9 +840,13 @@ export const api = {
       body: JSON.stringify(weekStart ? { week_start: weekStart } : {}),
     });
   },
-  backfillEmbeddings() {
-    return request<{ total: number; embedded: number }>('/api/v1/embeddings/backfill', {
+  embeddingsStatus() {
+    return request<EmbeddingStatus>('/api/v1/embeddings/status');
+  },
+  backfillEmbeddings(limit = 100) {
+    return request<BackfillResult>('/api/v1/embeddings/backfill', {
       method: 'POST',
+      body: JSON.stringify({ limit }),
     });
   },
 

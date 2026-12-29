@@ -17,6 +17,7 @@ import {
   type AiCap,
   type AiSettings,
   type CapTestResult,
+  type EmbeddingStatus,
   type Project,
   type ProjectChatRecord,
   type ProjectSummary,
@@ -97,6 +98,17 @@ export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose:
   const [err, setErr] = useState('');
   const [msg, setMsg] = useState('');
   const [retranscribeBusy, setRetranscribeBusy] = useState(false);
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillMsg, setBackfillMsg] = useState('');
+  const [embedStatus, setEmbedStatus] = useState<EmbeddingStatus | null>(null);
+
+  const loadEmbedStatus = async () => {
+    try {
+      setEmbedStatus(await api.embeddingsStatus());
+    } catch {
+      setEmbedStatus(null);
+    }
+  };
 
   const apply = (s: AiSettings) => {
     const f: AiForm = {
@@ -119,6 +131,7 @@ export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose:
     setErr('');
     try {
       apply(await api.getAiSettings());
+      await loadEmbedStatus();
     } catch (e) {
       setErr(e instanceof Error ? e.message : '加载 AI 配置失败');
     } finally {
@@ -153,6 +166,8 @@ export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose:
     try {
       const next = await api.saveAiSettings(buildPayload());
       apply(next);
+      setBackfillMsg('');
+      await loadEmbedStatus();
       setMsg('已保存并即时生效，同一账号其他端共享');
     } catch (e) {
       setErr(e instanceof Error ? e.message : '保存失败');
@@ -177,6 +192,51 @@ export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose:
       setErr(e instanceof Error ? e.message : '发起重转写失败');
     } finally {
       setRetranscribeBusy(false);
+    }
+  };
+
+  const backfill = async () => {
+    if (backfillBusy) return;
+    setBackfillBusy(true);
+    setErr('');
+    setMsg('');
+    setBackfillMsg('');
+    let embeddedTotal = 0;
+    let failedTotal = 0;
+    try {
+      const initial = await api.embeddingsStatus();
+      setEmbedStatus(initial);
+      let remaining = initial.pending;
+      if (remaining <= 0) {
+        setBackfillMsg('所有碎片都已有当前模型向量，无需补全');
+        return;
+      }
+      let guard = 0;
+      while (remaining > 0 && guard < 200) {
+        guard += 1;
+        setBackfillMsg(`正在向量化… 已完成 ${embeddedTotal} 条，剩余 ${remaining} 条`);
+        const r = await api.backfillEmbeddings(100);
+        embeddedTotal += r.embedded;
+        failedTotal += r.failed;
+        remaining = r.remaining;
+        setEmbedStatus((prev) =>
+          prev
+            ? { ...prev, embedded: prev.embedded + r.embedded, pending: r.remaining, stale: r.stale }
+            : prev,
+        );
+        if (r.embedded === 0) break;
+      }
+      const final = await api.embeddingsStatus().catch(() => null);
+      if (final) setEmbedStatus(final);
+      setBackfillMsg(
+        remaining > 0
+          ? `已生成 ${embeddedTotal} 条向量，仍有 ${remaining} 条未完成${failedTotal > 0 ? `（失败 ${failedTotal} 条）` : ''}，可稍后重试`
+          : `完成：本次生成 ${embeddedTotal} 条向量${failedTotal > 0 ? `，失败 ${failedTotal} 条` : ''}`,
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : '补全失败');
+    } finally {
+      setBackfillBusy(false);
     }
   };
 
@@ -341,6 +401,38 @@ export function AiConfigModal({ visible, onClose }: { visible: boolean; onClose:
                 <Text style={s.primaryBtnText}>{saving ? '保存中…' : '保存配置'}</Text>
               </TouchableOpacity>
             </View>
+
+            {selectedCap === 'embed' ? (
+              <View style={s.localCard}>
+                <View style={s.pushLabelRow}>
+                  <Feather name="layers" size={13} color={T.ink2} />
+                  <Text style={s.serverLabel}>历史碎片向量</Text>
+                </View>
+                <Text style={s.hint}>
+                  {embedStatus
+                    ? !embedStatus.configured
+                      ? '保存 Embedding 配置后可用；向量用于语义检索。'
+                      : embedStatus.stale > 0
+                        ? `当前模型「${embedStatus.model}」已向量化 ${embedStatus.embedded}/${embedStatus.total} 条，检测到 ${embedStatus.stale} 条旧模型向量需要重建。`
+                        : `当前模型「${embedStatus.model}」已向量化 ${embedStatus.embedded}/${embedStatus.total} 条${embedStatus.pending > 0 ? `，待补全 ${embedStatus.pending} 条` : '，已全部就绪'}${embedStatus.backend === 'pgvector' ? '（pgvector 索引）' : ''}`
+                    : '正在读取向量状态…'}
+                </Text>
+                {backfillMsg ? <Text style={s.hint}>{backfillMsg}</Text> : null}
+                <TouchableOpacity
+                  style={[
+                    s.ghostBtn,
+                    { alignSelf: 'flex-start' },
+                    (backfillBusy || !settings?.active?.embedding) && { opacity: 0.5 },
+                  ]}
+                  disabled={backfillBusy || !settings?.active?.embedding}
+                  onPress={() => void backfill()}
+                >
+                  <Text style={s.ghostBtnText}>
+                    {backfillBusy ? '处理中…' : '补全 / 重建历史碎片向量'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
 
             {selectedCap === 'asr' ? (
               <View style={s.localCard}>

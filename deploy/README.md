@@ -67,6 +67,35 @@ location ^~ /downloads/ {
 
 然后把 `GrainEver_<version>_<arch>.dmg` 上传到该目录即可。
 
+## 启用 pgvector 向量索引（可选）
+
+默认官方 `postgres:16` 镜像使用普通数组存向量，由服务端计算余弦相似度，个人几百到几千条碎片足够使用。需要 HNSW 近似最近邻检索时，可切换为自带 pgvector 扩展的 PostgreSQL 16 镜像（只需更换镜像，数据目录兼容，不需要重建数据库）：
+
+1. 先备份数据库：`./scripts/backup-prod.sh`。
+2. 在 `deploy/.env.prod` 增加或修改：
+
+```bash
+PG_IMAGE=pgvector/pgvector:pg16
+```
+
+3. 拉取镜像并重建数据库容器（保留原 `pgdata` 卷）：
+
+```bash
+docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml pull db
+docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up -d --force-recreate db
+```
+
+4. 重新部署/重启 `server`。服务端启动时会自动检测 `vector` 扩展：
+
+- 自动执行 `CREATE EXTENSION IF NOT EXISTS vector`；
+- 按现有 `embeddings` 表的维度创建 `fragment_vec_<dim>` 表与 HNSW 索引（dim ≤ 2000 建 HNSW，更高维度用顺序扫描）；
+- 把已有数组向量同步进向量表，之后语义检索自动优先走 pgvector，查询失败或未安装扩展时自动回退数组余弦；
+- 日志会出现 `[向量] pgvector 就绪：维度 [...]`；未安装则出现 `[向量] pgvector 扩展未安装，继续使用数组向量余弦检索`。
+
+5. 配置 Embedding 模型并补全向量后，`/api/v1/embeddings/status` 的 `backend` 会显示 `pgvector`，桌面端/移动端 AI 设置里也会显示「pgvector 索引」。
+
+> 注意：数据库用户 `grainever` 需要权限执行 `CREATE EXTENSION`（compose 默认创建的 POSTGRES_USER 为超级用户，可直接创建）。若使用外部托管 PostgreSQL 且无权限安装扩展，服务端会自动回退数组方案，不影响使用。
+
 ## 备份
 
 ```bash

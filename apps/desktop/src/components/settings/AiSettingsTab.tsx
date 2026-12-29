@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, type AiCap, type AiSettings, type CapTestResult } from '../../lib/api';
+import { api, type AiCap, type AiSettings, type CapTestResult, type EmbeddingStatus } from '../../lib/api';
 import { Icon, type IconName } from '../Icon';
 
 interface CapMeta {
@@ -90,6 +90,7 @@ export default function AiSettingsTab({
   const [capTests, setCapTests] = useState<Partial<Record<AiCap, { testing: boolean; result?: CapTestResult }>>>({});
   const [backfillBusy, setBackfillBusy] = useState(false);
   const [backfillMsg, setBackfillMsg] = useState('');
+  const [embedStatus, setEmbedStatus] = useState<EmbeddingStatus | null>(null);
   const [retranscribeBusy, setRetranscribeBusy] = useState(false);
   const [retranscribeMsg, setRetranscribeMsg] = useState('');
 
@@ -103,11 +104,20 @@ export default function AiSettingsTab({
   };
 
 
+  const loadEmbedStatus = async () => {
+    try {
+      setEmbedStatus(await api.embeddingsStatus());
+    } catch {
+      setEmbedStatus(null);
+    }
+  };
+
   const loadAi = async () => {
     setAiLoading(true);
     try {
       applyAi(await api.getAiSettings());
       setAiErr('');
+      await loadEmbedStatus();
     } catch (e) {
       setAiErr(e instanceof Error ? e.message : '加载失败');
     } finally {
@@ -135,6 +145,8 @@ export default function AiSettingsTab({
       });
       applyAi(await api.saveAiSettings({ chat: p('chat'), embed: p('embed'), asr: p('asr'), vision: p('vision') }));
       setAiMsg('已保存并即时生效');
+      setBackfillMsg('');
+      await loadEmbedStatus();
       onSaved();
     } catch (e) {
       setAiErr(e instanceof Error ? e.message : '保存失败');
@@ -177,9 +189,38 @@ export default function AiSettingsTab({
     if (backfillBusy) return;
     setBackfillBusy(true);
     setBackfillMsg('');
+    let embeddedTotal = 0;
+    let failedTotal = 0;
     try {
-      const r = await api.backfillEmbeddings();
-      setBackfillMsg(`完成：待处理 ${r.total} 条，已生成向量 ${r.embedded} 条`);
+      const initial = await api.embeddingsStatus();
+      setEmbedStatus(initial);
+      let remaining = initial.pending;
+      if (remaining <= 0) {
+        setBackfillMsg('所有碎片都已有当前模型向量，无需补全');
+        return;
+      }
+      let guard = 0;
+      while (remaining > 0 && guard < 200) {
+        guard += 1;
+        setBackfillMsg(`正在向量化… 已完成 ${embeddedTotal} 条，剩余 ${remaining} 条`);
+        const r = await api.backfillEmbeddings(100);
+        embeddedTotal += r.embedded;
+        failedTotal += r.failed;
+        remaining = r.remaining;
+        setEmbedStatus((prev) =>
+          prev ? { ...prev, embedded: prev.embedded + r.embedded, pending: r.remaining, stale: r.stale } : prev,
+        );
+        if (r.embedded === 0) break;
+      }
+      const final = await api.embeddingsStatus().catch(() => null);
+      if (final) setEmbedStatus(final);
+      if (remaining > 0) {
+        setBackfillMsg(
+          `已生成 ${embeddedTotal} 条向量，仍有 ${remaining} 条未完成${failedTotal > 0 ? `（失败 ${failedTotal} 条）` : ''}，可稍后重试`,
+        );
+      } else {
+        setBackfillMsg(`完成：本次生成 ${embeddedTotal} 条向量${failedTotal > 0 ? `，失败 ${failedTotal} 条` : ''}`);
+      }
     } catch (e) {
       setBackfillMsg(e instanceof Error ? e.message : '补全失败');
     } finally {
@@ -333,15 +374,24 @@ export default function AiSettingsTab({
                       )}
 
                       {selectedCap === 'embed' && (
-                        <div className="st-embed-foot">
+                        <div className="st-embed-foot" style={{ flexWrap: 'wrap' }}>
                           <button
                             className="st-ghost-btn"
                             disabled={backfillBusy || !capActive}
                             title={!capActive ? '请先配置 Embedding 模型并保存' : ''}
                             onClick={() => void backfill()}
                           >
-                            {backfillBusy ? '处理中…' : '补全历史碎片向量'}
+                            {backfillBusy ? '处理中…' : '补全 / 重建历史碎片向量'}
                           </button>
+                          {embedStatus && (
+                            <span className="st-foot-msg">
+                              {!embedStatus.configured
+                                ? '保存 Embedding 配置后可用'
+                                : embedStatus.stale > 0
+                                  ? `当前模型「${embedStatus.model}」：已向量化 ${embedStatus.embedded}/${embedStatus.total} 条，检测到 ${embedStatus.stale} 条旧模型向量需重建`
+                                  : `当前模型「${embedStatus.model}」：已向量化 ${embedStatus.embedded}/${embedStatus.total} 条${embedStatus.pending > 0 ? `，待补全 ${embedStatus.pending} 条` : '，已全部就绪'}${embedStatus.backend === 'pgvector' ? '（pgvector 索引）' : ''}`}
+                            </span>
+                          )}
                           {backfillMsg && <span className="st-foot-msg">{backfillMsg}</span>}
                         </div>
                       )}

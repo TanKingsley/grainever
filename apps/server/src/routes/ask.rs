@@ -4,7 +4,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::Row;
+use sqlx::{PgPool, Row};
+use std::sync::{Mutex, OnceLock};
 use uuid::Uuid;
 
 use crate::auth::CurrentUser;
@@ -19,6 +20,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/eval/retrieval", post(eval_retrieval))
         .route("/api/v1/ai/status", get(ai_status))
         .route("/api/v1/embeddings/backfill", post(backfill_embeddings))
+        .route("/api/v1/embeddings/status", get(embeddings_status))
         .route("/api/v1/weekly/generate", post(generate_weekly))
         .route("/api/v1/weekly/reports", get(list_weekly_reports))
         .route("/api/v1/reports", get(list_reports))
@@ -26,7 +28,7 @@ pub fn router() -> Router<AppState> {
 }
 
 /// 从自然语言问题里提取检索关键词：去掉常见问句虚词后按空白切分
-fn extract_terms(q: &str) -> Vec<String> {
+pub(crate) fn extract_terms(q: &str) -> Vec<String> {
     let mut s = q.to_string();
     for w in [
         "上周", "上个月", "上星期", "这个月", "今天", "昨天", "最近", "之前", "前几天", "我说过",
@@ -65,7 +67,10 @@ async fn keyword_search(
              WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
                AND (content % $2 OR content ILIKE '%' || $2 || '%'
                     OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
-                    OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%'))
+                    OR COALESCE(summary, '') ILIKE '%' || $2 || '%'
+                    OR COALESCE(raw_text, '') ILIKE '%' || $2 || '%'
+                    OR EXISTS (SELECT 1 FROM unnest(tags) tag WHERE tag ILIKE '%' || $2 || '%')
+                    OR EXISTS (SELECT 1 FROM unnest(entities) ent WHERE ent ILIKE '%' || $2 || '%'))
              ORDER BY similarity(content, $2) DESC, created_at DESC
              LIMIT $3",
         )
@@ -102,42 +107,246 @@ fn cosine(a: &[f64], b: &[f64]) -> f64 {
     dot / (na.sqrt() * nb.sqrt())
 }
 
-/// 语义召回：返回按相似度排序的碎片；未配置 embedding 模型时返回 None
-async fn semantic_search(
-    state: &AppState,
+struct SemanticResult {
+    configured: bool,
+    has_vectors: bool,
+    items: Vec<Fragment>,
+}
+
+const PG_VECTOR_MAX_DIM: i32 = 16000;
+const PG_HNSW_MAX_DIM: i32 = 2000;
+
+fn pg_cache() -> &'static Mutex<std::collections::HashMap<i32, bool>> {
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<i32, bool>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn vec_table_name(dim: i32) -> anyhow::Result<String> {
+    if !(1..=PG_VECTOR_MAX_DIM).contains(&dim) {
+        anyhow::bail!("不支持的向量维度: {dim}");
+    }
+    Ok(format!("fragment_vec_{dim}"))
+}
+
+fn vector_literal(vec: &[f64]) -> String {
+    let mut out = String::with_capacity(vec.len() * 10 + 2);
+    out.push('[');
+    for (i, x) in vec.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let v = if x.is_finite() { *x } else { 0.0 };
+        out.push_str(&format!("{:.7}", v));
+    }
+    out.push(']');
+    out
+}
+
+async fn pgvector_ensure_table(pool: &PgPool, dim: i32) -> anyhow::Result<String> {
+    let table = vec_table_name(dim)?;
+    let create_table = format!(
+        "CREATE TABLE IF NOT EXISTS {table} (
+            fragment_id UUID PRIMARY KEY REFERENCES embeddings(fragment_id) ON DELETE CASCADE,
+            model       TEXT NOT NULL,
+            embedding   vector({dim}) NOT NULL,
+            created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+        )"
+    );
+    sqlx::query(&create_table).execute(pool).await?;
+    if dim <= PG_HNSW_MAX_DIM {
+        let create_index = format!(
+            "CREATE INDEX IF NOT EXISTS idx_{table}_hnsw ON {table} USING hnsw (embedding vector_cosine_ops)"
+        );
+        sqlx::query(&create_index).execute(pool).await?;
+    }
+    Ok(table)
+}
+
+async fn pgvector_ensure_dim_table(pool: &PgPool, dim: i32) -> Option<String> {
+    let table = vec_table_name(dim).ok()?;
+    if let Some(ready) = pg_cache().lock().ok().and_then(|c| c.get(&dim).copied()) {
+        return if ready { Some(table) } else { None };
+    }
+    let result = async {
+        let available: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'vector')",
+        )
+        .fetch_one(pool)
+        .await?;
+        if !available {
+            return Ok::<bool, anyhow::Error>(false);
+        }
+        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+            .execute(pool)
+            .await?;
+        pgvector_ensure_table(pool, dim).await?;
+        Ok(true)
+    }
+    .await;
+    let ready = match result {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!("pgvector 表准备失败（dim={dim}），回退数组向量检索: {e}");
+            false
+        }
+    };
+    if let Ok(mut cache) = pg_cache().lock() {
+        cache.insert(dim, ready);
+    }
+    if ready {
+        Some(table)
+    } else {
+        None
+    }
+}
+
+async fn pgvector_write(
+    pool: &PgPool,
+    dim: i32,
+    fragment_id: Uuid,
+    model: &str,
+    vec: &[f64],
+) -> anyhow::Result<()> {
+    let Some(table) = pgvector_ensure_dim_table(pool, dim).await else {
+        return Ok(());
+    };
+    let sql = format!(
+        "INSERT INTO {table} (fragment_id, model, embedding, created_at)
+         VALUES ($1, $2, $3::text::vector, now())
+         ON CONFLICT (fragment_id) DO UPDATE
+         SET model = EXCLUDED.model, embedding = EXCLUDED.embedding, created_at = now()"
+    );
+    let literal = vector_literal(vec);
+    sqlx::query(&sql)
+        .bind(fragment_id)
+        .bind(model)
+        .bind(&literal)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn pgvector_sync_dim(pool: &PgPool, dim: i32, table: &str) -> anyhow::Result<u64> {
+    let emb_count: i64 = sqlx::query_scalar("SELECT count(*) FROM embeddings WHERE dim = $1")
+        .bind(dim)
+        .fetch_one(pool)
+        .await?;
+    let vec_count: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(pool)
+        .await?;
+    if emb_count == vec_count {
+        return Ok(0);
+    }
+    let sql = format!(
+        "INSERT INTO {table} AS t (fragment_id, model, embedding, created_at)
+         SELECT e.fragment_id, e.model,
+                ('[' || btrim(e.vec::text, '{{}}') || ']')::vector,
+                e.created_at
+         FROM embeddings e
+         WHERE e.dim = $1
+         ON CONFLICT (fragment_id) DO UPDATE
+         SET model = EXCLUDED.model, embedding = EXCLUDED.embedding, created_at = EXCLUDED.created_at
+         WHERE t.model IS DISTINCT FROM EXCLUDED.model
+            OR t.created_at IS DISTINCT FROM EXCLUDED.created_at"
+    );
+    let res = sqlx::query(&sql).bind(dim).execute(pool).await?;
+    Ok(res.rows_affected())
+}
+
+/// 启动时初始化 pgvector（若数据库镜像带扩展）：建表/索引并把已有数组向量同步过去。
+/// 未安装 pgvector 时直接返回，调用方继续使用原有数组向量 + Rust 余弦方案。
+pub async fn init_pgvector(pool: &PgPool) {
+    let available: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_available_extensions WHERE name = 'vector')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or(false);
+    if !available {
+        tracing::info!("[向量] pgvector 扩展未安装，继续使用数组向量余弦检索");
+        return;
+    }
+    if let Err(e) = sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+        .execute(pool)
+        .await
+    {
+        tracing::warn!("[向量] 创建 pgvector 扩展失败，继续使用数组向量余弦检索: {e}");
+        return;
+    }
+    let dims: Vec<i32> = sqlx::query_scalar(
+        "SELECT DISTINCT dim FROM embeddings WHERE dim > 0 AND dim <= $1 ORDER BY dim",
+    )
+    .bind(PG_VECTOR_MAX_DIM)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let mut synced_total = 0u64;
+    for dim in &dims {
+        match pgvector_ensure_table(pool, *dim).await {
+            Ok(table) => {
+                if let Ok(mut cache) = pg_cache().lock() {
+                    cache.insert(*dim, true);
+                }
+                match pgvector_sync_dim(pool, *dim, &table).await {
+                    Ok(n) => synced_total += n,
+                    Err(e) => tracing::warn!("[向量] 同步 dim={dim} 到 pgvector 失败: {e}"),
+                }
+            }
+            Err(e) => tracing::warn!("[向量] 创建 pgvector 表 dim={dim} 失败: {e}"),
+        }
+    }
+    tracing::info!(
+        "[向量] pgvector 就绪：维度 {:?}，本次同步 {} 条历史向量",
+        dims,
+        synced_total
+    );
+}
+
+async fn pgvector_search(
+    pool: &PgPool,
     user_id: Uuid,
-    query: &str,
+    model: &str,
+    qv: &[f64],
     limit: i64,
-) -> AppResult<Option<Vec<Fragment>>> {
-    let llm_arc = state.llm_for(user_id).await;
-    let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
+) -> AppResult<Option<(bool, Vec<(Uuid, f64)>)>> {
+    let dim = qv.len() as i32;
+    let Some(table) = pgvector_ensure_dim_table(pool, dim).await else {
         return Ok(None);
     };
-    let qvec = match llm.embed(&[query.to_string()]).await {
-        Ok(mut v) if !v.is_empty() => v.remove(0),
-        Ok(_) => return Ok(None),
+    let literal = vector_literal(qv);
+    let sql = format!(
+        "SELECT e.fragment_id, (1 - (e.embedding <=> $2::text::vector))::double precision AS score
+         FROM {table} e
+         JOIN fragments f ON f.id = e.fragment_id
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE
+           AND e.model = $3
+         ORDER BY e.embedding <=> $2::text::vector
+         LIMIT $4"
+    );
+    let fetch_limit = (limit * 2).clamp(20, 100);
+    let rows = match sqlx::query(&sql)
+        .bind(user_id)
+        .bind(&literal)
+        .bind(model)
+        .bind(fetch_limit)
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => rows,
         Err(e) => {
-            tracing::warn!("查询向量化失败: {e}");
+            tracing::warn!("pgvector 查询失败，回退数组向量检索: {e}");
             return Ok(None);
         }
     };
-    let qv: Vec<f64> = qvec.iter().map(|x| *x as f64).collect();
-
-    let rows = sqlx::query(
-        "SELECT e.fragment_id, e.vec FROM embeddings e
-         JOIN fragments f ON f.id = e.fragment_id
-         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE",
-    )
-    .bind(user_id)
-    .fetch_all(&state.pool)
-    .await?;
-
+    let has_vectors = !rows.is_empty();
+    if !has_vectors {
+        return Ok(Some((false, vec![])));
+    }
     let mut scored: Vec<(Uuid, f64)> = rows
         .into_iter()
         .filter_map(|r| {
             let id: Uuid = r.get("fragment_id");
-            let vec: Vec<f64> = r.get("vec");
-            let score = cosine(&qv, &vec);
+            let score: f64 = r.get::<f64, _>("score");
             if score > 0.32 {
                 Some((id, score))
             } else {
@@ -147,9 +356,87 @@ async fn semantic_search(
         .collect();
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     scored.truncate(limit as usize);
+    Ok(Some((true, scored)))
+}
+
+/// 语义召回：只使用当前 embedding 模型且维度一致的向量；未配置模型时返回 configured=false
+async fn semantic_search(
+    state: &AppState,
+    user_id: Uuid,
+    query: &str,
+    limit: i64,
+) -> AppResult<SemanticResult> {
+    let llm_arc = state.llm_for(user_id).await;
+    let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
+        return Ok(SemanticResult {
+            configured: false,
+            has_vectors: false,
+            items: vec![],
+        });
+    };
+    let qvec = match llm.embed(&[query.to_string()]).await {
+        Ok(mut v) if !v.is_empty() => v.remove(0),
+        Ok(_) => {
+            return Ok(SemanticResult {
+                configured: true,
+                has_vectors: false,
+                items: vec![],
+            })
+        }
+        Err(e) => {
+            tracing::warn!("查询向量化失败: {e}");
+            return Ok(SemanticResult {
+                configured: true,
+                has_vectors: false,
+                items: vec![],
+            });
+        }
+    };
+    let qv: Vec<f64> = qvec.iter().map(|x| *x as f64).collect();
+    let model = llm.embed_model_name().to_string();
+
+    let pg_result = pgvector_search(&state.pool, user_id, &model, &qv, limit).await?;
+    let (has_vectors, scored): (bool, Vec<(Uuid, f64)>) = match pg_result {
+        Some((true, pg_scored)) => (true, pg_scored),
+        _ => {
+            // 未安装 pgvector / 该维度表未就绪 / 缺少向量：回退到数组向量内存计算
+            let rows = sqlx::query(
+                "SELECT e.fragment_id, e.vec FROM embeddings e
+                 JOIN fragments f ON f.id = e.fragment_id
+                 WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE
+                   AND e.model = $2 AND e.dim = $3",
+            )
+            .bind(user_id)
+            .bind(&model)
+            .bind(qv.len() as i32)
+            .fetch_all(&state.pool)
+            .await?;
+            let hv = !rows.is_empty();
+            let mut sc: Vec<(Uuid, f64)> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    let id: Uuid = r.get("fragment_id");
+                    let vec: Vec<f64> = r.get("vec");
+                    let score = cosine(&qv, &vec);
+                    if score > 0.32 {
+                        Some((id, score))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            sc.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+            sc.truncate(limit as usize);
+            (hv, sc)
+        }
+    };
     let ids: Vec<Uuid> = scored.iter().map(|(id, _)| *id).collect();
     if ids.is_empty() {
-        return Ok(Some(vec![]));
+        return Ok(SemanticResult {
+            configured: true,
+            has_vectors,
+            items: vec![],
+        });
     }
     let frags = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments WHERE user_id = $1 AND id = ANY($2) AND deleted_at IS NULL AND is_private = FALSE",
@@ -162,7 +449,11 @@ async fn semantic_search(
         .iter()
         .filter_map(|id| frags.iter().find(|f| f.id == *id).cloned())
         .collect();
-    Ok(Some(ordered))
+    Ok(SemanticResult {
+        configured: true,
+        has_vectors,
+        items: ordered,
+    })
 }
 
 /// 倒数排名融合（RRF）：把关键词与语义两路候选按排名融合，并叠加轻微时效 / 精确主题标签加权
@@ -218,20 +509,27 @@ fn rrf_fuse(
 }
 
 /// 混合检索：关键词 + 语义各自召回，再经 RRF 融合排序
-async fn search_hybrid(
+/// 返回 (结果, 是否实际使用了语义向量, 检索模式)
+pub(crate) async fn search_hybrid(
     state: &AppState,
     user_id: Uuid,
     terms: &[String],
     query: &str,
     limit: i64,
-) -> AppResult<(Vec<Fragment>, bool)> {
+) -> AppResult<(Vec<Fragment>, bool, String)> {
     let limit_usize = limit.clamp(1, 50) as usize;
     let keyword = keyword_search(state, user_id, terms, (limit * 2).max(limit)).await?;
-    let semantic_opt = semantic_search(state, user_id, query, 20).await?;
-    let semantic_used = semantic_opt.is_some();
-    let semantic = semantic_opt.unwrap_or_default();
-    let fused = rrf_fuse(keyword, semantic, limit_usize, terms);
-    Ok((fused, semantic_used))
+    let semantic = semantic_search(state, user_id, query, 20).await?;
+    let semantic_used = semantic.has_vectors;
+    let mode = if !semantic.configured {
+        "keyword_no_embedding"
+    } else if !semantic.has_vectors {
+        "keyword_no_vectors"
+    } else {
+        "hybrid"
+    };
+    let fused = rrf_fuse(keyword, semantic.items, limit_usize, terms);
+    Ok((fused, semantic_used, mode.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -247,6 +545,8 @@ struct AskResp {
     answer: String,
     answer_source: String,
     semantic: bool,
+    #[serde(default)]
+    search_mode: String,
     terms: Vec<String>,
     hits: Vec<Fragment>,
     memories_used: usize,
@@ -270,7 +570,7 @@ async fn ask(
     let limit = req.limit.unwrap_or(20).clamp(1, 50);
     let terms = extract_terms(&q);
 
-    let (hits, semantic) =
+    let (hits, semantic, search_mode) =
         search_hybrid(&state, user_id, &terms, &q, limit).await?;
 
     let memories: Vec<String> = sqlx::query_scalar(
@@ -335,13 +635,14 @@ async fn ask(
     let projects = search_projects(&state, user_id, &q).await;
     let events = search_events(&state, user_id, &q).await;
     tracing::info!(
-        "[问答] q=「{}」 关键词={:?} 命中={} 项目={} 日程={} 语义={} 记忆={} 回答来源={} 耗时={}ms",
+        "[问答] q=「{}」 关键词={:?} 命中={} 项目={} 日程={} 语义={} 模式={} 记忆={} 回答来源={} 耗时={}ms",
         q,
         terms,
         hits.len(),
         projects.len(),
         events.len(),
         semantic,
+        search_mode,
         memories_used,
         answer_source,
         started.elapsed().as_millis()
@@ -350,6 +651,7 @@ async fn ask(
         answer,
         answer_source,
         semantic,
+        search_mode,
         terms,
         hits,
         memories_used,
@@ -383,9 +685,13 @@ async fn eval_retrieval(
     let started = std::time::Instant::now();
     let hits: Vec<Fragment> = match mode.as_str() {
         "keyword" => keyword_search(&state, user_id, &terms, limit).await?,
-        "vector" => semantic_search(&state, user_id, &q, limit)
-            .await?
-            .ok_or_else(|| AppError::BadRequest("未配置 Embedding 模型".into()))?,
+        "vector" => {
+            let sem = semantic_search(&state, user_id, &q, limit).await?;
+            if !sem.configured {
+                return Err(AppError::BadRequest("未配置 Embedding 模型".into()));
+            }
+            sem.items
+        }
         "hybrid" => search_hybrid(&state, user_id, &terms, &q, limit).await?.0,
         _ => {
             return Err(AppError::BadRequest(
@@ -622,6 +928,7 @@ async fn ask_project(
         answer,
         answer_source,
         semantic: false,
+        search_mode: "keyword".into(),
         terms: vec![],
         hits: hits.into_iter().take(8).collect(),
         memories_used: 0,
@@ -630,19 +937,112 @@ async fn ask_project(
     }))
 }
 
+/// 统计某用户可向量化碎片（普通、未删除）与当前模型向量的覆盖情况
+/// 返回 (eligible_total, embedded_current, stale_other_model)
+async fn embedding_counts(
+    pool: &sqlx::PgPool,
+    user_id: Uuid,
+    model: Option<&str>,
+) -> anyhow::Result<(i64, i64, i64)> {
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM fragments
+         WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE",
+    )
+    .bind(user_id)
+    .fetch_one(pool)
+    .await?;
+    let Some(model) = model else {
+        return Ok((total, 0, 0));
+    };
+    let row = sqlx::query(
+        "SELECT
+           count(*) FILTER (WHERE e.model = $2) AS embedded,
+           count(*) FILTER (WHERE e.model IS NOT NULL AND e.model <> $2) AS stale
+         FROM fragments f
+         LEFT JOIN embeddings e ON e.fragment_id = f.id
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE",
+    )
+    .bind(user_id)
+    .bind(model)
+    .fetch_one(pool)
+    .await?;
+    Ok((total, row.get::<i64, _>("embedded"), row.get::<i64, _>("stale")))
+}
+
 async fn ai_status(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
 ) -> Json<serde_json::Value> {
     let llm = state.llm_for(user_id).await;
     let llm = llm.as_deref();
+    let embed_on = llm.map(|l| l.has_embed()).unwrap_or(false);
+    let model = if embed_on { llm.map(|l| l.embed_model_name()) } else { None };
+    let (total, vectors, stale) = embedding_counts(&state.pool, user_id, model)
+        .await
+        .unwrap_or((0, 0, 0));
     Json(serde_json::json!({
         "llm": llm.map(|l| l.has_chat()).unwrap_or(false),
-        "embedding": llm.map(|l| l.has_embed()).unwrap_or(false),
+        "embedding": embed_on,
+        "embedding_model": model,
+        "embedding_total": total,
+        "embedding_vectors": vectors,
+        "embedding_stale": stale,
+        "embedding_ready": embed_on && vectors > 0,
         "asr": llm.map(|l| l.has_asr()).unwrap_or(false),
         "vision": llm.map(|l| l.has_vision()).unwrap_or(false),
         "storage": state.storage.is_some(),
     }))
+}
+
+async fn embeddings_status(
+    State(state): State<AppState>,
+    CurrentUser(user_id): CurrentUser,
+) -> AppResult<Json<serde_json::Value>> {
+    let llm = state.llm_for(user_id).await;
+    let llm = llm.as_deref().filter(|l| l.has_embed());
+    let model = llm.map(|l| l.embed_model_name().to_string());
+    let (total, embedded, stale) = embedding_counts(&state.pool, user_id, model.as_deref())
+        .await
+        .map_err(AppError::Internal)?;
+    let pending = (total - embedded).max(0);
+    let pgvector: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'vector')",
+    )
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false);
+    Ok(Json(serde_json::json!({
+        "configured": llm.is_some(),
+        "model": model,
+        "total": total,
+        "embedded": embedded,
+        "stale": stale,
+        "pending": pending,
+        "backend": if pgvector { "pgvector" } else { "array" },
+    })))
+}
+
+fn fragment_embed_text(fragment: &Fragment) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if let Some(topic) = fragment.topic.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(topic);
+    }
+    if let Some(summary) = fragment.summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(summary);
+    }
+    let content = fragment.content.trim();
+    if !content.is_empty() {
+        parts.push(content);
+    }
+    let entities = fragment.entities.join(" ");
+    if !entities.trim().is_empty() {
+        parts.push(entities.as_str());
+    }
+    let tags = fragment.tags.join(" ");
+    if !tags.trim().is_empty() {
+        parts.push(tags.as_str());
+    }
+    parts.join("\n")
 }
 
 /// 给一条碎片生成并保存向量（新建碎片后异步调用；失败只记录日志）
@@ -654,12 +1054,7 @@ pub async fn ensure_embedding(state: &AppState, fragment: &Fragment) -> anyhow::
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
         return Ok(());
     };
-    let text = format!(
-        "{} {} {}",
-        fragment.topic.clone().unwrap_or_default(),
-        fragment.content,
-        fragment.tags.join(" ")
-    );
+    let text = fragment_embed_text(fragment);
     let vecs = llm.embed(&[text]).await?;
     let Some(v) = vecs.into_iter().next() else {
         return Ok(());
@@ -676,45 +1071,60 @@ pub async fn ensure_embedding(state: &AppState, fragment: &Fragment) -> anyhow::
     .bind(&vec)
     .execute(&state.pool)
     .await?;
+    if let Err(e) =
+        pgvector_write(&state.pool, vec.len() as i32, fragment.id, &model, &vec).await
+    {
+        tracing::warn!("写入 pgvector 失败（数组向量已保存）: {e}");
+    }
     Ok(())
 }
 
+#[derive(Deserialize, Default)]
+struct BackfillReq {
+    /// 单次最多处理条数，默认 100，最大 500
+    limit: Option<i64>,
+}
+
+/// 补全/重建历史碎片向量：处理缺少向量或向量来自旧模型的碎片。
+/// 客户端可循环调用，根据 remaining 显示进度。
 async fn backfill_embeddings(
     State(state): State<AppState>,
     CurrentUser(user_id): CurrentUser,
+    body: Option<Json<BackfillReq>>,
 ) -> AppResult<Json<serde_json::Value>> {
     let llm = state
         .llm_for(user_id)
         .await
         .filter(|l| l.has_embed())
         .ok_or_else(|| AppError::BadRequest("未配置 embedding 模型，请先在设置中配置".into()))?;
+    let model = llm.embed_model_name().to_string();
+    let limit = body
+        .and_then(|Json(b)| b.limit)
+        .unwrap_or(100)
+        .clamp(1, 500);
 
     let rows = sqlx::query_as::<_, Fragment>(
         "SELECT f.* FROM fragments f
          LEFT JOIN embeddings e ON e.fragment_id = f.id
-         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE AND e.fragment_id IS NULL
-         ORDER BY f.created_at DESC LIMIT 500",
+         WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE
+           AND (e.fragment_id IS NULL OR e.model <> $2)
+         ORDER BY f.created_at DESC LIMIT $3",
     )
     .bind(user_id)
+    .bind(&model)
+    .bind(limit)
     .fetch_all(&state.pool)
     .await?;
 
     let total = rows.len();
     let mut done = 0usize;
+    let mut failed = 0usize;
     for chunk in rows.chunks(16) {
-        let texts: Vec<String> = chunk
-            .iter()
-            .map(|f| {
-                format!(
-                    "{} {} {}",
-                    f.topic.clone().unwrap_or_default(),
-                    f.content,
-                    f.tags.join(" ")
-                )
-            })
-            .collect();
+        let texts: Vec<String> = chunk.iter().map(fragment_embed_text).collect();
         match llm.embed(&texts).await {
             Ok(vecs) => {
+                let mut saved = 0usize;
+                let mut db_failed = 0usize;
                 for (f, v) in chunk.iter().zip(vecs.into_iter()) {
                     let vec: Vec<f64> = v.iter().map(|x| *x as f64).collect();
                     let res = sqlx::query(
@@ -722,20 +1132,63 @@ async fn backfill_embeddings(
                          ON CONFLICT (fragment_id) DO UPDATE SET model = EXCLUDED.model, dim = EXCLUDED.dim, vec = EXCLUDED.vec, created_at = now()",
                     )
                     .bind(f.id)
-                    .bind(llm.embed_model_name())
+                    .bind(&model)
                     .bind(vec.len() as i32)
                     .bind(&vec)
                     .execute(&state.pool)
                     .await;
                     if res.is_ok() {
+                        saved += 1;
                         done += 1;
+                        if let Err(e) = pgvector_write(
+                            &state.pool,
+                            vec.len() as i32,
+                            f.id,
+                            &model,
+                            &vec,
+                        )
+                        .await
+                        {
+                            tracing::warn!("写入 pgvector 失败（数组向量已保存）: {e}");
+                        }
+                    } else {
+                        db_failed += 1;
+                        failed += 1;
                     }
                 }
+                let missing = chunk.len().saturating_sub(saved + db_failed);
+                failed += missing;
             }
-            Err(e) => tracing::warn!("批量向量化失败: {e}"),
+            Err(e) => {
+                tracing::warn!("批量向量化失败: {e}");
+                failed += chunk.len();
+            }
         }
     }
-    Ok(Json(serde_json::json!({ "total": total, "embedded": done })))
+    let (eligible, embedded_now, stale) = embedding_counts(&state.pool, user_id, Some(&model))
+        .await
+        .unwrap_or((0, 0, 0));
+    let remaining = (eligible - embedded_now).max(0);
+    let pending_before = (remaining + done as i64).max(0);
+    tracing::info!(
+        "[向量] 用户={} 模型={} 本批={} 成功={} 失败={} 剩余={} 旧模型={} 待处理前={}",
+        user_id,
+        model,
+        total,
+        done,
+        failed,
+        remaining,
+        stale,
+        pending_before
+    );
+    Ok(Json(serde_json::json!({
+        "total": total,
+        "embedded": done,
+        "failed": failed,
+        "remaining": remaining,
+        "stale": stale,
+        "model": model,
+    })))
 }
 
 #[derive(Deserialize, Default)]
@@ -865,6 +1318,33 @@ mod tests {
         assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-9);
         assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0);
         assert_eq!(cosine(&[], &[]), 0.0);
+    }
+
+    #[test]
+    fn vector_literal_formats_pgvector_text() {
+        assert_eq!(
+            vector_literal(&[1.0, -0.5, f64::NAN]),
+            "[1.0000000,-0.5000000,0.0000000]"
+        );
+    }
+
+    #[test]
+    fn vec_table_name_validates_dimension() {
+        assert_eq!(vec_table_name(1024).unwrap(), "fragment_vec_1024");
+        assert!(vec_table_name(0).is_err());
+        assert!(vec_table_name(20_000).is_err());
+    }
+
+    #[test]
+    fn embed_text_includes_summary_entities_and_tags() {
+        let mut f = test_frag("正文内容", Some("主题"));
+        f.summary = Some("一句话摘要".into());
+        f.entities = vec!["实体A".into()];
+        f.tags = vec!["标签1".into()];
+        let text = fragment_embed_text(&f);
+        for part in ["主题", "一句话摘要", "正文内容", "实体A", "标签1"] {
+            assert!(text.contains(part), "缺少 {part}: {text}");
+        }
     }
 }
 
@@ -1025,18 +1505,78 @@ pub async fn public_report(
         .unwrap_or_default();
     let total = summary.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
     let delta_label = text_of(summary.get("delta_label"));
-    let themes: Vec<(String, u64)> = summary
+    fn cat_color(cat: &str) -> &'static str {
+        match cat {
+            "项目" => "#4C5E9C",
+            "随想" => "#A8752C",
+            "知识" => "#2F7A68",
+            "待办" => "#BF5B3F",
+            _ => "#8A918C",
+        }
+    }
+    fn short_date(v: Option<&serde_json::Value>) -> String {
+        let raw = v.and_then(|x| x.as_str()).unwrap_or("");
+        let bytes = raw.as_bytes();
+        if bytes.len() >= 10 && bytes[4] == b'-' && bytes[7] == b'-' {
+            format!("{}.{}", &raw[5..7], &raw[8..10])
+        } else {
+            raw.chars().take(10).collect()
+        }
+    }
+    let themes: Vec<(String, u64, String)> = summary
         .get("themes")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|t| {
                     let topic = text_of(t.get("topic"));
-                    if topic.is_empty() { None } else { Some((topic, t.get("count").and_then(|c| c.as_u64()).unwrap_or(0))) }
+                    if topic.is_empty() {
+                        None
+                    } else {
+                        Some((
+                            topic,
+                            t.get("count").and_then(|c| c.as_u64()).unwrap_or(0),
+                            text_of(t.get("cat")),
+                        ))
+                    }
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let comp_v = summary.get("composition").or_else(|| summary.get("by_category"));
+    let comp_num = |key: &str| comp_v.and_then(|c| c.get(key)).and_then(|x| x.as_u64()).unwrap_or(0);
+    let comp = (comp_num("proj"), comp_num("think"), comp_num("know"), comp_num("todo"));
+
+    #[derive(Default)]
+    struct PubBucket {
+        label: String,
+        count: u64,
+        proj: u64,
+        think: u64,
+        know: u64,
+        todo: u64,
+    }
+    let rhythm_buckets: Vec<PubBucket> = summary
+        .get("rhythm")
+        .and_then(|r| r.get("buckets"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|b| {
+                    let n = |k: &str| b.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                    PubBucket {
+                        label: text_of(b.get("label")),
+                        count: n("count"),
+                        proj: n("proj"),
+                        think: n("think"),
+                        know: n("know"),
+                        todo: n("todo"),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let rhythm_total: u64 = rhythm_buckets.iter().map(|b| b.count).sum();
     let todos: Vec<String> = summary
         .get("todos")
         .and_then(|v| v.as_array())
@@ -1059,34 +1599,152 @@ pub async fn public_report(
         .unwrap_or("")
         .trim()
         .to_string();
-    let sources: Vec<(u64, String)> = summary
+    #[derive(Clone, Default)]
+    struct PubHighlight {
+        ref_no: u64,
+        cat: String,
+        topic: String,
+        text: String,
+        date: String,
+    }
+    let source_items: Vec<PubHighlight> = summary
         .get("sources")
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
                 .filter_map(|s| {
                     let n = s.get("ref").and_then(|x| x.as_u64())?;
-                    let title = s
+                    let text = s
                         .get("summary")
                         .and_then(|x| x.as_str())
                         .or_else(|| s.get("topic").and_then(|x| x.as_str()))
                         .unwrap_or("")
                         .trim()
                         .to_string();
-                    if title.is_empty() { None } else { Some((n, title)) }
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Some(PubHighlight {
+                        ref_no: n,
+                        cat: text_of(s.get("cat")),
+                        topic: text_of(s.get("topic")),
+                        text,
+                        date: short_date(s.get("created_at")),
+                    })
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let sources: Vec<(u64, String)> = source_items
+        .iter()
+        .map(|s| (s.ref_no, s.text.clone()))
+        .collect();
+    let mut highlights: Vec<PubHighlight> = summary
+        .get("highlights")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|h| {
+                    let text = text_of(h.get("text")).chars().take(140).collect::<String>();
+                    if text.is_empty() {
+                        return None;
+                    }
+                    Some(PubHighlight {
+                        ref_no: h.get("ref").and_then(|x| x.as_u64()).unwrap_or(0),
+                        cat: text_of(h.get("cat")),
+                        topic: text_of(h.get("topic")),
+                        text,
+                        date: short_date(h.get("created_at")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if highlights.is_empty() {
+        highlights = source_items.iter().take(4).cloned().collect();
+    }
+    let stats = summary.get("stats");
+    let stat_num = |key: &str| stats.and_then(|s| s.get(key)).and_then(|v| v.as_u64()).unwrap_or(0);
+    let active_days = stat_num("active_days");
+    let continuous_days = stat_num("continuous_days");
+    let active_day = stats.and_then(|s| s.get("active_day")).filter(|v| v.is_object());
+    let active_day_label = text_of(active_day.and_then(|v| v.get("label")));
+    let active_day_date = text_of(active_day.and_then(|v| v.get("date")));
+    let active_day_count = active_day.and_then(|v| v.get("count")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let peak_hour = stats.and_then(|s| s.get("peak_hour")).filter(|v| v.is_object());
+    let peak_hour_label = text_of(peak_hour.and_then(|v| v.get("label")));
+    let peak_hour_count = peak_hour.and_then(|v| v.get("count")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let top_tags: Vec<(String, u64)> = stats
+        .and_then(|s| s.get("top_tags"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let tag = text_of(t.get("tag"));
+                    if tag.is_empty() {
+                        None
+                    } else {
+                        Some((tag, t.get("count").and_then(|c| c.as_u64()).unwrap_or(0)))
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    fn cover_svg(total: u64, comp: (u64, u64, u64, u64), theme_count: usize) -> String {
+        let layers = [
+            ("#4C5E9C", comp.0),
+            ("#A8752C", comp.1),
+            ("#2F7A68", comp.2),
+            ("#BF5B3F", comp.3),
+        ];
+        let sum: u64 = layers.iter().map(|l| l.1).sum();
+        let denom = sum.max(1) as f64;
+        let mut acc = 0.0f64;
+        let mut paths = String::new();
+        for (i, (color, value)) in layers.iter().enumerate() {
+            let frac = if sum > 0 { *value as f64 / denom } else { 0.25 };
+            let h = (frac * 88.0).max(8.0);
+            let y = 178.0 - acc - h;
+            acc += h;
+            let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
+            let wave = dir * (4.0 + ((i * 3) % 5) as f64);
+            let d = format!(
+                "M0 {:.1} C 72 {:.1}, 150 {:.1}, 320 {:.1} L 320 {:.1} C 220 {:.1}, 90 {:.1}, 0 {:.1} Z",
+                y + 6.0,
+                y - wave,
+                y + wave,
+                y + 4.0,
+                y + h + 4.0,
+                y + h - wave,
+                y + h + wave,
+                y + h
+            );
+            paths.push_str(&format!(
+                "<path d=\"{}\" fill=\"{}\" opacity=\".86\" stroke=\"#1F2421\" stroke-width=\".8\"/>",
+                d, color
+            ));
+        }
+        let seed = (total + theme_count as u64 * 3) % 9;
+        format!(
+            r##"<svg class="mg-cover-art" viewBox="0 0 320 200" role="img" aria-label="本期沉积层插画"><defs><pattern id="mg-dots" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r=".65" fill="#1F2421" opacity=".09"/></pattern></defs><rect x="0" y="0" width="320" height="200" rx="4" fill="#EFE8D9"/><rect x="0" y="0" width="320" height="200" rx="4" fill="url(#mg-dots)"/><circle cx="252" cy="50" r="34" fill="#E7D6B8" stroke="#1F2421" stroke-width="1" opacity=".9"/><path d="M52 48 Q 135 8 226 43" fill="none" stroke="#1F2421" stroke-width="1" opacity=".35"/><g stroke="#1F2421" stroke-width="1" fill="none" opacity=".58"><line x1="42" y1="138" x2="42" y2="34"/><path d="M42 {} C 30 {}, 25 {}, 34 {}"/><path d="M42 {} C 56 {}, 60 {}, 50 {}"/><path d="M42 {} C 29 {}, 24 {}, 33 {}"/><path d="M42 {} C 57 {}, 61 {}, 52 {}"/></g>{}<line x1="0" y1="192" x2="320" y2="192" stroke="#1F2421" stroke-width="1"/><text x="12" y="187" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8" letter-spacing="1.4" fill="#1F2421">DEPOSIT · {:02}</text><text x="308" y="187" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8" letter-spacing="1.2" fill="#1F2421">THEMES {}</text></svg>"##,
+            54 + seed, 48 + seed, 38 + seed, 31 + seed,
+            66 + seed, 60 + seed, 49 + seed, 43 + seed,
+            78 + seed, 72 + seed, 62 + seed, 56 + seed,
+            92 + seed, 86 + seed, 74 + seed, 68 + seed,
+            paths, total, theme_count
+        )
+    }
 
     let mut body_html = String::new();
     if !lead.is_empty() || !paragraphs.is_empty() {
         body_html.push_str("<section class=\"mg-hero\">");
         if total > 0 {
             body_html.push_str(&format!(
-                "<aside class=\"mg-kpi\"><div class=\"mg-num\">{total:02}</div><div class=\"mg-kpi-label\">{}新增碎片</div>{}</aside>",
+                "<aside class=\"mg-kpi\"><div class=\"mg-num\">{total:02}</div><div class=\"mg-kpi-label\">{}新增碎片</div>{}{}</aside>",
                 if is_daily { "当日" } else { "本周" },
-                if delta_label.is_empty() { String::new() } else { format!("<span class=\"mg-delta\">{}</span>", esc(&delta_label)) }
+                if delta_label.is_empty() { String::new() } else { format!("<span class=\"mg-delta\">{}</span>", esc(&delta_label)) },
+                cover_svg(total, comp, themes.len())
             ));
         }
         body_html.push_str("<div class=\"mg-prose\">");
@@ -1097,6 +1755,53 @@ pub async fn public_report(
             body_html.push_str(&format!("<p class=\"mg-para\">{}</p>", esc(para)));
         }
         body_html.push_str("</div></section>");
+        let mut stat_cells: Vec<(String, String)> = Vec::new();
+        if active_days > 0 {
+            stat_cells.push((active_days.to_string(), "活跃天数".to_string()));
+        }
+        if continuous_days > 0 {
+            stat_cells.push((continuous_days.to_string(), "最长连续沉积（天）".to_string()));
+        }
+        if !is_daily && !active_day_label.is_empty() {
+            let mut label = format!("最活跃日");
+            if !active_day_date.is_empty() {
+                label.push_str(&format!(" · {}", active_day_date));
+            }
+            if active_day_count > 0 {
+                label.push_str(&format!(" · {} 条", active_day_count));
+            }
+            stat_cells.push((active_day_label.clone(), label));
+        }
+        if !peak_hour_label.is_empty() {
+            let label = if peak_hour_count > 0 {
+                format!("最集中时段 · {} 条", peak_hour_count)
+            } else {
+                "最集中时段".to_string()
+            };
+            stat_cells.push((peak_hour_label.clone(), label));
+        }
+        if !stat_cells.is_empty() {
+            body_html.push_str("<div class=\"mg-stats-strip\">");
+            for (value, label) in &stat_cells {
+                body_html.push_str(&format!(
+                    "<div><b>{}</b><span>{}</span></div>",
+                    esc(value),
+                    esc(label)
+                ));
+            }
+            body_html.push_str("</div>");
+        }
+        if !top_tags.is_empty() {
+            body_html.push_str("<div class=\"mg-top-tags\"><span class=\"mg-tags-label\">高频标签</span>");
+            for (tag, count) in &top_tags {
+                body_html.push_str(&format!(
+                    "<em>#{}{}</em>",
+                    esc(tag),
+                    if *count > 1 { format!(" ×{}", count) } else { String::new() }
+                ));
+            }
+            body_html.push_str("</div>");
+        }
         if !actions.is_empty() {
             body_html.push_str("<section class=\"mg-section\"><h2>脉络与动作</h2><ul class=\"mg-actions\">");
             for a in &actions {
@@ -1112,7 +1817,7 @@ pub async fn public_report(
 
     if !themes.is_empty() {
         body_html.push_str("<section class=\"mg-section\"><h2>主题索引</h2><div class=\"mg-tags\">");
-        for (topic, count) in &themes {
+        for (topic, count, _) in &themes {
             body_html.push_str(&format!("<span>#{} <em>×{}</em></span>", esc(topic), count));
         }
         body_html.push_str("</div></section>");
@@ -1129,6 +1834,90 @@ pub async fn public_report(
             "<section class=\"mg-section\"><h2>你可能忘了</h2><blockquote class=\"mg-forgot\">「{}」</blockquote></section>",
             esc(&forgot)
         ));
+    }
+    if !rhythm_buckets.is_empty() && rhythm_total > 0 {
+        let max = rhythm_buckets.iter().map(|b| b.count).max().unwrap_or(1).max(1) as f64;
+        body_html.push_str(&format!(
+            "<section class=\"mg-section\"><div class=\"mg-kicker\"><span>{}</span><span>DEPOSIT RHYTHM</span></div><div class=\"rhythm-chart\">",
+            if is_daily { "一天沉积节奏" } else { "一周沉积节奏" }
+        ));
+        for b in &rhythm_buckets {
+            let h = if b.count > 0 { ((b.count as f64 / max) * 94.0).round().max(5.0) } else { 2.0 };
+            let mut segs = String::new();
+            if b.count > 0 {
+                for (key, n, color) in [
+                    ("proj", b.proj, "#4C5E9C"),
+                    ("think", b.think, "#A8752C"),
+                    ("know", b.know, "#2F7A68"),
+                    ("todo", b.todo, "#BF5B3F"),
+                ] {
+                    if n > 0 {
+                        segs.push_str(&format!(
+                            "<span style=\"flex-grow:{};background:{}\" data-k=\"{}\"></span>",
+                            n, color, key
+                        ));
+                    }
+                }
+            }
+            body_html.push_str(&format!(
+                "<div class=\"rhythm-col\" title=\"{} · {} 条\"><div class=\"rhythm-count\">{}</div><div class=\"rhythm-bar\" style=\"height:{}px;opacity:{}\">{}</div><div class=\"rhythm-label\">{}</div></div>",
+                esc(&b.label),
+                b.count,
+                if b.count > 0 { b.count.to_string() } else { String::new() },
+                h,
+                if b.count > 0 { 1.0 } else { 0.35 },
+                segs,
+                esc(&b.label)
+            ));
+        }
+        body_html.push_str("</div></section>");
+    }
+    if !themes.is_empty() {
+        let visible: Vec<&(String, u64, String)> = themes.iter().take(10).collect();
+        let max = visible.iter().map(|t| t.1).max().unwrap_or(1).max(1) as f64;
+        body_html.push_str(
+            "<section class=\"mg-section\"><div class=\"mg-kicker\"><span>主题书架</span><span>THEME SHELF</span></div><div class=\"mg-bookshelf\">",
+        );
+        for (i, (topic, count, cat)) in visible.iter().enumerate() {
+            let c = (*count).max(1);
+            let h = (62.0 + (c as f64 / max) * 42.0 + ((i * 7) % 9) as f64).round() as u64;
+            let w = (32.0 + (c as f64 / max) * 22.0).round() as u64;
+            body_html.push_str(&format!(
+                "<div class=\"shelf-book\" title=\"#{} × {}\" style=\"height:{}px;width:{}px;background:{}\"><span class=\"shelf-book-title\">#{}</span><em>{}</em></div>",
+                esc(topic),
+                count,
+                h,
+                w,
+                cat_color(cat),
+                esc(topic),
+                count
+            ));
+        }
+        body_html.push_str("</div></section>");
+    }
+    if !highlights.is_empty() {
+        body_html.push_str(
+            "<section class=\"mg-section\"><div class=\"mg-kicker\"><span>本期高光</span><span>SELECTED FRAGMENTS</span></div><div class=\"mg-hl-grid\">",
+        );
+        for (i, h) in highlights.iter().enumerate() {
+            let ref_no = if h.ref_no > 0 { h.ref_no } else { (i + 1) as u64 };
+            let meta = if h.topic.is_empty() {
+                if h.cat.is_empty() { "碎片".to_string() } else { h.cat.clone() }
+            } else if h.cat.is_empty() {
+                format!("#{}", h.topic)
+            } else {
+                format!("{} · #{}", h.cat, h.topic)
+            };
+            body_html.push_str(&format!(
+                "<div class=\"hl-card\"><span class=\"hl-bar\" style=\"background:{}\"></span><div class=\"hl-meta\"><span>{}</span><em>REF {:02}</em></div><p class=\"hl-text\">「{}」</p><div class=\"hl-foot\"><span>{}</span></div></div>",
+                cat_color(&h.cat),
+                esc(&meta),
+                ref_no,
+                esc(&h.text),
+                esc(&h.date)
+            ));
+        }
+        body_html.push_str("</div></section>");
     }
     if !sources.is_empty() {
         body_html.push_str("<section class=\"mg-section mg-sources\"><h2>来源碎片</h2><ol>");
@@ -1172,8 +1961,34 @@ pub async fn public_report(
   .mg-tags em{{font-style:normal;color:var(--ink3);margin-left:4px}}
   .mg-forgot{{margin:0;padding:12px 16px;border-left:3px solid var(--seal);background:rgba(168,56,43,.05);font-family:'Songti SC',serif;font-size:14px;line-height:1.9}}
   .mg-sources ol{{margin:0;padding-left:22px;font-size:12px;color:var(--ink3);line-height:1.8}}
+  .mg-stats-strip{{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:22px}}
+  .mg-stats-strip>div{{display:flex;flex-direction:column;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:2px;background:rgba(255,253,247,.45)}}
+  .mg-stats-strip b{{font-family:'Noto Serif SC','Songti SC',serif;font-size:18px;font-weight:600;line-height:1.25;color:var(--ink)}}
+  .mg-stats-strip span{{font-family:'JetBrains Mono','SF Mono',monospace;font-size:9px;letter-spacing:.5px;color:var(--ink3)}}
+  .mg-top-tags{{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}}
+  .mg-tags-label{{font-family:'JetBrains Mono','SF Mono',monospace;font-size:9px;letter-spacing:1px;text-transform:uppercase;color:var(--ink3)}}
+  .mg-top-tags em{{padding:3px 8px;border:1px solid var(--line);border-radius:2px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:10px;font-style:normal;color:var(--ink2);background:rgba(255,253,247,.5)}}
+  .mg-cover-art{{display:block;width:100%;max-width:200px;height:auto;margin-top:16px;border:1px solid var(--line);border-radius:3px;box-shadow:0 6px 16px -12px rgba(31,36,33,.35)}}
+  .mg-kicker{{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px;font-family:'JetBrains Mono','SF Mono',monospace;font-size:9.5px;letter-spacing:1.5px;text-transform:uppercase;color:var(--ink3)}}
+  .rhythm-chart{{display:flex;align-items:flex-end;gap:12px;height:140px;padding:6px 4px 0}}
+  .rhythm-col{{flex:1;min-width:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px}}
+  .rhythm-count{{height:13px;font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ink3)}}
+  .rhythm-bar{{width:min(36px,72%);min-height:2px;display:flex;flex-direction:column-reverse;overflow:hidden;border-radius:2px 2px 0 0;background:rgba(31,36,33,.08)}}
+  .rhythm-bar>span{{display:block;width:100%;flex-basis:0}}
+  .rhythm-label{{font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ink3);white-space:nowrap}}
+  .mg-bookshelf{{display:flex;align-items:flex-end;gap:7px;min-height:112px;padding:0 4px;overflow-x:auto;border-bottom:4px solid var(--ink);scrollbar-width:thin}}
+  .shelf-book{{flex:0 0 auto;min-width:30px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:7px 0 8px;border-radius:2px 2px 0 0;color:var(--paper);box-shadow:inset -4px 0 0 rgba(0,0,0,.16),0 2px 0 rgba(0,0,0,.12);font-family:'Noto Serif SC','Songti SC',serif}}
+  .shelf-book-title{{writing-mode:vertical-rl;transform:rotate(180deg);font-size:10.5px;line-height:1.25;letter-spacing:.5px;max-height:82%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+  .shelf-book em{{font-family:'JetBrains Mono',monospace;font-size:8.5px;font-style:normal;opacity:.84}}
+  .mg-hl-grid{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}}
+  .hl-card{{position:relative;display:flex;flex-direction:column;gap:8px;padding:14px 16px 12px 19px;border:1px solid var(--line);border-radius:2px;background:rgba(255,253,247,.55);overflow:hidden}}
+  .hl-bar{{position:absolute;left:0;top:0;bottom:0;width:4px}}
+  .hl-meta{{display:flex;justify-content:space-between;gap:8px;font-family:'JetBrains Mono',monospace;font-size:9px;letter-spacing:.4px;color:var(--ink3)}}
+  .hl-meta em{{font-style:normal;flex-shrink:0}}
+  .hl-text{{margin:0;font-family:'Noto Serif SC','Songti SC',serif;font-size:13.5px;line-height:1.75;color:var(--ink)}}
+  .hl-foot{{display:flex;justify-content:space-between;gap:8px;font-family:'JetBrains Mono',monospace;font-size:9px;color:var(--ink3)}}
   .mono-foot{{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:28px;padding-top:12px;border-top:1px solid var(--line);font-family:'JetBrains Mono',monospace;font-size:9.5px;letter-spacing:1.2px;color:var(--ink3);text-transform:uppercase}}
-  @media (max-width:720px){{.mg-hero{{grid-template-columns:1fr;gap:18px}}.mono-title-row{{align-items:flex-start}}.mono-right{{text-align:left}}}}
+  @media (max-width:720px){{.mg-hero{{grid-template-columns:1fr;gap:18px}}.mono-title-row{{align-items:flex-start}}.mono-right{{text-align:left}}.mg-hl-grid{{grid-template-columns:1fr}}.rhythm-chart{{gap:6px}}.rhythm-label{{font-size:8px}}}}
   @media print{{body{{background:#fff;padding:0}}.mono-wrap{{box-shadow:none;border:none;max-width:none;padding:0}}}}
 </style></head><body>
 <div class="mono-wrap">
