@@ -5,7 +5,7 @@
 ## 组成
 
 - `server`：Rust 后端（API + WebSocket + 后台加工 + 定时报告/推送）
-- `db`：PostgreSQL 16（默认官方 `postgres:16`，向量以数组存储；如需 pgvector 可用 `PG_IMAGE=pgvector/pgvector:pg16`；数据持久化到 `grainever_prod_pgdata`）
+- `db`：PostgreSQL 16（默认 `pgvector/pgvector:pg16`，启用 HNSW 向量索引；若无法拉取该镜像可设 `PG_IMAGE=postgres:16` 回退数组向量；数据持久化到 `grainever_prod_pgdata`）
 - `minio`：对象存储（语音 / 图片 / 头像，持久化到 `grainever_prod_miniodata`）
 - `caddy`：可选内置 HTTPS 反向代理与自动证书（对外 80/443；复用宿主机 Nginx 时使用 `docker-compose.existing-nginx.yml`，只启动 `db / minio / server`）
 
@@ -67,17 +67,12 @@ location ^~ /downloads/ {
 
 然后把 `GrainEver_<version>_<arch>.dmg` 上传到该目录即可。
 
-## 启用 pgvector 向量索引（可选）
+## pgvector 向量索引（默认启用）
 
-默认官方 `postgres:16` 镜像使用普通数组存向量，由服务端计算余弦相似度，个人几百到几千条碎片足够使用。需要 HNSW 近似最近邻检索时，可切换为自带 pgvector 扩展的 PostgreSQL 16 镜像（只需更换镜像，数据目录兼容，不需要重建数据库）：
+默认部署使用自带 pgvector 扩展的 PostgreSQL 16 镜像 `pgvector/pgvector:pg16`，语义检索走 HNSW 近似最近邻索引。已有旧部署从 `postgres:16` 升级时只需更换镜像，数据目录兼容，不需要导出/导入数据库：
 
 1. 先备份数据库：`./scripts/backup-prod.sh`。
-2. 在 `deploy/.env.prod` 增加或修改：
-
-```bash
-PG_IMAGE=pgvector/pgvector:pg16
-```
-
+2. 确认 `deploy/.env.prod` 里没有把 `PG_IMAGE` 固定为旧值 `postgres:16`（如需回退数组模式才设 `PG_IMAGE=postgres:16`）。
 3. 拉取镜像并重建数据库容器（保留原 `pgdata` 卷）：
 
 ```bash

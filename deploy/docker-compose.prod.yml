@@ -2,8 +2,8 @@ name: grainever-prod
 
 services:
   db:
-    # 默认使用官方 postgres:16（应用向量存普通数组，不强制 pgvector，可省磁盘）；需要 pgvector 可设 PG_IMAGE=pgvector/pgvector:pg16
-    image: ${PG_IMAGE:-postgres:16}
+    # 默认使用带 pgvector 扩展的 PostgreSQL 16（启用 HNSW 向量索引）；若无法拉取该镜像，可设 PG_IMAGE=postgres:16 回退数组向量
+    image: ${PG_IMAGE:-pgvector/pgvector:pg16}
     restart: unless-stopped
     environment:
       POSTGRES_USER: grainever
