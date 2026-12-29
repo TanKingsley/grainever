@@ -1,11 +1,9 @@
 name: Build Desktop Installers
 
 on:
+  # 只在发版 tag 或手动触发时构建，避免普通 push 反复占用三平台构建时间
   push:
-    branches: [main]
     tags: ['v*']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:

@@ -62,3 +62,15 @@ VITE_API_BASE=https://your.domain ./scripts/build-desktop-dmg.sh
 - 配好 Secrets 后，GitHub Actions 构建会自动开启 `createUpdaterArtifacts`，产出 `.app.tar.gz` / `.sig`（macOS）和 `.exe.zip` / `.sig`（Windows）等更新产物，并生成 `latest.json` 挂到 Release。
 - 把更新产物（macOS `.app.tar.gz` + `.sig`、Windows NSIS 更新包 + `.sig`、Linux AppImage + `.sig`）和 `latest.json` 上传到服务器 `/opt/GrainEver/downloads/updates/` 即可让旧客户端自动检查更新。
 - 未配置签名私钥时仍会构建普通安装包，只是不会生成 updater 产物。
+
+
+## GitHub Actions 触发方式
+
+- **正式发版**：推送 `v*` tag 自动触发三平台构建，全部成功后自动创建 GitHub Release：
+  ```bash
+  git tag -a v0.1.25 -m "v0.1.25"
+  git push origin v0.1.25
+  ```
+- **手动测试构建**：GitHub 仓库 → Actions → `Build Desktop Installers` → `Run workflow`，选择分支运行；产物在对应 run 的 Artifacts 中下载，不创建 Release。
+- 普通 push 到 `main` 不再自动触发构建（节省 Actions 时间，尤其 macOS runner 队列）。
+- 如果配置了 `TAURI_SIGNING_PRIVATE_KEY` Secret，tag 构建会同时生成 updater 产物与 `latest.json`。
