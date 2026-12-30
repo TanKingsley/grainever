@@ -56,6 +56,7 @@ async fn keyword_search(
     user_id: Uuid,
     terms: &[String],
     limit: i64,
+    project_id: Option<Uuid>,
 ) -> AppResult<Vec<Fragment>> {
     if terms.is_empty() {
         return Ok(vec![]);
@@ -65,6 +66,7 @@ async fn keyword_search(
         let hits = sqlx::query_as::<_, Fragment>(
             "SELECT * FROM fragments
              WHERE user_id = $1 AND deleted_at IS NULL AND is_private = FALSE
+               AND ($4::uuid IS NULL OR project_id = $4)
                AND (content % $2 OR content ILIKE '%' || $2 || '%'
                     OR COALESCE(topic, '') ILIKE '%' || $2 || '%'
                     OR COALESCE(summary, '') ILIKE '%' || $2 || '%'
@@ -77,6 +79,7 @@ async fn keyword_search(
         .bind(user_id)
         .bind(term)
         .bind(limit)
+        .bind(project_id)
         .fetch_all(&state.pool)
         .await?;
         for h in hits {
@@ -308,6 +311,7 @@ async fn pgvector_search(
     model: &str,
     qv: &[f64],
     limit: i64,
+    project_id: Option<Uuid>,
 ) -> AppResult<Option<(bool, Vec<(Uuid, f64)>)>> {
     let dim = qv.len() as i32;
     let Some(table) = pgvector_ensure_dim_table(pool, dim).await else {
@@ -319,15 +323,17 @@ async fn pgvector_search(
          FROM {table} e
          JOIN fragments f ON f.id = e.fragment_id
          WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE
+           AND ($4::uuid IS NULL OR f.project_id = $4)
            AND e.model = $3
          ORDER BY e.embedding <=> $2::text::vector
-         LIMIT $4"
+         LIMIT $5"
     );
     let fetch_limit = (limit * 2).clamp(20, 100);
     let rows = match sqlx::query(&sql)
         .bind(user_id)
         .bind(&literal)
         .bind(model)
+        .bind(project_id)
         .bind(fetch_limit)
         .fetch_all(pool)
         .await
@@ -365,6 +371,7 @@ async fn semantic_search(
     user_id: Uuid,
     query: &str,
     limit: i64,
+    project_id: Option<Uuid>,
 ) -> AppResult<SemanticResult> {
     let llm_arc = state.llm_for(user_id).await;
     let Some(llm) = llm_arc.as_deref().filter(|l| l.has_embed()) else {
@@ -395,7 +402,7 @@ async fn semantic_search(
     let qv: Vec<f64> = qvec.iter().map(|x| *x as f64).collect();
     let model = llm.embed_model_name().to_string();
 
-    let pg_result = pgvector_search(&state.pool, user_id, &model, &qv, limit).await?;
+    let pg_result = pgvector_search(&state.pool, user_id, &model, &qv, limit, project_id).await?;
     let (has_vectors, scored): (bool, Vec<(Uuid, f64)>) = match pg_result {
         Some((true, pg_scored)) => (true, pg_scored),
         _ => {
@@ -404,11 +411,13 @@ async fn semantic_search(
                 "SELECT e.fragment_id, e.vec FROM embeddings e
                  JOIN fragments f ON f.id = e.fragment_id
                  WHERE f.user_id = $1 AND f.deleted_at IS NULL AND f.is_private = FALSE
+                   AND ($4::uuid IS NULL OR f.project_id = $4)
                    AND e.model = $2 AND e.dim = $3",
             )
             .bind(user_id)
             .bind(&model)
             .bind(qv.len() as i32)
+            .bind(project_id)
             .fetch_all(&state.pool)
             .await?;
             let hv = !rows.is_empty();
@@ -508,18 +517,78 @@ fn rrf_fuse(
         .collect()
 }
 
-/// 混合检索：关键词 + 语义各自召回，再经 RRF 融合排序
-/// 返回 (结果, 是否实际使用了语义向量, 检索模式)
-pub(crate) async fn search_hybrid(
+fn rerank_doc(f: &Fragment) -> String {
+    let mut s = String::new();
+    if let Some(t) = f.topic.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        s.push_str(t);
+        s.push('\n');
+    }
+    if let Some(sm) = f.summary.as_deref().map(str::trim).filter(|sm| !sm.is_empty()) {
+        if sm != f.content.trim() {
+            s.push_str(sm);
+            s.push('\n');
+        }
+    }
+    s.push_str(&f.content);
+    s.chars().take(500).collect()
+}
+
+async fn rerank_fragments(
+    llm: &crate::ai::llm::LlmClient,
+    query: &str,
+    fragments: Vec<Fragment>,
+) -> Vec<Fragment> {
+    if fragments.len() <= 1 {
+        return fragments;
+    }
+    let docs: Vec<String> = fragments.iter().map(rerank_doc).collect();
+    match llm.rerank(query, &docs).await {
+        Ok(scores) if scores.len() == fragments.len() => {
+            let mut scored: Vec<(f32, usize, Fragment)> = scores
+                .into_iter()
+                .enumerate()
+                .map(|(i, score)| (score, i, fragments[i].clone()))
+                .collect();
+            scored.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            scored.into_iter().map(|(_, _, f)| f).collect()
+        }
+        Ok(_) => {
+            tracing::warn!("Rerank 返回数量不匹配，保留原排序");
+            fragments
+        }
+        Err(e) => {
+            tracing::warn!("Rerank 调用失败，保留原排序: {e}");
+            fragments
+        }
+    }
+}
+
+/// 混合检索内部实现：关键词 + 语义召回 → RRF → 可选 rerank 精排
+/// use_rerank=false 时只返回召回候选，供调用方自行合并/重排（项目问答）
+async fn search_hybrid_inner(
     state: &AppState,
     user_id: Uuid,
     terms: &[String],
     query: &str,
     limit: i64,
+    project_id: Option<Uuid>,
+    use_rerank: bool,
 ) -> AppResult<(Vec<Fragment>, bool, String)> {
     let limit_usize = limit.clamp(1, 50) as usize;
-    let keyword = keyword_search(state, user_id, terms, (limit * 2).max(limit)).await?;
-    let semantic = semantic_search(state, user_id, query, 20).await?;
+    let candidate_limit = (limit_usize * 2).max(20).min(50);
+    let keyword = keyword_search(state, user_id, terms, candidate_limit as i64, project_id).await?;
+    let semantic = semantic_search(
+        state,
+        user_id,
+        query,
+        (candidate_limit as i64).min(30),
+        project_id,
+    )
+    .await?;
     let semantic_used = semantic.has_vectors;
     let mode = if !semantic.configured {
         "keyword_no_embedding"
@@ -528,8 +597,38 @@ pub(crate) async fn search_hybrid(
     } else {
         "hybrid"
     };
-    let fused = rrf_fuse(keyword, semantic.items, limit_usize, terms);
+    let mut fused = rrf_fuse(keyword, semantic.items, candidate_limit, terms);
+    if use_rerank {
+        if let Some(llm) = state.llm_for(user_id).await.filter(|l| l.has_rerank()) {
+            fused = rerank_fragments(&llm, query, fused).await;
+        }
+    }
+    fused.truncate(limit_usize);
     Ok((fused, semantic_used, mode.to_string()))
+}
+
+/// 全局混合检索：关键词 + 语义召回 → RRF → 可选 rerank
+/// 返回 (结果, 是否实际使用了语义向量, 检索模式)
+pub(crate) async fn search_hybrid(
+    state: &AppState,
+    user_id: Uuid,
+    terms: &[String],
+    query: &str,
+    limit: i64,
+) -> AppResult<(Vec<Fragment>, bool, String)> {
+    search_hybrid_inner(state, user_id, terms, query, limit, None, true).await
+}
+
+/// 项目内混合召回（不在这里 rerank，返回更多候选交给项目问答统一重排）
+async fn search_project_recall(
+    state: &AppState,
+    user_id: Uuid,
+    project_id: Uuid,
+    terms: &[String],
+    query: &str,
+    limit: i64,
+) -> AppResult<(Vec<Fragment>, bool, String)> {
+    search_hybrid_inner(state, user_id, terms, query, limit, Some(project_id), false).await
 }
 
 #[derive(Deserialize)]
@@ -684,9 +783,9 @@ async fn eval_retrieval(
     let terms = extract_terms(&q);
     let started = std::time::Instant::now();
     let hits: Vec<Fragment> = match mode.as_str() {
-        "keyword" => keyword_search(&state, user_id, &terms, limit).await?,
+        "keyword" => keyword_search(&state, user_id, &terms, limit, None).await?,
         "vector" => {
-            let sem = semantic_search(&state, user_id, &q, limit).await?;
+            let sem = semantic_search(&state, user_id, &q, limit, None).await?;
             if !sem.configured {
                 return Err(AppError::BadRequest("未配置 Embedding 模型".into()));
             }
@@ -803,7 +902,7 @@ async fn ask_project(
     let Some(project_name) = project_name else {
         return Err(AppError::NotFound);
     };
-    let hits = sqlx::query_as::<_, Fragment>(
+    let project_hits = sqlx::query_as::<_, Fragment>(
         "SELECT * FROM fragments
          WHERE user_id = $1 AND project_id = $2
            AND deleted_at IS NULL AND is_private = FALSE
@@ -815,42 +914,113 @@ async fn ask_project(
     .fetch_all(&state.pool)
     .await?;
 
-    let context = hits
-        .iter()
-        .enumerate()
-        .take(50)
-        .map(|(i, f)| {
-            let body = f
-                .summary
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(&f.content);
-            let text: String = body.chars().take(260).collect();
-            let mut meta = Vec::new();
-            if let Some(t) = f.topic.as_deref().filter(|s| !s.trim().is_empty()) {
-                meta.push(format!("#{t}"));
+    let llm_arc = state.llm_for(user_id).await;
+    let has_retrieval = llm_arc
+        .as_deref()
+        .map(|l| l.has_embed() || l.has_rerank())
+        .unwrap_or(false);
+    let mut search_mode = "keyword".to_string();
+    let mut terms: Vec<String> = vec![];
+    let mut semantic = false;
+    // 项目内 RAG：有 embedding / rerank 时先在项目范围内召回并精排，再取 topN 作为上下文；
+    // 未配置自建模型时保持原行为（按时间倒序取最近 50 条）。
+    let selected_hits: Vec<Fragment> = if has_retrieval
+        && !project_hits.is_empty()
+        && !q.trim().is_empty()
+    {
+        terms = extract_terms(q);
+        let (recall, semantic_used, mode) = search_project_recall(
+            &state,
+            user_id,
+            project_id,
+            &terms,
+            q,
+            15,
+        )
+        .await?;
+        search_mode = mode;
+        semantic = semantic_used;
+        let mut candidates: Vec<Fragment> = Vec::new();
+        for f in recall
+            .into_iter()
+            .chain(project_hits.iter().take(30).cloned())
+        {
+            if !candidates.iter().any(|c| c.id == f.id) {
+                candidates.push(f);
             }
-            if f.cat == Some(crate::models::Category::Todo) {
-                meta.push(if f.done { "待办·已完成".to_string() } else { "待办·未完成".to_string() });
+            if candidates.len() >= 40 {
+                break;
             }
-            if !f.tags.is_empty() {
-                meta.push(f.tags.join(" "));
+        }
+        if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_rerank()) {
+            candidates = rerank_fragments(llm, q, candidates).await;
+            search_mode = if semantic_used {
+                "hybrid_rerank".into()
+            } else {
+                "keyword_rerank".into()
+            };
+        }
+        candidates.truncate(8);
+        candidates
+    } else {
+        project_hits.iter().take(50).cloned().collect()
+    };
+
+    // 构建项目问答上下文：保留正文完整命令/步骤（单条最多 1600 字），
+    // 并按总预算逐条加入，避免在句子中间直接截断导致模型误判“记录不完整”。
+    const MAX_CONTEXT_CHARS: usize = 12000;
+    const PER_FRAGMENT_CHARS: usize = 1600;
+    let mut context_lines: Vec<String> = Vec::new();
+    let mut context_chars = 0usize;
+    for (i, f) in selected_hits.iter().take(50).enumerate() {
+        let content_trim = f.content.trim();
+        let summary_trim = f
+            .summary
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let raw_body = if !content_trim.is_empty() {
+            match summary_trim {
+                Some(sm) if !content_trim.contains(sm) => format!("{sm}\n{content_trim}"),
+                _ => content_trim.to_string(),
             }
-            format!(
-                "[{}] {} {} {}",
-                i + 1,
-                f.created_at.format("%m-%d"),
-                meta.join(" "),
-                text
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+        } else {
+            summary_trim.unwrap_or("").to_string()
+        };
+        let raw_len = raw_body.chars().count();
+        let mut text: String = raw_body.chars().take(PER_FRAGMENT_CHARS).collect();
+        if raw_len > PER_FRAGMENT_CHARS {
+            text.push_str("\n（本片段较长，以上为前 1600 字）");
+        }
+        let mut meta = Vec::new();
+        if let Some(t) = f.topic.as_deref().filter(|s| !s.trim().is_empty()) {
+            meta.push(format!("#{t}"));
+        }
+        if f.cat == Some(crate::models::Category::Todo) {
+            meta.push(if f.done { "待办·已完成".to_string() } else { "待办·未完成".to_string() });
+        }
+        if !f.tags.is_empty() {
+            meta.push(f.tags.join(" "));
+        }
+        let line = format!(
+            "[{}] {} {} {}",
+            i + 1,
+            f.created_at.format("%m-%d"),
+            meta.join(" "),
+            text
+        );
+        let line_chars = line.chars().count();
+        if !context_lines.is_empty() && context_chars + line_chars > MAX_CONTEXT_CHARS {
+            break;
+        }
+        context_chars += line_chars + 1;
+        context_lines.push(line);
+    }
+    let context = context_lines.join("\n");
 
     let mut answer_source = "template".to_string();
     let mut answer = String::new();
-    if !hits.is_empty() {
-        let llm_arc = state.llm_for(user_id).await;
+    if !selected_hits.is_empty() {
         if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_chat()) {
             match llm.answer_project(&project_name, q, &context).await {
                 Ok(a) if !a.trim().is_empty() => {
@@ -863,11 +1033,11 @@ async fn ask_project(
         }
     }
     if answer.is_empty() {
-        if hits.is_empty() {
+        if project_hits.is_empty() {
             answer = format!("项目「{project_name}」里还没有可用的非私密碎片，先记一条再问我吧。");
         } else {
             let mut topics: Vec<(String, usize)> = Vec::new();
-            for f in &hits {
+            for f in &project_hits {
                 if let Some(t) = f.topic.as_deref().filter(|s| !s.trim().is_empty()) {
                     if let Some(entry) = topics.iter_mut().find(|(x, _)| x == t) {
                         entry.1 += 1;
@@ -880,17 +1050,19 @@ async fn ask_project(
             let top: Vec<String> = topics.iter().take(3).map(|(t, _)| format!("「{t}」")).collect();
             answer = format!(
                 "项目「{project_name}」目前有 {} 条非私密碎片{}。可以在项目设置里配置对话模型后，直接向项目提问来做总结和梳理。",
-                hits.len(),
+                project_hits.len(),
                 if top.is_empty() { String::new() } else { format!("，主要涉及{}", top.join("、")) }
             );
         }
     }
     tracing::info!(
-        "[项目问答] project={project_name} q=「{q}」碎片={} 来源={}",
-        hits.len(),
+        "[项目问答] project={project_name} q=「{q}」全部碎片={} 选入={} 模式={} 来源={}",
+        project_hits.len(),
+        selected_hits.len(),
+        search_mode,
         answer_source
     );
-    let source_snapshot: Vec<serde_json::Value> = hits
+    let source_snapshot: Vec<serde_json::Value> = selected_hits
         .iter()
         .take(8)
         .map(|f| {
@@ -927,10 +1099,10 @@ async fn ask_project(
     Ok(Json(AskResp {
         answer,
         answer_source,
-        semantic: false,
-        search_mode: "keyword".into(),
-        terms: vec![],
-        hits: hits.into_iter().take(8).collect(),
+        semantic,
+        search_mode,
+        terms,
+        hits: selected_hits.into_iter().take(8).collect(),
         memories_used: 0,
         projects: vec![],
         events: vec![],
@@ -988,6 +1160,7 @@ async fn ai_status(
         "embedding_vectors": vectors,
         "embedding_stale": stale,
         "embedding_ready": embed_on && vectors > 0,
+        "rerank": llm.map(|l| l.has_rerank()).unwrap_or(false),
         "asr": llm.map(|l| l.has_asr()).unwrap_or(false),
         "vision": llm.map(|l| l.has_vision()).unwrap_or(false),
         "storage": state.storage.is_some(),

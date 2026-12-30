@@ -38,14 +38,49 @@ pub struct LlmClient {
     embed: ProviderCfg,
     asr: ProviderCfg,
     vision: ProviderCfg,
+    rerank_base: String,
+    rerank_key: String,
     public_base_url: String,
     http: reqwest::Client,
+}
+
+fn parse_embedding_vec(v: &Value) -> Option<Vec<f32>> {
+    let arr = v.as_array()?;
+    let vec: Vec<f32> = arr
+        .iter()
+        .filter_map(|x| x.as_f64().map(|f| f as f32))
+        .collect();
+    if vec.is_empty() { None } else { Some(vec) }
+}
+
+/// 判断 Embedding base 是否指向自建 /embed 接口（如 OctoEver）
+fn embed_request_target(base: &str) -> (String, bool) {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/embed") {
+        (base.to_string(), true)
+    } else {
+        (format!("{base}/embeddings"), false)
+    }
+}
+
+fn rerank_request_target(base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    if base.ends_with("/rerank") {
+        base.to_string()
+    } else {
+        format!("{base}/rerank")
+    }
 }
 
 impl LlmClient {
     /// 四类能力都没配置时返回 None
     pub fn from_config(cfg: &Config) -> Option<Self> {
-        if !cfg.ai_chat.ready() && !cfg.ai_embed.ready() && !cfg.ai_asr.ready() && !cfg.ai_vision.ready() {
+        if !cfg.ai_chat.ready()
+            && !cfg.ai_embed.ready()
+            && !cfg.ai_asr.ready()
+            && !cfg.ai_vision.ready()
+            && cfg.rerank_base.trim().is_empty()
+        {
             return None;
         }
         Some(Self {
@@ -53,6 +88,8 @@ impl LlmClient {
             embed: cfg.ai_embed.clone(),
             asr: cfg.ai_asr.clone(),
             vision: cfg.ai_vision.clone(),
+            rerank_base: cfg.rerank_base.trim().to_string(),
+            rerank_key: cfg.rerank_key.trim().to_string(),
             public_base_url: cfg.public_base_url.trim_end_matches('/').to_string(),
             http: reqwest::Client::builder()
                 .timeout(Duration::from_secs(90))
@@ -79,6 +116,10 @@ impl LlmClient {
 
     pub fn has_embed(&self) -> bool {
         self.embed.ready()
+    }
+
+    pub fn has_rerank(&self) -> bool {
+        !self.rerank_base.is_empty()
     }
 
     async fn chat_completion(&self, p: &ProviderCfg, messages: Value) -> anyhow::Result<String> {
@@ -118,39 +159,57 @@ impl LlmClient {
         Ok(content)
     }
 
-    /// 文本向量化（OpenAI 兼容 /embeddings）
+    /// 文本向量化：兼容 OpenAI /embeddings 与自建 /embed（OctoEver）两种格式
     pub async fn embed(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
         let p = &self.embed;
         if !p.ready() {
             anyhow::bail!("未配置 Embedding 模型");
         }
         let started = std::time::Instant::now();
-        let resp = self
-            .http
-            .post(format!("{}/embeddings", p.base))
-            .bearer_auth(&p.key)
-            .json(&json!({
+        let (url, native_embed) = embed_request_target(&p.base);
+        let payload = if native_embed {
+            json!({
+                "model": p.model,
+                "texts": texts,
+            })
+        } else {
+            json!({
                 "model": p.model,
                 "input": texts,
-            }))
-            .send()
-            .await?;
+            })
+        };
+        let mut req = self.http.post(&url).json(&payload);
+        if !p.key.trim().is_empty() {
+            req = req.bearer_auth(&p.key);
+        }
+        let resp = req.send().await?;
         let status = resp.status();
         let body: Value = resp.json().await?;
         if !status.is_success() {
             anyhow::bail!("Embedding 接口错误 {status}: {body}");
         }
-        let data = body["data"].as_array().cloned().unwrap_or_default();
-        let mut out = Vec::with_capacity(data.len());
-        for item in data {
-            let vec: Vec<f32> = item["embedding"]
-                .as_array()
-                .map(|arr| arr.iter().filter_map(|v| v.as_f64().map(|f| f as f32)).collect())
-                .unwrap_or_default();
-            if vec.is_empty() {
-                anyhow::bail!("Embedding 返回为空");
+        let mut out: Vec<Vec<f32>> = Vec::new();
+        if let Some(vectors) = body.get("vectors").and_then(|v| v.as_array()) {
+            for v in vectors {
+                let vec = parse_embedding_vec(v).ok_or_else(|| anyhow::anyhow!("Embedding 返回为空"))?;
+                out.push(vec);
             }
-            out.push(vec);
+        } else if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
+            for item in data {
+                let vec = parse_embedding_vec(&item["embedding"])
+                    .ok_or_else(|| anyhow::anyhow!("Embedding 返回为空"))?;
+                out.push(vec);
+            }
+        }
+        if out.is_empty() {
+            anyhow::bail!("Embedding 返回为空");
+        }
+        if out.len() != texts.len() {
+            anyhow::bail!(
+                "Embedding 返回条数不匹配：请求 {} 条，返回 {} 条",
+                texts.len(),
+                out.len()
+            );
         }
         tracing::info!(
             "[AI] 向量化 model={} provider={} 条数={} 维度={} 耗时={}ms",
@@ -161,6 +220,54 @@ impl LlmClient {
             started.elapsed().as_millis()
         );
         Ok(out)
+    }
+
+    /// 候选精排：调用自建 Rerank 服务（OctoEver /rerank，pairs → scores）
+    pub async fn rerank(&self, query: &str, docs: &[String]) -> anyhow::Result<Vec<f32>> {
+        if !self.has_rerank() {
+            anyhow::bail!("未配置 Rerank 服务");
+        }
+        if docs.is_empty() {
+            return Ok(vec![]);
+        }
+        let started = std::time::Instant::now();
+        let url = rerank_request_target(&self.rerank_base);
+        let pairs: Vec<[&str; 2]> = docs.iter().map(|d| [query, d.as_str()]).collect();
+        let mut req = self
+            .http
+            .post(&url)
+            .timeout(Duration::from_secs(20))
+            .json(&json!({ "pairs": pairs }));
+        if !self.rerank_key.is_empty() {
+            req = req.bearer_auth(&self.rerank_key);
+        }
+        let resp = req.send().await?;
+        let status = resp.status();
+        let body: Value = resp.json().await?;
+        if !status.is_success() {
+            anyhow::bail!("Rerank 接口错误 {status}: {body}");
+        }
+        let scores: Vec<f32> = body["scores"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_f64().map(|f| f as f32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if scores.len() != docs.len() {
+            anyhow::bail!(
+                "Rerank 返回数量不匹配：期望 {} 条，返回 {} 条",
+                docs.len(),
+                scores.len()
+            );
+        }
+        tracing::info!(
+            "[AI] Rerank 条数={} 耗时={}ms",
+            docs.len(),
+            started.elapsed().as_millis()
+        );
+        Ok(scores)
     }
 
     /// 检索问答：只基于命中的原文片段归纳，不改写原文；可注入长期记忆作为背景
@@ -208,7 +315,7 @@ impl LlmClient {
         let sys = "你是用户的个人项目助手，只基于给定的项目碎片回答，不要编造。可以使用简洁中文，2-5 句话或 2-4 条要点；不要使用 markdown 加粗、标题或代码块；总结/摘要时梳理项目当前进展、关键结论与未决问题。引用碎片时在句末用 [编号] 标注。如果给出的项目碎片不足以回答，直接说明项目里还没有足够信息。";
         let user = format!(
             "项目：{project_name}\n\n项目碎片：\n{}\n\n用户问题：{question}",
-            context.chars().take(9000).collect::<String>()
+            context.chars().take(12000).collect::<String>()
         );
         let raw = self
             .chat_completion(
@@ -1432,6 +1539,24 @@ impl Understanding for LlmUnderstanding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embed_target_detects_native_embed_endpoint() {
+        assert_eq!(
+            embed_request_target("http://host.docker.internal:8004/embed"),
+            ("http://host.docker.internal:8004/embed".to_string(), true)
+        );
+        assert_eq!(
+            embed_request_target("https://api.example.com/v1"),
+            ("https://api.example.com/v1/embeddings".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn rerank_target_avoids_double_suffix() {
+        assert_eq!(rerank_request_target("http://host:8002"), "http://host:8002/rerank");
+        assert_eq!(rerank_request_target("http://host:8002/rerank/"), "http://host:8002/rerank");
+    }
     use crate::config::test_config;
 
     fn ready_provider() -> ProviderCfg {

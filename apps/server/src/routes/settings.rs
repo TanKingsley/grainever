@@ -80,6 +80,9 @@ fn effective_cfg(state: &AppState, map: &HashMap<String, String>) -> Config {
         cfg.ai_asr = ProviderCfg::default();
         cfg.ai_vision = ProviderCfg::default();
     }
+    if let Some(platform_embed) = cfg.platform_embed_provider() {
+        cfg.ai_embed = platform_embed;
+    }
     apply_map(&mut cfg, map);
     cfg
 }

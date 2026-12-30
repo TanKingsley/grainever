@@ -67,6 +67,10 @@ impl AppState {
             cfg.ai_asr = ProviderCfg::default();
             cfg.ai_vision = ProviderCfg::default();
         }
+        // 平台级自建 Embedding 服务（自托管）作为默认值，用户自己的 Embedding 配置优先
+        if let Some(platform_embed) = self.config.platform_embed_provider() {
+            cfg.ai_embed = platform_embed;
+        }
         apply_provider_map(&mut cfg, &map);
         let client = LlmClient::from_config(&cfg).map(Arc::new);
         if let Ok(mut cache) = self.llm_cache.write() {

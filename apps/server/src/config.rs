@@ -37,6 +37,14 @@ pub struct Config {
     pub ai_asr: ProviderCfg,
     pub ai_vision: ProviderCfg,
 
+    /// 平台级自建 Embedding 服务（如 OctoEver /embed）；未设置时使用用户自己的 Embedding 配置
+    pub embedding_service_base: String,
+    pub embedding_service_key: String,
+    pub embedding_service_model: String,
+    /// 平台级自建 Rerank 服务（如 OctoEver /rerank）；用于问答/检索结果精排
+    pub rerank_base: String,
+    pub rerank_key: String,
+
     /// 对外可访问的服务地址（用于生成周报分享链接，推送到各平台时使用）
     pub public_base_url: String,
     /// 微信公众号接口地址（默认官方地址，可用 WECHAT_API_BASE 指向 mock）
@@ -127,6 +135,22 @@ fn provider(
 }
 
 impl Config {
+    /// 平台级自建 Embedding 配置（EMBEDDING_BASE_URL + EMBEDDING_MODEL）
+    pub fn platform_embed_provider(&self) -> Option<ProviderCfg> {
+        if self.embedding_service_base.is_empty() || self.embedding_service_model.is_empty() {
+            return None;
+        }
+        Some(ProviderCfg {
+            base: self.embedding_service_base.clone(),
+            key: if self.embedding_service_key.is_empty() {
+                "local".to_string()
+            } else {
+                self.embedding_service_key.clone()
+            },
+            model: self.embedding_service_model.clone(),
+        })
+    }
+
     pub fn from_env() -> anyhow::Result<Self> {
         let database_url = env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgres://grainever:grainever@localhost:15432/grainever".into());
@@ -150,6 +174,20 @@ impl Config {
             ai_embed: provider("AI_EMBED_BASE", "AI_EMBED_KEY", "AI_EMBED_MODEL", &shared_base, &shared_key),
             ai_asr: provider("AI_ASR_BASE", "AI_ASR_KEY", "AI_ASR_MODEL", &shared_base, &shared_key),
             ai_vision: provider("AI_VISION_BASE", "AI_VISION_KEY", "AI_VISION_MODEL", &shared_base, &shared_key),
+            embedding_service_base: normalize_base(
+                &env::var("EMBEDDING_BASE_URL").unwrap_or_default(),
+            ),
+            embedding_service_key: env::var("EMBEDDING_API_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "local".to_string()),
+            embedding_service_model: env::var("EMBEDDING_MODEL")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+            rerank_base: normalize_base(&env::var("RERANK_BASE_URL").unwrap_or_default()),
+            rerank_key: env::var("RERANK_API_KEY").unwrap_or_default().trim().to_string(),
             public_base_url: env::var("PUBLIC_BASE_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:8080".into())
                 .trim_end_matches('/')
@@ -232,6 +270,11 @@ pub(crate) fn test_config() -> Config {
         ai_embed: ProviderCfg::default(),
         ai_asr: ProviderCfg::default(),
         ai_vision: ProviderCfg::default(),
+        embedding_service_base: String::new(),
+        embedding_service_key: String::new(),
+        embedding_service_model: String::new(),
+        rerank_base: String::new(),
+        rerank_key: String::new(),
         public_base_url: "http://127.0.0.1:8080".into(),
         wechat_api_base: "https://api.weixin.qq.com".into(),
         jwt_secret: "test-secret".into(),
