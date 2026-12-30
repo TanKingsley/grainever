@@ -31,9 +31,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && printf '' > apps/desktop/src-tauri/src/lib.rs \
     && cargo build --release -p grainever-server
 COPY apps/server ./apps/server
+# 清掉桩二进制对应的包产物（保留依赖产物），确保真实源码一定被重新编译
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    cargo build --release -p grainever-server \
+    cargo clean -p grainever-server --release \
+    && cargo build --release -p grainever-server \
     && cp target/release/grainever-server /app/grainever-server
 
 FROM debian:bookworm-slim
