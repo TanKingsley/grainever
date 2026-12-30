@@ -148,6 +148,27 @@ SERVER_IMAGE=ghcr.io/tankingsley/grainever-server:v0.1.27
 
 > 注意：在 Apple Silicon Mac 上本地 `docker build --platform linux/amd64` 会走 QEMU 模拟，冷构建可能需要数小时；请优先使用该 workflow 或 Linux x86_64 服务器本地构建。
 
+## 接入自建 Embedding / Rerank 模型服务（可选）
+
+如果宿主机上已有自建的 Embedding / Rerank HTTP 服务（例如 OctoEver 的 8004 / 8002 端口），可在 `deploy/.env.prod` 配置：
+
+```bash
+# OctoEver Embedding：POST /embed  {"texts":[...],"model":"..."}
+EMBEDDING_BASE_URL=http://host.docker.internal:8004/embed
+EMBEDDING_MODEL=BAAI/bge-small-zh-v1.5
+EMBEDDING_API_KEY=local
+
+# OctoEver Reranker：POST /rerank  {"pairs":[[query,doc],...]}
+RERANK_BASE_URL=http://host.docker.internal:8002
+```
+
+compose 已给 `server` 加上 `host.docker.internal:host-gateway`。生效后：
+
+- Embedding 对所有账号默认生效（用户在桌面/移动端自己保存的 Embedding 配置优先）；启动/调用后通过补全向量写入 `embeddings` 与对应 `fragment_vec_<维度>` 表；
+- Rerank 用于 `/api/v1/ask`、`/api/v1/search` 和项目问答的精排，未配置或调用失败时自动退回 RRF 排序；
+- 通过 `/api/v1/ai/status` 可看到 `embedding`、`rerank` 是否启用；
+- 如自建服务没有鉴权，请用防火墙/安全组限制 8002、8004 只允许本机或内网访问，不要直接暴露公网。
+
 ## 备份
 
 ```bash
