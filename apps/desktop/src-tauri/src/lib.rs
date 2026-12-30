@@ -982,11 +982,28 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // macOS 关闭主窗口时不退出进程，改为隐藏；点击 Dock / 托盘 / 再次启动可恢复窗口
+            // 关闭主窗口直接退出应用（不再隐藏到托盘）
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = window.hide();
+                    let app = window.app_handle().clone();
+                    if window.is_fullscreen().unwrap_or(false) {
+                        // 全屏时直接隐藏/退出容易让 macOS 残留全屏 Space 黑屏；
+                        // 先退出全屏，等全屏动画结束后再真正退出进程。
+                        let win = window.clone();
+                        let _ = window.set_fullscreen(false);
+                        std::thread::spawn(move || {
+                            for _ in 0..15 {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                if !win.is_fullscreen().unwrap_or(false) {
+                                    break;
+                                }
+                            }
+                            app.exit(0);
+                        });
+                    } else {
+                        app.exit(0);
+                    }
                 }
             }
         })
