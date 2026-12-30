@@ -236,7 +236,8 @@ impl LlmClient {
         let mut req = self
             .http
             .post(&url)
-            .timeout(Duration::from_secs(20))
+            // 冷启动/首次加载 reranker 可能较慢（实测可达 20~30s），超时放宽避免误降级
+            .timeout(Duration::from_secs(60))
             .json(&json!({ "pairs": pairs }));
         if !self.rerank_key.is_empty() {
             req = req.bearer_auth(&self.rerank_key);

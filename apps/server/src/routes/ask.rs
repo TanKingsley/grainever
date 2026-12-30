@@ -537,9 +537,9 @@ async fn rerank_fragments(
     llm: &crate::ai::llm::LlmClient,
     query: &str,
     fragments: Vec<Fragment>,
-) -> Vec<Fragment> {
+) -> (Vec<Fragment>, bool) {
     if fragments.len() <= 1 {
-        return fragments;
+        return (fragments, false);
     }
     let docs: Vec<String> = fragments.iter().map(rerank_doc).collect();
     match llm.rerank(query, &docs).await {
@@ -554,15 +554,15 @@ async fn rerank_fragments(
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.1.cmp(&b.1))
             });
-            scored.into_iter().map(|(_, _, f)| f).collect()
+            (scored.into_iter().map(|(_, _, f)| f).collect(), true)
         }
         Ok(_) => {
             tracing::warn!("Rerank 返回数量不匹配，保留原排序");
-            fragments
+            (fragments, false)
         }
         Err(e) => {
             tracing::warn!("Rerank 调用失败，保留原排序: {e}");
-            fragments
+            (fragments, false)
         }
     }
 }
@@ -590,21 +590,31 @@ async fn search_hybrid_inner(
     )
     .await?;
     let semantic_used = semantic.has_vectors;
-    let mode = if !semantic.configured {
-        "keyword_no_embedding"
+    let mut mode = if !semantic.configured {
+        "keyword_no_embedding".to_string()
     } else if !semantic.has_vectors {
-        "keyword_no_vectors"
+        "keyword_no_vectors".to_string()
     } else {
-        "hybrid"
+        "hybrid".to_string()
     };
     let mut fused = rrf_fuse(keyword, semantic.items, candidate_limit, terms);
     if use_rerank {
         if let Some(llm) = state.llm_for(user_id).await.filter(|l| l.has_rerank()) {
-            fused = rerank_fragments(&llm, query, fused).await;
+            let (reranked, applied) = rerank_fragments(&llm, query, fused).await;
+            fused = reranked;
+            if applied {
+                mode = if mode == "hybrid" {
+                    "hybrid_rerank".to_string()
+                } else if mode == "keyword" {
+                    "keyword_rerank".to_string()
+                } else {
+                    format!("{mode}_rerank")
+                };
+            }
         }
     }
     fused.truncate(limit_usize);
-    Ok((fused, semantic_used, mode.to_string()))
+    Ok((fused, semantic_used, mode))
 }
 
 /// 全局混合检索：关键词 + 语义召回 → RRF → 可选 rerank
@@ -953,12 +963,15 @@ async fn ask_project(
             }
         }
         if let Some(llm) = llm_arc.as_deref().filter(|l| l.has_rerank()) {
-            candidates = rerank_fragments(llm, q, candidates).await;
-            search_mode = if semantic_used {
-                "hybrid_rerank".into()
-            } else {
-                "keyword_rerank".into()
-            };
+            let (reranked, applied) = rerank_fragments(llm, q, candidates).await;
+            candidates = reranked;
+            if applied {
+                search_mode = if semantic_used {
+                    "hybrid_rerank".into()
+                } else {
+                    "keyword_rerank".into()
+                };
+            }
         }
         candidates.truncate(8);
         candidates
