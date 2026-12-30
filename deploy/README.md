@@ -114,6 +114,40 @@ docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up 
 
 未配置 `DEPLOY_HOST` 时该 deploy job 会自动跳过，不影响普通构建。Android APK 仍由 EAS 构建，需要单独上传。服务端镜像（`grainever-server`）仍可按原来的方式更新；如需也可以在 Actions 中构建并推送 GHCR 后让服务器直接 `docker compose pull server`。
 
+## 服务端镜像由 GitHub Actions 构建（推荐）
+
+`.github/workflows/build-server.yml` 会在推送 `v*` tag 或手动触发时，在 GitHub 的 Linux x86_64 原生环境构建 `deploy/server.Dockerfile` 并推送到 GHCR：
+
+- `ghcr.io/tankingsley/grainever-server:latest`
+- `ghcr.io/tankingsley/grainever-server:<tag>`
+
+这样不需要在 Mac 上通过 QEMU 模拟 `linux/amd64` 构建（会非常慢），服务器也不需要传输大镜像 tar。
+
+首次使用步骤：
+
+1. 等第一次 workflow 成功后，在 GitHub 仓库的 **Packages → grainever-server → Package settings** 把可见性设置为 **Public**（公开包无需登录即可 docker pull）；  
+   如果不想公开，也可以在服务器上执行 `docker login ghcr.io`（用有 `read:packages` 权限的 GitHub PAT）。
+2. 在 `deploy/.env.prod` 设置：
+
+```bash
+SERVER_IMAGE=ghcr.io/tankingsley/grainever-server:latest
+```
+
+3. 以后发版只需在服务器执行：
+
+```bash
+docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml pull server
+docker compose --env-file deploy/.env.prod -f deploy/docker-compose.prod.yml up -d server
+```
+
+或固定到某个版本：
+
+```bash
+SERVER_IMAGE=ghcr.io/tankingsley/grainever-server:v0.1.27
+```
+
+> 注意：在 Apple Silicon Mac 上本地 `docker build --platform linux/amd64` 会走 QEMU 模拟，冷构建可能需要数小时；请优先使用该 workflow 或 Linux x86_64 服务器本地构建。
+
 ## 备份
 
 ```bash
