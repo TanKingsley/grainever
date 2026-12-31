@@ -263,6 +263,20 @@ function RhythmChart({ buckets, daily }: { buckets: RhythmBucket[]; daily: boole
   );
 }
 
+/** 估算书脊标题的纵向长度：中日韩字符按 1 个字宽，英文/数字按 0.56 个字宽（混排竖排时英文整体旋转） */
+function shelfTitleMetrics(topic: string) {
+  const units = Array.from(topic).reduce((n, ch) => {
+    const code = ch.codePointAt(0) ?? 0;
+    const wide =
+      (code >= 0x2e80 && code <= 0x9fff) ||
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xff00 && code <= 0xffef);
+    return n + (wide ? 1 : 0.56);
+  }, 0);
+  const fontSize = units > 10 ? 9 : 10.5;
+  return { fontSize, textPx: Math.ceil(units * (fontSize + 1)) };
+}
+
 function ThemeShelf({ themes }: { themes: ThemeItem[] }) {
   const visible = themes.slice(0, 10);
   if (!visible.length) return null;
@@ -275,17 +289,23 @@ function ThemeShelf({ themes }: { themes: ThemeItem[] }) {
       </div>
       <div className="monograph-bookshelf">
         {visible.map((t, i) => {
+          const topic = String(t.topic ?? '').trim();
           const count = Math.max(1, Number(t.count ?? 1));
-          const h = Math.round(62 + (count / max) * 42 + ((i * 7) % 9));
-          const w = Math.round(32 + (count / max) * 22);
+          const baseH = Math.round(62 + (count / max) * 42 + ((i * 7) % 9));
+          const { fontSize, textPx } = shelfTitleMetrics(topic);
+          // 书脊高度至少容纳完整标题 + 底部计数，不截断专有名词
+          const h = Math.max(baseH, textPx + 34);
+          const w = Math.max(Math.round(32 + (count / max) * 22), Math.ceil(fontSize + 18));
           return (
             <div
               className="shelf-book"
               key={`${t.topic}-${i}`}
-              title={`${t.topic} × ${count}`}
+              title={`${topic} × ${count}`}
               style={{ height: h, width: w, background: reportCatColor(t.cat) }}
             >
-              <span className="shelf-book-title">{t.topic}</span>
+              <span className="shelf-book-title" style={{ fontSize: `${fontSize}px` }}>
+                {topic}
+              </span>
               <em>{count}</em>
             </div>
           );

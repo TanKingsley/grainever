@@ -909,13 +909,10 @@ button.mono-cite:hover {
 }
 .shelf-book-title {
   writing-mode: vertical-rl;
-  text-orientation: upright;
+  text-orientation: mixed;
   font-size: 10.5px;
   line-height: 1.25;
   letter-spacing: 1px;
-  max-height: 82%;
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .shelf-book em {
