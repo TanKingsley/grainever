@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { CATS, type Category, type Fragment, type FragmentKind } from '@grainever/core';
+import { CATS, hasMarkdownSyntax, type Category, type Fragment, type FragmentKind } from '@grainever/core';
 import { Icon, type IconName } from './Icon';
 import { fileUrl } from '../lib/api';
 import { openExternalUrl } from '../lib/openUrl';
+import MarkdownView from './MarkdownView';
 
 export function Logo({ size = 30 }: { size?: number }) {
   return (
@@ -321,6 +322,7 @@ export function FragCard({
   const hasSummary = !!f.summary && f.summary !== f.content;
   const plainBody = hasSummary ? f.summary! : f.content;
   const body = highlight ? highlightText(f.content, highlight) : plainBody;
+  const renderMarkdown = !highlight && hasMarkdownSyntax(plainBody);
 
   return (
     <div
@@ -397,7 +399,9 @@ export function FragCard({
         </button>
       )}
 
-      <div className="txt">{body}</div>
+      <div className={'txt' + (renderMarkdown ? ' has-md' : '')}>
+        {renderMarkdown ? <MarkdownView source={plainBody} /> : body}
+      </div>
 
       <div className="foot">
         <span className="frag-tags">

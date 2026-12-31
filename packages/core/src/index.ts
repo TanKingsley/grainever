@@ -66,3 +66,5 @@ export interface UpdateFragmentInput {
   /** 乐观锁：本次修改基于的 updated_at */
   base_updated_at?: string | null;
 }
+
+export * from './markdown';

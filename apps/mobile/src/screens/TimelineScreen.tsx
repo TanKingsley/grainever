@@ -16,7 +16,7 @@ import {
 } from 'react-native';
 import Feather from '@expo/vector-icons/Feather';
 import type { Category, Fragment } from '@grainever/core';
-import { CATS } from '@grainever/core';
+import { CATS, hasMarkdownSyntax } from '@grainever/core';
 import { api, fileUrl } from '../api';
 import { dayLabel, fmtClock, WEEKDAYS } from '../format';
 import {
@@ -34,6 +34,7 @@ import type { PendingTextItem } from '../offline';
 import { catColor, catLabel, T } from '../theme';
 import { s } from '../styles';
 import FragmentDetailModal from '../components/FragmentDetailModal';
+import MarkdownText from '../components/MarkdownText';
 import { ImageLightbox, VoicePlayer } from '../components/Media';
 import FileAttachment from '../components/FileAttachment';
 import LinkAttachment from '../components/LinkAttachment';
@@ -167,9 +168,15 @@ const TimelineItem = React.memo(
             )}
             {item.kind === 'file' ? <FileAttachment meta={item.meta} /> : null}
             {item.meta?.link ? <LinkAttachment meta={item.meta} /> : null}
-            <Text style={s.cardText} numberOfLines={4}>
-              {item.content}
-            </Text>
+            {hasMarkdownSyntax(item.content) ? (
+              <View style={{ marginTop: 3 }}>
+                <MarkdownText source={item.content} style={s.cardText} compact />
+              </View>
+            ) : (
+              <Text style={s.cardText} numberOfLines={4}>
+                {item.content}
+              </Text>
+            )}
             <View style={s.cardFoot}>
               {item.tags.slice(0, 3).map((t) => (
                 <Text key={t} style={s.tag}>

@@ -1,15 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Alert,
+  Clipboard,
   Image,
   Modal,
   Pressable,
+  SafeAreaView,
   ScrollView,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
-import type { Category, Fragment, UpdateFragmentInput } from '@grainever/core';
+import Feather from '@expo/vector-icons/Feather';
+import { hasMarkdownSyntax, type Category, type Fragment, type UpdateFragmentInput } from '@grainever/core';
 import { api, fileUrl, type Project } from '../api';
 import { dayPad2, fmtFullTime, localDayStr } from '../format';
 import { catColor, catLabel, fmtTime, T } from '../theme';
@@ -19,6 +23,7 @@ import FileAttachment from './FileAttachment';
 import LinkAttachment from './LinkAttachment';
 import DateTimeField from './DateTimeField';
 import { isVoicePendingFragment } from '../logic';
+import MarkdownText from './MarkdownText';
 
 /* ---------------- 碎片详情 / 编辑 ---------------- */
 export default function FragmentDetailModal({
@@ -51,6 +56,14 @@ export default function FragmentDetailModal({
   const [editProjectId, setEditProjectId] = useState<string | null>(null);
   const [retranscribing, setRetranscribing] = useState(false);
   const [voiceMsg, setVoiceMsg] = useState('');
+  const [bigOpen, setBigOpen] = useState(false);
+  const [bigMode, setBigMode] = useState<'edit' | 'split' | 'preview'>('preview');
+  const [bigDraft, setBigDraft] = useState('');
+  const [bigOriginal, setBigOriginal] = useState('');
+  const [bigSelection, setBigSelection] = useState({ start: 0, end: 0 });
+  const [bigSaving, setBigSaving] = useState(false);
+  const [bigErr, setBigErr] = useState('');
+  const bigInputRef = useRef<TextInput>(null);
 
   useEffect(() => {
     setCurrent(fragment);
@@ -62,6 +75,10 @@ export default function FragmentDetailModal({
     setMsg('');
     setVoiceMsg('');
     setRetranscribing(false);
+    setBigOpen(false);
+    setBigMode('preview');
+    setBigSaving(false);
+    setBigErr('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fragment?.id, fragment?.updated_at]);
 
@@ -222,12 +239,112 @@ export default function FragmentDetailModal({
     }
   };
 
+  const openBig = (source: string) => {
+    setBigDraft(source);
+    setBigOriginal(source);
+    setBigSelection({ start: source.length, end: source.length });
+    setBigMode('preview');
+    setBigErr('');
+    setBigOpen(true);
+  };
+
+  const requestCloseBig = () => {
+    if (bigDraft.trim() !== bigOriginal.trim()) {
+      Alert.alert('放弃修改？', '当前有未保存的修改，关闭后将丢失。', [
+        { text: '继续编辑', style: 'cancel' },
+        {
+          text: '放弃',
+          style: 'destructive',
+          onPress: () => {
+            setBigMode('preview');
+            setBigOpen(false);
+            setBigDraft(bigOriginal);
+            setBigErr('');
+          },
+        },
+      ]);
+      return;
+    }
+    setBigMode('preview');
+    setBigOpen(false);
+    setBigDraft(bigOriginal);
+    setBigErr('');
+  };
+
+  const focusBigSelection = (start: number, end: number) => {
+    setBigSelection({ start, end });
+    setTimeout(() => {
+      bigInputRef.current?.setNativeProps?.({ selection: { start, end } });
+    }, 0);
+  };
+
+  const insertBigMarkdown = (before: string, after: string, placeholder: string) => {
+    const start = Math.max(0, Math.min(bigSelection.start, bigDraft.length));
+    const end = Math.max(start, Math.min(bigSelection.end, bigDraft.length));
+    const selected = bigDraft.slice(start, end) || placeholder;
+    const next = bigDraft.slice(0, start) + before + selected + after + bigDraft.slice(end);
+    setBigDraft(next);
+    focusBigSelection(start + before.length, start + before.length + selected.length);
+  };
+
+  const prefixBigLines = (prefix: string) => {
+    const start = Math.max(0, Math.min(bigSelection.start, bigDraft.length));
+    const end = Math.max(start, Math.min(bigSelection.end, bigDraft.length));
+    const lineStart = bigDraft.lastIndexOf('\n', start - 1) + 1;
+    const block = bigDraft.slice(lineStart, end);
+    const changed = block
+      .split('\n')
+      .map((l) => (l.startsWith(prefix) ? l : prefix + l))
+      .join('\n');
+    const next = bigDraft.slice(0, lineStart) + changed + bigDraft.slice(end);
+    setBigDraft(next);
+    focusBigSelection(lineStart + prefix.length, lineStart + changed.length);
+  };
+
+  const saveBig = async () => {
+    if (!current || bigSaving) return;
+    const content = bigDraft.trim();
+    if (!content) {
+      setBigErr('内容不能为空');
+      return;
+    }
+    setBigSaving(true);
+    setBigErr('');
+    try {
+      const updated = await api.updateFragment(current.id, {
+        content,
+        raw_text: content,
+        base_updated_at: current.updated_at,
+      });
+      setCurrent(updated);
+      onUpdated(updated);
+      setBigOriginal(content);
+      setBigMode('preview');
+      setBigOpen(false);
+      setMsg('已保存修改，摘要与标签会在后台更新');
+    } catch (e) {
+      const errObj = e as Error & { status?: number };
+      setBigErr(
+        errObj.status === 409
+          ? '该碎片已在其他设备修改，请关闭后重新打开再编辑'
+          : errObj.message || '保存失败，请稍后重试',
+      );
+    } finally {
+      setBigSaving(false);
+    }
+  };
+
   const detail = current;
   const busy = deleting || saving;
 
   return (
     <>
-      <Modal visible={!!detail} transparent animationType="slide" onRequestClose={close}>
+      <Modal
+        visible={!!detail}
+        transparent
+        animationType="slide"
+        onRequestClose={() => (bigOpen ? requestCloseBig() : close())}
+      >
         <View style={s.sheetBackdrop}>
           <Pressable style={s.sheetDismiss} onPress={close} />
           <View style={s.detailSheet}>
@@ -518,13 +635,41 @@ export default function FragmentDetailModal({
                     {detail.kind === 'file' ? <FileAttachment meta={detail.meta} /> : null}
                     {detail.meta?.link ? <LinkAttachment meta={detail.meta} /> : null}
                     <View style={s.detailContentCard}>
-                      <Text style={s.detailLabel}>内容</Text>
-                      <Text style={s.detailContent}>{detail.content}</Text>
+                      <View style={s.detailLabelRow}>
+                        <Text style={s.detailLabel}>内容</Text>
+                        <TouchableOpacity
+                          style={s.bigOpenBtn}
+                          onPress={() => openBig(detail.content)}
+                          hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+                        >
+                          <Feather name="maximize-2" size={12} color={T.pine} />
+                          <Text style={s.bigOpenBtnText}>展开</Text>
+                        </TouchableOpacity>
+                      </View>
+                      {hasMarkdownSyntax(detail.content) ? (
+                        <MarkdownText source={detail.content} style={s.detailContent} />
+                      ) : (
+                        <Text style={s.detailContent}>{detail.content}</Text>
+                      )}
                     </View>
                     {detail.raw_text && detail.raw_text !== detail.content ? (
                       <View style={s.detailContentCard}>
-                        <Text style={s.detailLabel}>原文</Text>
-                        <Text style={s.detailRaw}>{detail.raw_text}</Text>
+                        <View style={s.detailLabelRow}>
+                          <Text style={s.detailLabel}>原文</Text>
+                          <TouchableOpacity
+                            style={s.bigOpenBtn}
+                            onPress={() => openBig(detail.raw_text)}
+                            hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+                          >
+                            <Feather name="maximize-2" size={12} color={T.pine} />
+                            <Text style={s.bigOpenBtnText}>展开</Text>
+                          </TouchableOpacity>
+                        </View>
+                        {hasMarkdownSyntax(detail.raw_text) ? (
+                          <MarkdownText source={detail.raw_text} style={s.detailRaw} />
+                        ) : (
+                          <Text style={s.detailRaw}>{detail.raw_text}</Text>
+                        )}
                       </View>
                     ) : null}
                     {detail.summary ? (
@@ -608,6 +753,174 @@ export default function FragmentDetailModal({
               </View>
             )}
           </View>
+          {bigOpen ? (
+            <View style={s.bigOverlay}>
+              <SafeAreaView style={s.root}>
+              <View style={s.bigHead}>
+                <View style={s.bigHeadTitleWrap}>
+                  <Text style={s.bigHeadTitle}>原文</Text>
+                  <Text style={s.bigHeadCount}>
+                    {bigDraft.length} 字{bigDraft.trim() !== bigOriginal.trim() ? ' · 未保存' : ''}
+                  </Text>
+                </View>
+                <View style={s.bigHeadActions}>
+                  <TouchableOpacity
+                    style={s.bigHeadBtn}
+                    onPress={() => {
+                      Clipboard.setString(bigDraft);
+                      setMsg('原文已复制');
+                    }}
+                    accessibilityLabel="复制原文"
+                  >
+                    <Feather name="copy" size={13} color={T.pine} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={s.detailClose}
+                    onPress={requestCloseBig}
+                    disabled={bigSaving}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="关闭"
+                  >
+                    <Text style={s.detailCloseText}>×</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+              <View style={s.bigModeRow}>
+                {(['edit', 'split', 'preview'] as const).map((m) => {
+                  const on = bigMode === m;
+                  return (
+                    <TouchableOpacity
+                      key={m}
+                      style={[s.bigModeBtn, on && s.bigModeBtnOn]}
+                      onPress={() => {
+                        setBigMode(m);
+                        setBigErr('');
+                      }}
+                    >
+                      <Text style={[s.bigModeBtnText, on && s.bigModeBtnTextOn]}>
+                        {m === 'edit' ? '编辑' : m === 'split' ? '分栏' : '预览'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              {bigMode !== 'preview' ? (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={s.bigToolbar}
+                  contentContainerStyle={s.bigToolbarContent}
+                  keyboardShouldPersistTaps="always"
+                >
+                  {[
+                    { label: 'H2', run: () => prefixBigLines('## ') },
+                    { label: 'B', run: () => insertBigMarkdown('**', '**', '粗体'), bold: true },
+                    { label: 'I', run: () => insertBigMarkdown('*', '*', '斜体'), italic: true },
+                    { label: '`', run: () => insertBigMarkdown('`', '`', 'code'), mono: true },
+                    { label: '代码块', run: () => insertBigMarkdown('\n```\n', '\n```\n', 'code') },
+                    { label: '链接', run: () => insertBigMarkdown('[', '](https://)', '链接文字') },
+                    { label: '列表', run: () => prefixBigLines('- ') },
+                    { label: '引用', run: () => prefixBigLines('> ') },
+                  ].map((b) => (
+                    <TouchableOpacity
+                      key={b.label}
+                      style={s.bigToolBtn}
+                      onPress={b.run}
+                      accessibilityLabel={b.label}
+                    >
+                      <Text
+                        style={[
+                          s.bigToolBtnText,
+                          b.bold && { fontWeight: '700' as const },
+                          b.italic && { fontStyle: 'italic' as const },
+                          b.mono && { fontFamily: 'Courier' },
+                        ]}
+                      >
+                        {b.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              ) : null}
+              {bigMode === 'preview' ? (
+                <ScrollView
+                  style={s.bigBody}
+                  contentContainerStyle={s.bigScrollContent}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  {hasMarkdownSyntax(bigDraft) ? (
+                    <MarkdownText source={bigDraft} style={s.detailContent} />
+                  ) : (
+                    <Text style={s.bigPlain}>{bigDraft || '（无原文）'}</Text>
+                  )}
+                </ScrollView>
+              ) : bigMode === 'edit' ? (
+                <TextInput
+                  ref={bigInputRef}
+                  style={s.bigEditor}
+                  multiline
+                  autoFocus
+                  value={bigDraft}
+                  onChangeText={setBigDraft}
+                  onSelectionChange={(e) => setBigSelection(e.nativeEvent.selection)}
+                  placeholder="使用 Markdown 编辑原文…"
+                  placeholderTextColor={T.ink3}
+                  editable={!bigSaving}
+                  textAlignVertical="top"
+                />
+              ) : (
+                <View style={s.bigSplit}>
+                  <TextInput
+                    ref={bigInputRef}
+                    style={[s.bigEditor, s.bigEditorSplit]}
+                    multiline
+                    autoFocus
+                    value={bigDraft}
+                    onChangeText={setBigDraft}
+                    onSelectionChange={(e) => setBigSelection(e.nativeEvent.selection)}
+                    placeholder="使用 Markdown 编辑原文…"
+                    placeholderTextColor={T.ink3}
+                    editable={!bigSaving}
+                    textAlignVertical="top"
+                  />
+                  <View style={s.bigSplitPreview}>
+                    <Text style={s.bigPreviewLabel}>实时预览</Text>
+                    <ScrollView
+                      style={s.bigBody}
+                      contentContainerStyle={s.bigScrollContent}
+                      keyboardShouldPersistTaps="handled"
+                    >
+                      {bigDraft.trim() ? (
+                        <MarkdownText source={bigDraft} style={s.detailContent} />
+                      ) : (
+                        <Text style={s.bigPlain}>(空内容)</Text>
+                      )}
+                    </ScrollView>
+                  </View>
+                </View>
+              )}
+              {bigErr ? <Text style={s.bigErr}>{bigErr}</Text> : null}
+              {bigMode !== 'preview' ? (
+                <View style={s.bigFoot}>
+                  <TouchableOpacity
+                    style={[s.detailBtn, bigSaving && { opacity: 0.5 }]}
+                    disabled={bigSaving}
+                    onPress={requestCloseBig}
+                  >
+                    <Text style={s.detailBtnText}>取消</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[s.detailBtn, s.detailBtnPrimary, (bigSaving || !bigDraft.trim()) && { opacity: 0.5 }]}
+                    disabled={bigSaving || !bigDraft.trim()}
+                    onPress={() => void saveBig()}
+                  >
+                    <Text style={s.detailBtnPrimaryText}>{bigSaving ? '保存中…' : '保存修改'}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : null}
+              </SafeAreaView>
+            </View>
+          ) : null}
         </View>
       </Modal>
       <ImageLightbox uri={viewerUri} onClose={() => setViewerUri(null)} />

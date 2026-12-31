@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CATS, type Category, type Fragment } from '@grainever/core';
+import { CATS, hasMarkdownSyntax, type Category, type Fragment } from '@grainever/core';
 import { fileUrl, type LinkInfo, type Project, type ReviewDigest } from '../lib/api';
 import { Icon } from './Icon';
 import { openExternalUrl } from '../lib/openUrl';
@@ -7,6 +7,7 @@ import { TimePicker } from './TimePicker';
 import { MiniSelect } from './MiniSelect';
 import { CatChip, CatPicker, catColorVar, fmtDate, fmtTime, isVoicePending, kindMeta } from './ui';
 import Modal from './Modal';
+import MarkdownView from './MarkdownView';
 
 /**
  * 碎片详情抽屉：点卡片展开查阅
@@ -53,6 +54,9 @@ export default function FragmentDrawer({
   const [viewerOpen, setViewerOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [bigMode, setBigMode] = useState<'edit' | 'split' | 'preview'>('preview');
+  const bigTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const skipTopicBlurRef = useRef(false);
   const [topicDraft, setTopicDraft] = useState(f.topic ?? '');
   const [tagsDraft, setTagsDraft] = useState<string[]>(f.tags ?? []);
@@ -86,15 +90,17 @@ export default function FragmentDrawer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !editing && !viewerOpen) onClose();
+      if (e.key === 'Escape' && !editing && !viewerOpen && !expanded) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, editing, viewerOpen]);
+  }, [onClose, editing, viewerOpen, expanded]);
 
   useEffect(() => {
     setEditing(false);
     setViewerOpen(false);
+    setExpanded(false);
+    setBigMode('preview');
     setDraft(raw);
     setEditErr('');
   }, [f.id]);
@@ -105,22 +111,112 @@ export default function FragmentDrawer({
     setEditing(true);
   };
 
-  const saveEdit = async () => {
-    if (!onEdit || savingEdit) return;
+  const persistEdit = async (): Promise<boolean> => {
+    if (!onEdit || savingEdit) return false;
     const text = draft.trim();
     if (!text) {
       setEditErr('内容不能为空');
-      return;
+      return false;
     }
     setSavingEdit(true);
     setEditErr('');
     try {
       await onEdit(text);
       setEditing(false);
+      return true;
     } catch (e) {
       setEditErr(e instanceof Error ? e.message : '保存失败');
+      return false;
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const saveEdit = async () => {
+    await persistEdit();
+  };
+
+  const openExpanded = () => {
+    setDraft(raw);
+    setEditErr('');
+    setBigMode('preview');
+    setExpanded(true);
+  };
+
+  const requestCloseExpanded = () => {
+    if (draft.trim() !== raw.trim()) {
+      if (!window.confirm('有未保存的修改，确定放弃吗？')) return;
+    }
+    setBigMode('preview');
+    setExpanded(false);
+    setDraft(raw);
+    setEditErr('');
+  };
+
+  const saveExpanded = async () => {
+    const ok = await persistEdit();
+    if (ok) {
+      setBigMode('preview');
+      setExpanded(false);
+    }
+  };
+
+  const insertMarkdown = (before: string, after: string, placeholder: string) => {
+    const ta = bigTextareaRef.current;
+    const start = ta?.selectionStart ?? draft.length;
+    const end = ta?.selectionEnd ?? draft.length;
+    const selected = draft.slice(start, end) || placeholder;
+    const next = draft.slice(0, start) + before + selected + after + draft.slice(end);
+    setDraft(next);
+    const selStart = start + before.length;
+    const selEnd = selStart + selected.length;
+    requestAnimationFrame(() => {
+      const el = bigTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(selStart, selEnd);
+    });
+  };
+
+  const prefixLines = (prefix: string) => {
+    const ta = bigTextareaRef.current;
+    const start = ta?.selectionStart ?? draft.length;
+    const end = ta?.selectionEnd ?? start;
+    const lineStart = draft.lastIndexOf('\n', start - 1) + 1;
+    const block = draft.slice(lineStart, end);
+    const lines = block.split('\n');
+    const changed = lines.map((l) => (l.startsWith(prefix) ? l : prefix + l)).join('\n');
+    const next = draft.slice(0, lineStart) + changed + draft.slice(end);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      const el = bigTextareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(lineStart + prefix.length, lineStart + changed.length);
+    });
+  };
+
+  const bigKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const mod = e.metaKey || e.ctrlKey;
+    if (mod && (e.key === 'Enter' || e.key.toLowerCase() === 's')) {
+      e.preventDefault();
+      void saveExpanded();
+      return;
+    }
+    if (!mod) return;
+    const k = e.key.toLowerCase();
+    if (k === 'b') {
+      e.preventDefault();
+      insertMarkdown('**', '**', '粗体');
+    } else if (k === 'i') {
+      e.preventDefault();
+      insertMarkdown('*', '*', '斜体');
+    } else if (k === 'k') {
+      e.preventDefault();
+      insertMarkdown('[', '](https://)', '链接文字');
+    } else if (e.key === '`') {
+      e.preventDefault();
+      insertMarkdown('`', '`', 'code');
     }
   };
 
@@ -433,6 +529,11 @@ export default function FragmentDrawer({
                     打开原链接
                   </button>
                 )}
+                {!editing && (
+                  <button className="drawer-copy" onClick={openExpanded}>
+                    展开
+                  </button>
+                )}
                 {onEdit && !editing && (
                   <button className="drawer-copy" onClick={startEdit}>
                     编辑
@@ -488,6 +589,8 @@ export default function FragmentDrawer({
                   </div>
                 </div>
               </div>
+            ) : raw && hasMarkdownSyntax(raw) ? (
+              <MarkdownView source={raw} className="drawer-raw" />
             ) : (
               <p className="drawer-raw">{raw || '（无原文）'}</p>
             )}
@@ -784,6 +887,158 @@ export default function FragmentDrawer({
             ×
           </button>
           <img src={fileUrl(img)} alt="图片碎片大图" />
+        </Modal>
+      )}
+      {expanded && (
+        <Modal
+          backdropClassName="modal-backdrop md-big-backdrop"
+          panelClassName="md-big-modal"
+          ariaLabel="原文展开查看与编辑"
+          onClose={requestCloseExpanded}
+        >
+          <div className="md-big-head">
+            <div className="md-big-title">
+              <Icon name={km.icon} size={14} sw={1.7} color="var(--ink-2)" />
+              <span>
+                {f.kind === 'voice'
+                  ? '转写原文'
+                  : f.kind === 'image'
+                    ? '图片原文 / OCR'
+                    : f.kind === 'link'
+                      ? '原文摘录'
+                      : '原文'}
+              </span>
+              <em className="num-mono">{draft.length} 字</em>
+            </div>
+            <div className="md-big-actions">
+              {onEdit && (
+                <div className="md-big-modes" role="tablist" aria-label="原文视图模式">
+                  {(['edit', 'split', 'preview'] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      role="tab"
+                      aria-selected={bigMode === m}
+                      className={bigMode === m ? 'on' : ''}
+                      onClick={() => setBigMode(m)}
+                    >
+                      {m === 'edit' ? '编辑' : m === 'split' ? '分栏' : '预览'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {draft.trim() !== raw.trim() && <span className="md-big-dirty">未保存</span>}
+              <button type="button" className="drawer-copy" onClick={() => void copyRaw()}>
+                {copied ? '已复制' : '复制'}
+              </button>
+              <button
+                type="button"
+                className="drawer-close"
+                title="关闭（Esc）"
+                onClick={requestCloseExpanded}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          {bigMode !== 'preview' && (
+            <div className="md-big-toolbar" role="toolbar" aria-label="Markdown 格式工具">
+              {[
+                { label: 'H2', title: '标题', run: () => prefixLines('## ') },
+                { label: 'B', title: '粗体（⌘/Ctrl+B）', run: () => insertMarkdown('**', '**', '粗体'), bold: true },
+                { label: 'I', title: '斜体（⌘/Ctrl+I）', run: () => insertMarkdown('*', '*', '斜体'), italic: true },
+                { label: '`', title: '行内代码（⌘/Ctrl+`）', run: () => insertMarkdown('`', '`', 'code'), mono: true },
+                { label: '代码块', title: '代码块', run: () => insertMarkdown('\n```\n', '\n```\n', 'code') },
+                { label: '链接', title: '链接（⌘/Ctrl+K）', run: () => insertMarkdown('[', '](https://)', '链接文字') },
+                { label: '列表', title: '无序列表', run: () => prefixLines('- ') },
+                { label: '引用', title: '引用', run: () => prefixLines('> ') },
+              ].map((b) => (
+                <button
+                  key={b.label}
+                  type="button"
+                  title={b.title}
+                  onClick={b.run}
+                  style={{
+                    fontWeight: b.bold ? 700 : undefined,
+                    fontStyle: b.italic ? 'italic' : undefined,
+                    fontFamily: b.mono ? 'var(--font-mono)' : undefined,
+                  }}
+                >
+                  {b.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {bigMode === 'preview' ? (
+            <div className="md-big-body">
+              {draft && hasMarkdownSyntax(draft) ? (
+                <MarkdownView source={draft} />
+              ) : (
+                <p className="md-big-plain">{draft || '（无原文）'}</p>
+              )}
+            </div>
+          ) : bigMode === 'edit' ? (
+            <textarea
+              ref={bigTextareaRef}
+              className="md-big-editor-full"
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="使用 Markdown 编辑原文…"
+              disabled={savingEdit}
+              spellCheck={false}
+              onKeyDown={bigKeyDown}
+            />
+          ) : (
+            <div className="md-big-edit">
+              <textarea
+                ref={bigTextareaRef}
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder="使用 Markdown 编辑原文…"
+                disabled={savingEdit}
+                spellCheck={false}
+                onKeyDown={bigKeyDown}
+              />
+              <div className="md-big-preview">
+                <div className="md-big-preview-h">实时预览</div>
+                <div className="md-big-preview-body">
+                  {draft.trim() ? (
+                    <MarkdownView source={draft} />
+                  ) : (
+                    <span className="md-big-placeholder">（空内容）</span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+          {editErr && <div className="md-big-err">{editErr}</div>}
+          {bigMode !== 'preview' && (
+            <div className="md-big-foot">
+              <span>
+                ⌘/Ctrl+B 粗体 · I 斜体 · K 链接 · ` 行内代码 · S/Enter 保存 · 保存后会重新生成摘要与标签
+              </span>
+              <div className="md-big-foot-actions">
+                <button
+                  type="button"
+                  className="drawer-btn"
+                  disabled={savingEdit}
+                  onClick={requestCloseExpanded}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="drawer-btn primary"
+                  disabled={savingEdit || !draft.trim()}
+                  onClick={() => void saveExpanded()}
+                >
+                  {savingEdit ? '保存中…' : '保存修改'}
+                </button>
+              </div>
+            </div>
+          )}
         </Modal>
       )}
     </>
