@@ -152,6 +152,7 @@ export default function MainLibrary() {
   const [fragments, setFragments] = useState<Fragment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [privacyNotice, setPrivacyNotice] = useState('');
   const [view, setView] = useState<View>('timeline');
   const [visibleMonth, setVisibleMonth] = useState<string>(() => monthKeyOf(new Date()));
   const currentMonth = useMemo(() => monthKeyOf(new Date()), []);
@@ -232,6 +233,13 @@ export default function MainLibrary() {
   const reloadRef = useRef<() => Promise<void>>(async () => {});
   const refreshProjectsRef = useRef<() => void>(() => {});
   const syncEverConnectedRef = useRef(false);
+
+  const privacyNoticeTimerRef = useRef<number | null>(null);
+  const showPrivacyNotice = (msg: string, ms = 10000) => {
+    setPrivacyNotice(msg);
+    if (privacyNoticeTimerRef.current) window.clearTimeout(privacyNoticeTimerRef.current);
+    privacyNoticeTimerRef.current = window.setTimeout(() => setPrivacyNotice(''), ms);
+  };
 
   const petSay = (anim: string, say: string) => {
     void emit('pet-action', { anim, say }).catch(() => undefined);
@@ -487,6 +495,18 @@ export default function MainLibrary() {
       if (msg.action === 'upsert' && !f.deleted_at && !existed) {
         const selfCreated = localCreatedRef.current.has(f.id);
         localCreatedRef.current.delete(f.id);
+        if (f.is_private) {
+          if (!selfCreated) {
+            const meta = (f.meta ?? {}) as Record<string, unknown>;
+            const auto = meta.private_auto === true;
+            showPrivacyNotice(
+              auto
+                ? '有新内容命中敏感规则，已自动归入隐私空间'
+                : '有新内容已归入隐私空间',
+            );
+          }
+          return;
+        }
         if (!selfCreated && f.source !== '宠物' && f.source !== '电脑') {
           const catLabel = f.cat ? CATS[f.cat].label : '未分类';
           petSay('attack', `新碎片已归入「${catLabel}${f.topic ? ' · #' + f.topic : ''}」`);
@@ -1644,7 +1664,14 @@ export default function MainLibrary() {
     setFreshId(f.id);
     setError('');
     if (f.is_private) {
-      if (view !== 'privacy') setView('privacy');
+      const meta = (f.meta ?? {}) as Record<string, unknown>;
+      const auto = meta.private_auto === true;
+      if (auto) {
+        // 自动判定为私密时不强制跳转，使用页内横幅提示，避免打断当前工作
+        showPrivacyNotice('检测到敏感内容，已自动归入隐私空间');
+      } else if (view !== 'privacy') {
+        setView('privacy');
+      }
     } else {
       setVisibleMonth(monthKeyOf(new Date()));
       if (view !== 'timeline') setView('timeline');
@@ -1878,6 +1905,32 @@ export default function MainLibrary() {
       <main className={'dk-main workspace-main' + (view === 'timeline' && !projectFilter ? '' : ' workspace-main--no-dock')}>
         <ErrorBoundary resetKey={view} compact>
         {error && <div className="dk-error">{error}</div>}
+        {privacyNotice && (
+          <div className="dk-privacy-notice" role="status">
+            <Icon name="lock" size={13} sw={1.8} />
+            <span>{privacyNotice}</span>
+            {view !== 'privacy' && (
+              <button
+                type="button"
+                className="dk-privacy-notice-action"
+                onClick={() => {
+                  setPrivacyNotice('');
+                  setView('privacy');
+                }}
+              >
+                查看隐私空间
+              </button>
+            )}
+            <button
+              type="button"
+              className="dk-privacy-notice-close"
+              aria-label="关闭提示"
+              onClick={() => setPrivacyNotice('')}
+            >
+              ×
+            </button>
+          </div>
+        )}
 
         {view === 'timeline' && (
           <>

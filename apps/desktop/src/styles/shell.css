@@ -4299,3 +4299,52 @@
   margin: 4px 5px;
   background: var(--hairline);
 }
+
+/* 私密内容自动归入提示：页内横幅，不打断操作 */
+.dk-privacy-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--pine) 26%, var(--hairline, var(--line)));
+  border-left: 3px solid var(--pine);
+  border-radius: 8px;
+  background: var(--pine-soft, rgba(47, 107, 95, 0.08));
+  color: var(--ink-secondary, var(--ink2));
+  font-size: 12px;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+.dk-privacy-notice > span {
+  flex: 1;
+  min-width: 0;
+}
+.dk-privacy-notice-action {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--pine);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.dk-privacy-notice-action:hover {
+  text-decoration: underline;
+}
+.dk-privacy-notice-close {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.dk-privacy-notice-close:hover {
+  background: rgba(31, 36, 33, 0.06);
+}

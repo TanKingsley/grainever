@@ -6,20 +6,16 @@ import { fmtDate } from './ui';
 
 const PRIVACY_RULES: { label: string; words: string[] }[] = [
   {
-    label: '密码 / 凭证',
-    words: ['密码', '口令', 'password', 'passcode', '验证码', 'api key', 'secret', '私钥', '密钥', 'token'],
+    label: '凭证 / 密钥',
+    words: ['password=值', 'token: 值', '密码是值', '私钥块', 'JWT / sk- / AKIA 等', '验证码+数字'],
   },
   {
-    label: '财务信息',
-    words: ['银行卡', '信用卡', '工资', '薪资', '余额', '转账', '支付宝', '微信支付', '支付密码', '发票', '税务', '公积金', '社保'],
+    label: '身份信息',
+    words: ['手机号', '身份证号', '银行卡号（Luhn 校验）', '证件号：值', '住址：值'],
   },
   {
-    label: '身份证件',
-    words: ['身份证', '护照', '驾驶证', '证件号', '手机号', '住址'],
-  },
-  {
-    label: '医疗健康',
-    words: ['病历', '诊断', '处方', '用药', '体检报告', '化验单', '过敏史', '医保'],
+    label: '财务 / 健康',
+    words: ['工资 / 收入：金额', '病历 / 诊断：内容', '处方 / 用药：内容', '收款码 / 账号：值'],
   },
 ];
 
@@ -262,7 +258,7 @@ export default function PrivacyView({
               <Icon name="info" size={15} sw={1.8} />
             </span>
             <div className="privacy-info-pop" role="tooltip">
-              <div className="privacy-pop-h">敏感词规则</div>
+              <div className="privacy-pop-h">敏感内容规则（关键词 + 实际值/格式）</div>
               {PRIVACY_RULES.map((g) => (
                 <div className="privacy-pop-rule" key={g.label}>
                   <span className="privacy-pop-label">{g.label}</span>
@@ -270,6 +266,7 @@ export default function PrivacyView({
                 </div>
               ))}
               <div className="privacy-pop-note">
+                仅出现「token / 密码 / 密钥 / 收入」等词不会自动设为私密，需匹配到实际凭证值或 PII 格式；
                 也可在输入框使用 <code>/privacy</code>、<code>/private</code>、<code>/priv</code>{' '}
                 前缀，或点击输入栏锁形按钮手动设为私密。
               </div>

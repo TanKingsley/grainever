@@ -89,6 +89,7 @@ function AppContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [privacyNotice, setPrivacyNotice] = useState('');
   const [tab, setTab] = useState<Tab>('timeline');
   const [loggedIn, setLoggedIn] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
@@ -696,6 +697,14 @@ function AppContent() {
           const f = msg.fragment;
           if (msg.action === 'delete' || f.deleted_at || f.is_private) {
             setFragments((prev) => prev.filter((x) => x.id !== f.id));
+            if (f.is_private && !f.deleted_at && msg.action === 'upsert') {
+              const meta = (f.meta ?? {}) as Record<string, unknown>;
+              setPrivacyNotice(
+                meta.private_auto === true
+                  ? '有新内容命中敏感规则，已自动归入隐私空间'
+                  : '有新内容已归入隐私空间',
+              );
+            }
           } else {
             setFragments((prev) => {
               const exists = prev.some((x) => x.id === f.id);
@@ -724,7 +733,12 @@ function AppContent() {
 
   const onCreated = (f: Fragment) => {
     if (f.is_private) {
-      setNotice('该内容已归入隐私空间，移动端暂不展示');
+      const meta = (f.meta ?? {}) as Record<string, unknown>;
+      setPrivacyNotice(
+        meta.private_auto === true
+          ? '检测到敏感内容，已自动归入隐私空间'
+          : '该内容已归入隐私空间，移动端暂不展示',
+      );
       return;
     }
     setNotice('');
@@ -774,7 +788,7 @@ function AppContent() {
         meta: { src: '文字', override: { cat: 'todo' } },
       });
       if (f.is_private) {
-        setNotice('该内容被判定为私密，已归入隐私空间');
+        setPrivacyNotice('该内容被判定为私密，已归入隐私空间');
       } else {
         setNotice('');
         setFragments((fs) => (fs.some((x) => x.id === f.id) ? fs : [f, ...fs]));
@@ -922,6 +936,32 @@ function AppContent() {
               <Text style={s.offlineBtnText}>立即同步</Text>
             </TouchableOpacity>
           ) : null}
+        </View>
+      ) : null}
+
+      {privacyNotice ? (
+        <View style={s.privacyNoticeBar}>
+          <Feather name="lock" size={12} color={T.pine} />
+          <Text style={s.privacyNoticeText} numberOfLines={2}>
+            {privacyNotice}
+          </Text>
+          <TouchableOpacity
+            style={s.privacyNoticeBtn}
+            onPress={() => {
+              setPrivacyNotice('');
+              setShowPrivacy(true);
+            }}
+          >
+            <Text style={s.privacyNoticeBtnText}>查看</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={s.privacyNoticeClose}
+            onPress={() => setPrivacyNotice('')}
+            accessibilityLabel="关闭提示"
+            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+          >
+            <Feather name="x" size={13} color={T.ink3} />
+          </TouchableOpacity>
         </View>
       ) : null}
 

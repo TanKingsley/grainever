@@ -3,6 +3,8 @@ use axum::http::HeaderMap;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
+use regex::Regex;
+use std::sync::OnceLock;
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -215,18 +217,267 @@ pub fn attach_text_links(meta: &mut serde_json::Value, text: &str) {
     }
 }
 
-/// 高信号敏感词规则（本地检测，与前端保持一致；命中即自动按私密处理，不调用模型）
-pub fn detect_sensitive_keyword(text: &str) -> Option<&'static str> {
-    let lower = text.to_lowercase();
-    const WORDS: &[&str] = &[
-        "密码", "口令", "password", "passcode", "验证码", "api key", "apikey", "api_key",
-        "secret", "私钥", "密钥", "token", "access key",
-        "银行卡", "卡号", "信用卡", "工资", "薪资", "收入", "余额", "转账", "支付宝",
-        "微信支付", "收款码", "支付密码", "发票", "税务", "公积金", "社保",
-        "身份证", "护照", "驾驶证", "证件号", "手机号", "住址",
-        "病历", "诊断", "处方", "用药", "体检报告", "化验单", "过敏史", "医保",
+/// 判断赋值右侧的内容是否像真实凭证值，而不是占位符/代码表达式/文档示例
+fn is_credential_value(value: &str, quoted: bool, tail: &str) -> bool {
+    let v = value.trim().trim_matches(|c| c == '"' || c == '\'');
+    if v.is_empty() {
+        return false;
+    }
+    let lower = v.to_lowercase();
+    if lower.starts_with("${")
+        || lower.starts_with("{{")
+        || v.starts_with('<')
+        || v.starts_with('{')
+        || v.starts_with('[')
+        || v.contains('$')
+    {
+        return false;
+    }
+    let next = tail.trim_start();
+    if next.starts_with('(') || next.starts_with('[') || next.starts_with('{') {
+        return false;
+    }
+    const PLACEHOLDERS: &[&str] = &[
+        "xxx", "xxxx", "****", "******", "your_password", "your_token", "your_api_key",
+        "your_secret", "example", "placeholder", "todo", "null", "none", "true", "false",
+        "undefined", "string", "number", "boolean", "object", "array", "config", "env",
+        "getenv", "process.env", "os.getenv", "secret", "token", "password", "passwd",
+        "passcode", "api_key", "apikey", "redacted", "hidden", "test", "demo",
     ];
-    WORDS.iter().find(|w| lower.contains(&w.to_lowercase())).copied()
+    if PLACEHOLDERS.contains(&lower.as_str())
+        || lower.contains("your_")
+        || lower.ends_with("_here")
+        || lower.contains("example")
+        || lower.contains("placeholder")
+        || lower.contains("getenv")
+        || lower.contains("environ")
+    {
+        return false;
+    }
+    // 点号表达式：jwt.sign(...) / config.password / os.environ 等代码调用不是真实密钥；
+    // JWT 和 sk- 前缀的 token 本身可以带点号，单独放行。
+    if v.contains('.') && !v.starts_with("eyJ") && !lower.starts_with("sk-") {
+        let has_digit = v.chars().any(|c| c.is_ascii_digit());
+        if !has_digit
+            || lower.starts_with("process.")
+            || lower.starts_with("os.")
+            || lower.starts_with("config.")
+            || lower.starts_with("jwt.")
+            || lower.starts_with("req.")
+            || lower.starts_with("ctx.")
+        {
+            return false;
+        }
+    }
+    if quoted {
+        return v.chars().count() >= 6;
+    }
+    let len = v.chars().count();
+    if len < 4 {
+        return false;
+    }
+    if v.chars().all(|c| !c.is_ascii_alphanumeric())
+        || v.chars().filter(|c| *c == '*').count() >= 3
+    {
+        return false;
+    }
+    let has_digit = v.chars().any(|c| c.is_ascii_digit());
+    let has_symbol = v.chars().any(|c| !c.is_ascii_alphanumeric());
+    has_digit || has_symbol || len >= 12
+}
+
+fn is_placeholder_value(v: &str) -> bool {
+    let lower = v.trim().trim_matches(|c| c == '"' || c == '\'').to_lowercase();
+    lower.is_empty()
+        || lower.contains('*')
+        || matches!(
+            lower.as_str(),
+            "xxx" | "xxxx" | "example" | "placeholder" | "todo" | "null" | "none" | "true" | "false" | "undefined" | "string" | "number" | "redacted" | "hidden"
+        )
+        || lower.contains("your_")
+        || lower.contains("example")
+        || lower.contains("placeholder")
+}
+
+fn luhn_valid(digits: &str) -> bool {
+    let mut sum = 0u32;
+    let mut alt = false;
+    for ch in digits.chars().rev() {
+        let Some(mut n) = ch.to_digit(10) else { return false };
+        if alt {
+            n *= 2;
+            if n > 9 {
+                n -= 9;
+            }
+        }
+        sum += n;
+        alt = !alt;
+    }
+    sum % 10 == 0
+}
+
+fn has_bank_card_number(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut digits = String::new();
+        let mut j = i;
+        while j < chars.len() {
+            let c = chars[j];
+            if c.is_ascii_digit() {
+                digits.push(c);
+                j += 1;
+            } else if (c == ' ' || c == '-')
+                && j + 1 < chars.len()
+                && chars[j + 1].is_ascii_digit()
+                && digits.len() < 19
+            {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let len = digits.len();
+        if (16..=19).contains(&len) && luhn_valid(&digits) {
+            return true;
+        }
+        i = j.max(i + 1);
+    }
+    false
+}
+
+/// 本地敏感内容检测（不调用模型）：
+/// 不再对“token / 密码 / 密钥 / 收入”等关键词单独命中，而是要求出现真实值：
+/// 1) 凭证赋值（password=值 / token: 值 / 密码是...）+ 非占位符的值；
+/// 2) 高置信凭证格式（私钥块、JWT、sk-/ghp_/AKIA 等、Bearer 长 token）；
+/// 3) 具体 PII / 金额 / 医疗信息模式（手机号、身份证、银行卡、证件/住址+值等）。
+/// 这样“签一个 token 传给你”“密码学”“收入分配”“tokenizer”等技术讨论不会误判为私密。
+pub fn detect_sensitive_keyword(text: &str) -> Option<&'static str> {
+    static CRED_ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
+    static PRIVATE_KEY_RE: OnceLock<Regex> = OnceLock::new();
+    static KNOWN_TOKEN_RE: OnceLock<Regex> = OnceLock::new();
+    static VERIFY_CODE_RE: OnceLock<Regex> = OnceLock::new();
+    static ID_CARD_RE: OnceLock<Regex> = OnceLock::new();
+    static PHONE_RE: OnceLock<Regex> = OnceLock::new();
+    static PII_LABEL_RE: OnceLock<Regex> = OnceLock::new();
+    static FIN_MED_RE: OnceLock<Regex> = OnceLock::new();
+    static AMOUNT_RE: OnceLock<Regex> = OnceLock::new();
+
+    let cred_re = CRED_ASSIGN_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:支付密码|密码|口令|password|passwd|pwd|passcode|client_secret|api[_-]?secret|app[_-]?secret|secret[_-]?key|secret|私钥|密钥|access[_-]?key[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|access[_-]?key|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|session[_-]?token|token)\s*(?:[:=：]|是|为)\s*(?:"([^"\n]{4,})"|'([^'\n]{4,})'|([A-Za-z0-9_\-+/=.@#$%^&*!]{4,}))"#)
+            .expect("cred assign regex")
+    });
+    for caps in cred_re.captures_iter(text) {
+        let Some(whole) = caps.get(0) else { continue };
+        let (value, quoted) = if let Some(m) = caps.get(1) {
+            (m.as_str(), true)
+        } else if let Some(m) = caps.get(2) {
+            (m.as_str(), true)
+        } else if let Some(m) = caps.get(3) {
+            (m.as_str(), false)
+        } else {
+            continue;
+        };
+        let tail = &text[whole.end()..];
+        if is_credential_value(value, quoted, tail) {
+            return Some("凭证赋值");
+        }
+    }
+
+    let private_key_re = PRIVATE_KEY_RE.get_or_init(|| {
+        Regex::new(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----").expect("private key regex")
+    });
+    if private_key_re.is_match(text) {
+        return Some("私钥");
+    }
+
+    let known_token_re = KNOWN_TOKEN_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{30,}|Bearer\s+[A-Za-z0-9._~+/-]{20,}={0,2})"#)
+            .expect("known token regex")
+    });
+    if known_token_re.is_match(text) {
+        return Some("高置信凭证格式");
+    }
+
+    let verify_code_re = VERIFY_CODE_RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:验证码|校验码|动态码|短信码|otp)\s*(?:[:=：]|是|为)?\s*(\d{4,8})(?:\D|$)"#)
+            .expect("verify code regex")
+    });
+    for caps in verify_code_re.captures_iter(text) {
+        let Some(m) = caps.get(1) else { continue };
+        let Some(whole) = caps.get(0) else { continue };
+        let tail = &text[whole.end()..];
+        if tail.trim_start().starts_with(['秒', '分', '小', '天', '毫', 's', 'm']) {
+            continue;
+        }
+        if !matches!(m.as_str(), "123456" | "000000") {
+            return Some("验证码");
+        }
+    }
+
+    let id_card_re = ID_CARD_RE.get_or_init(|| {
+        Regex::new(r"(?:^|[^0-9Xx])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx])(?:$|[^0-9Xx])")
+            .expect("id card regex")
+    });
+    if id_card_re.is_match(text) {
+        return Some("身份证号");
+    }
+
+    let phone_re = PHONE_RE.get_or_init(|| {
+        Regex::new(r"(?:^|\D)(1[3-9]\d{9})(?:\D|$)").expect("phone regex")
+    });
+    for caps in phone_re.captures_iter(text) {
+        if let Some(m) = caps.get(1) {
+            if !matches!(
+                m.as_str(),
+                "13800138000" | "13800000000" | "13900000000" | "18888888888"
+            ) {
+                return Some("手机号");
+            }
+        }
+    }
+
+    let pii_label_re = PII_LABEL_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:身份证号码|身份证号|身份证|护照号码|护照号|护照|驾驶证号|驾驶证|证件号|银行卡号|银行卡|卡号|手机号码|手机号|联系电话|家庭住址|住址|发票号码|发票号|公积金账号|社保卡号|护照号|id_card|id_number|passport|bank_card|phone_number)\s*(?:[:：=]|是|为)\s*([^\s，。；;,!?！？]{4,})")
+            .expect("pii label regex")
+    });
+    for caps in pii_label_re.captures_iter(text) {
+        if let Some(m) = caps.get(1) {
+            if !is_placeholder_value(m.as_str()) {
+                return Some("敏感信息字段");
+            }
+        }
+    }
+
+    let fin_med_re = FIN_MED_RE.get_or_init(|| {
+        Regex::new(r"(?:病历|诊断|处方|用药|过敏史|体检报告|化验单|支付宝账号|微信支付账号|收款码|公积金账号|社保账号)\s*(?:[:：=]|是|为)\s*([^\s，。；;,!?！？]{2,})")
+            .expect("fin med label regex")
+    });
+    for caps in fin_med_re.captures_iter(text) {
+        if let Some(m) = caps.get(1) {
+            if !is_placeholder_value(m.as_str()) {
+                return Some("敏感信息字段");
+            }
+        }
+    }
+
+    let amount_re = AMOUNT_RE.get_or_init(|| {
+        Regex::new(r"(?:工资|薪资|月薪|年薪|收入|余额|转账金额|转账)\s*(?:[:：=]|是|为)\s*[¥￥$]?\s*(\d[\d,.]{2,})|(?:工资|薪资|月薪|年薪|收入|余额)\s+[¥￥$]?\d[\d,.]*\s*(?:元|块|万|k|K)")
+            .expect("amount regex")
+    });
+    if amount_re.is_match(text) {
+        return Some("金额信息");
+    }
+
+    if has_bank_card_number(text) {
+        return Some("银行卡号");
+    }
+
+    None
 }
 
 async fn create_fragment(
@@ -274,16 +525,25 @@ async fn create_fragment(
     } else {
         body.raw_text.clone()
     };
-    // 支持顶层 is_private、meta.private，以及敏感词规则自动判定（安全优先）
-    let keyword_hit = detect_sensitive_keyword(&format!("{} {}", body.content, body.raw_text));
-    let is_private = body.is_private
+    // 支持顶层 is_private、meta.private，以及敏感内容规则自动判定（安全优先）
+    let explicit_private = body.is_private
         || meta
             .get("private")
             .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        || keyword_hit.is_some();
+            .unwrap_or(false);
+    let keyword_hit = detect_sensitive_keyword(&format!("{} {}", body.content, body.raw_text));
+    let is_private = explicit_private || keyword_hit.is_some();
     if let Some(kw) = keyword_hit {
-        tracing::info!("[隐私] 命中敏感词规则，自动设为私密 user={} keyword={}", user_id, kw);
+        tracing::info!("[隐私] 命中敏感内容规则，自动设为私密 user={} rule={}", user_id, kw);
+        if let Some(obj) = meta.as_object_mut() {
+            obj.insert(
+                "private_rule".to_string(),
+                serde_json::json!(format!("rule:{kw}")),
+            );
+            if !explicit_private {
+                obj.insert("private_auto".to_string(), serde_json::json!(true));
+            }
+        }
     }
 
     // 混合正文中的链接：保留完整正文与链接，仅提取展示元数据，不自动抓取解析
@@ -813,4 +1073,64 @@ async fn get_fragment(
         require_privacy(&state, user_id, &headers).await?;
     }
     Ok(Json(frag))
+}
+
+
+#[cfg(test)]
+mod sensitive_tests {
+    use super::detect_sensitive_keyword;
+
+    #[test]
+    fn technical_notes_are_not_private() {
+        let samples = [
+            "不支持联邦可用，但要处理增删改免登票据客户后端签一个 token 传给你，你验签嵌入型场景，最轻快，但要防重放",
+            "token 刷新机制和验签流程说明",
+            "密码学里加解密与签名算法的区别",
+            "收入分配模型的技术方案",
+            "tokenizer 分词器实现",
+            "用 secret 做 HMAC 签名，密钥放 KMS",
+            "token = jwt.sign(payload, secret)",
+            "api_key = os.getenv(\"API_KEY\")",
+            "password = config.password",
+            "phone: string",
+        ];
+        for s in samples {
+            assert_eq!(detect_sensitive_keyword(s), None, "不应误判: {s}");
+        }
+    }
+
+    #[test]
+    fn real_secrets_and_pii_are_detected() {
+        let samples = [
+            ("password=Abc12345!", "凭证赋值"),
+            ("token: \"aB3dE5fG7hJ9kL2m\"", "凭证赋值"),
+            ("密码是 Zx9@kLm2", "凭证赋值"),
+            ("-----BEGIN RSA PRIVATE KEY-----", "私钥"),
+            ("sk-1234567890abcdefghijklmn", "高置信凭证格式"),
+            ("Bearer abcdefghijklmnopqrstuvwxyz123456", "高置信凭证格式"),
+            ("验证码：482913", "验证码"),
+            ("我的手机号是 13812345678", "手机号"),
+            ("身份证号 110105199001011234", "身份证号"),
+            ("银行卡号 4111111111111111", "银行卡号"),
+            ("诊断：高血压", "敏感信息字段"),
+            ("工资是 15000", "金额信息"),
+        ];
+        for (s, expected) in samples {
+            assert_eq!(detect_sensitive_keyword(s), Some(expected), "应判定为私密: {s}");
+        }
+    }
+
+    #[test]
+    fn placeholders_are_not_detected() {
+        let samples = [
+            "password = \"your_password\"",
+            "token: xxxx",
+            "api_key = \"${API_KEY}\"",
+            "密码是 ********",
+            "token = jwt.sign(payload, secret)",
+        ];
+        for s in samples {
+            assert_eq!(detect_sensitive_keyword(s), None, "占位符不应误判: {s}");
+        }
+    }
 }

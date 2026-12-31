@@ -742,7 +742,9 @@ async fn ingest_message(
     };
     let is_private = keyword_hit.is_some();
     if let Some(kw) = keyword_hit {
-        meta["private_rule"] = json!(format!("keyword:{kw}"));
+        meta["private_rule"] = json!(format!("rule:{kw}"));
+        meta["private_auto"] = json!(true);
+        tracing::info!("[隐私] 微信消息命中敏感内容规则，自动设为私密 rule={kw}");
     }
 
     let stored_raw = if is_private { encrypt_text(&state.cipher, &raw_text) } else { raw_text.clone() };
